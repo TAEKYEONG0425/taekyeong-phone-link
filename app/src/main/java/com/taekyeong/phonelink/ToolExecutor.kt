@@ -42,6 +42,11 @@ object ToolExecutor {
 
         val pkg = PhoneLinkAccessibilityService.currentPackage()
         if (FinanceGuard.gate(ctx, pkg)) return err(FinanceGuard.message(), true)
+        // Our own window is not something the AI reads or presses: the panel's
+        // 보내기 button lives there, and only the owner's finger may press it.
+        if (pkg == ctx.packageName) {
+            return hint("지금 앞에 금콩 링크 창이 있습니다. 다른 앱으로 돌아간 뒤 다시 시도하세요.")
+        }
 
         // Waiting, reading and the room read move nothing on screen, so they are
         // allowed in view-only mode. Everything that touches the screen is not.

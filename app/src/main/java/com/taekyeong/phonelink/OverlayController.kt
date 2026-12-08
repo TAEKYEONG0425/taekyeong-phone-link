@@ -885,6 +885,20 @@ class OverlayController(private val svc: AccessibilityService) {
             AgentEngine.ownerTyping = false
             addLine("🗣 $text")
             AgentEngine.submit(text)
+            // The keyboard goes down while the AI works, so the progress lines
+            // are visible and the panel does not hold the input focus of the
+            // screen the AI is about to read.
+            field.clearFocus()
+            hideKeyboard(field)
+        }
+    }
+
+    private fun hideKeyboard(field: View) {
+        try {
+            val imm = ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+            imm.hideSoftInputFromWindow(field.windowToken, 0)
+        } catch (e: Throwable) {
+            // keyboard already gone
         }
     }
 
