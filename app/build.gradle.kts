@@ -61,19 +61,19 @@ android {
      * and alias are read here and never written anywhere: no property file, no
      * build output, no log line.
      */
-    val fixedSigning = releaseKeystoreFile?.let { file ->
-        val storePassword = signingValue("KEYSTORE_PASSWORD")
+    val fixedSigning = releaseKeystoreFile?.let { keyFile ->
+        val storePass = signingValue("KEYSTORE_PASSWORD")
         val aliasValue = signingValue("KEY_ALIAS")
-        val keyPasswordValue = signingValue("KEY_PASSWORD").ifEmpty { storePassword }
-        if (storePassword.isEmpty() || aliasValue.isEmpty()) {
+        val keyPass = signingValue("KEY_PASSWORD").ifEmpty { storePass }
+        if (storePass.isEmpty() || aliasValue.isEmpty()) {
             logger.lifecycle("release: KEYSTORE_PASSWORD/KEY_ALIAS 가 없어 debug 키로 서명합니다.")
             null
         } else {
             signingConfigs.create("releaseFixed") {
-                storeFile = file
-                storePassword = storePassword
+                storeFile = keyFile
+                storePassword = storePass
                 keyAlias = aliasValue
-                keyPassword = keyPasswordValue
+                keyPassword = keyPass
             }
         }
     }
