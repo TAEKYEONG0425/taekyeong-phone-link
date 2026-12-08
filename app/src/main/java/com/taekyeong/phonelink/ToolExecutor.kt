@@ -43,9 +43,10 @@ object ToolExecutor {
         val pkg = PhoneLinkAccessibilityService.currentPackage()
         if (FinanceGuard.isBlocked(pkg)) return err(FinanceGuard.message(), true)
 
-        // Waiting and reading move nothing on screen, so they are allowed in
-        // view-only mode. Everything that touches the screen is not.
-        val viewOnlyAllowed = name == "get_screen_state" || name == "wait_seconds"
+        // Waiting, reading and the room read move nothing on screen, so they are
+        // allowed in view-only mode. Everything that touches the screen is not.
+        val viewOnlyAllowed = name == "get_screen_state" || name == "wait_seconds" ||
+            name == "fetch_office_messages"
         if (!viewOnlyAllowed && !Prefs.controlOn(ctx)) {
             return err("보기 전용 모드입니다. 제어를 켜야 누르거나 입력할 수 있습니다.", true)
         }
@@ -192,6 +193,20 @@ object ToolExecutor {
                 svc.flashBadge()
                 val done = svc.goHome()
                 Out(JSONObject().put("ok", done).toString(), "홈")
+            }
+
+            // Read only: no screen is touched, and the room's send ticket is
+            // dropped in the parser, so this tool cannot speak in the room.
+            "fetch_office_messages" -> {
+                val limit = args.optInt("limit", 20)
+                val keyword = args.optString("keyword", "")
+                val since = when (val raw = args.opt("since")) {
+                    null -> null
+                    is Number -> raw.toLong()
+                    else -> raw.toString().trim().toLongOrNull()
+                }
+                val result = OfficeClient.fetch(ctx, limit, keyword, since)
+                Out(result.json, result.short, false)
             }
 
             else -> err("허용되지 않은 도구입니다: $name", true)

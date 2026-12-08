@@ -55,7 +55,18 @@ object GeminiClient {
         var lastError: String? = null
         var lastCode = 0
         for (model in chain) {
-            val call = callModel(key, model, systemText, history)
+            var withThinking = Prefs.thinkingOk(ctx) && fastThinkingModel(model)
+            var call = callModel(key, model, systemText, history, withThinking)
+            // A model that refuses thinkingConfig answers 400; the same request
+            // without it is retried once and the refusal is remembered.
+            if (call.code == 400 && withThinking) {
+                val plain = callModel(key, model, systemText, history, false)
+                if (plain.error == null) {
+                    Prefs.setThinkingOk(ctx, false)
+                    withThinking = false
+                    call = plain
+                }
+            }
             if (call.error == null) {
                 if (!model.equals(saved, ignoreCase = true)) {
                     Prefs.setModel(ctx, model)
@@ -75,11 +86,22 @@ object GeminiClient {
         return Response(null, lastError, null, lastCode)
     }
 
+    /**
+     * The thinking budget is what makes a several-step 신청 flow land, but the
+     * top of it costs seconds on every turn. Low thinking keeps the planning and
+     * gives the owner an answer in a fraction of the time.
+     */
+    private fun fastThinkingModel(model: String): Boolean {
+        val m = model.lowercase()
+        return m.startsWith("gemini-4-") || m.startsWith("gemini-3")
+    }
+
     private fun callModel(
         key: String,
         model: String,
         systemText: String,
-        history: List<JSONObject>
+        history: List<JSONObject>,
+        withThinking: Boolean
     ): Call {
         val url = "$BASE/models/" + Uri.encode(model) + ":generateContent?key=" + Uri.encode(key)
 
@@ -90,10 +112,11 @@ object GeminiClient {
             JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemText)))
         )
         body.put("tools", JSONArray().put(JSONObject().put("functionDeclarations", Tools.declarations())))
-        body.put(
-            "generationConfig",
-            JSONObject().put("temperature", 0.2).put("maxOutputTokens", 4096)
-        )
+        val generation = JSONObject().put("temperature", 0.2).put("maxOutputTokens", 4096)
+        if (withThinking) {
+            generation.put("thinkingConfig", JSONObject().put("thinkingLevel", "low"))
+        }
+        body.put("generationConfig", generation)
 
         var conn: HttpURLConnection? = null
         try {

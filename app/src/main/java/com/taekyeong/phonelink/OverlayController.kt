@@ -58,6 +58,8 @@ class OverlayController(private val svc: AccessibilityService) {
      * edited before sending.
      */
     private val presetChips: List<Pair<String, String>> = listOf(
+        "📋 방 목록 신청" to
+            "먼저 fetch_office_messages로 태경비서방의 최근 미신청 목록을 읽어와. 거기 적힌 상품들(카카오 선물하기 또는 무신사)을 확인해서, 지금 열린 앱에서 그 목록에 있는 미신청 상품들만 골라 차례대로 신청해 줘. 유료 결제는 멈춰.",
         "🎁 카톡 체험단" to
             "지금 화면에서 아직 신청 안 한 체험단 상품 하나 눌러서 들어가. 옵션 첫 번째 거 고르고 기본 배송지로 신청 완료까지 진행해. 0원이 아니면 멈춰. 끝나면 다음 상품도 이어서 해.",
         "👕 무신사 체험단" to

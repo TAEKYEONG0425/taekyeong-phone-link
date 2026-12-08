@@ -124,4 +124,59 @@ object Prefs {
 
     fun bubbleOn(c: Context): Boolean = sp(c).getBoolean("bubble_on", true)
     fun setBubbleOn(c: Context, v: Boolean) = sp(c).edit().putBoolean("bubble_on", v).apply()
+
+    // ------------------------------------------------------- 태경비서방 연동
+
+    /**
+     * The 태경비서 room this app can read. Address and room code are ordinary
+     * coordinates and stay here as defaults; the room key is a credential and
+     * never appears in the source of this public repository — the owner pastes
+     * it into the settings screen, where it lands in SharedPreferences on this
+     * phone only.
+     */
+    const val OFFICE_BASE_DEFAULT = "https://taekyeong-office.xorud8584000.workers.dev"
+    const val OFFICE_ROOM_DEFAULT = "nzUwvAgFXRMC"
+
+    fun officeBase(c: Context): String =
+        sp(c).getString("office_base", OFFICE_BASE_DEFAULT)?.trim().orEmpty()
+            .ifEmpty { OFFICE_BASE_DEFAULT }
+
+    fun setOfficeBase(c: Context, v: String) = sp(c).edit()
+        .putString("office_base", v.trim().ifEmpty { OFFICE_BASE_DEFAULT })
+        .apply()
+
+    fun officeRoom(c: Context): String =
+        sp(c).getString("office_room", OFFICE_ROOM_DEFAULT)?.trim().orEmpty()
+            .ifEmpty { OFFICE_ROOM_DEFAULT }
+
+    fun setOfficeRoom(c: Context, v: String) = sp(c).edit()
+        .putString("office_room", v.trim().ifEmpty { OFFICE_ROOM_DEFAULT })
+        .apply()
+
+    /** Only the parsed `amk_…` key is stored, never the pasted link around it. */
+    fun officeKey(c: Context): String = sp(c).getString("office_key", "") ?: ""
+
+    fun setOfficeKey(c: Context, v: String) =
+        sp(c).edit().putString("office_key", OfficeKey.parse(v)).apply()
+
+    fun clearOfficeKey(c: Context) = sp(c).edit().remove("office_key").apply()
+
+    /** Where this phone stopped reading the room; 0 means it never read it. */
+    fun officeSince(c: Context): Long = sp(c).getLong("office_since", 0L)
+    fun setOfficeSince(c: Context, v: Long) = sp(c).edit().putLong("office_since", v).apply()
+
+    /** The last message list this phone read, so a repeated ask still has it. */
+    fun officeCache(c: Context): String = sp(c).getString("office_cache", "") ?: ""
+    fun setOfficeCache(c: Context, v: String) = sp(c).edit().putString("office_cache", v).apply()
+
+    fun officeCacheAt(c: Context): Long = sp(c).getLong("office_cache_at", 0L)
+    fun setOfficeCacheAt(c: Context, v: Long) = sp(c).edit().putLong("office_cache_at", v).apply()
+
+    /**
+     * Whether the model accepts `thinkingConfig.thinkingLevel`. Learned from the
+     * API itself: a 400 on a request that carried it turns it off for good, so
+     * a model that refuses it is never slowed down by the retry again.
+     */
+    fun thinkingOk(c: Context): Boolean = sp(c).getBoolean("thinking_ok", true)
+    fun setThinkingOk(c: Context, v: Boolean) = sp(c).edit().putBoolean("thinking_ok", v).apply()
 }

@@ -34,8 +34,14 @@ class ScreenShot(val base64: String, val width: Int, val height: Int) {
  *    null. Vision is an improvement, never a requirement.
  */
 object ScreenShotter {
-    private const val MAX_LONG_SIDE = 1024
-    private const val QUALITY = 72
+    /**
+     * A 768px long side and 60% JPEG: each frame is ~40% smaller than the
+     * 1024/72 pair, so it uploads and is read by the model sooner. The node
+     * listing still carries exact labels and boxes; the picture is for what has
+     * no label, and a tap is placed from the picture's own scale note.
+     */
+    private const val MAX_LONG_SIDE = 768
+    private const val QUALITY = 60
     private const val MIN_INTERVAL_MS = 450L
     private const val ERROR_INTERVAL_SHORT = 3
     private const val WAIT_MS = 2500L

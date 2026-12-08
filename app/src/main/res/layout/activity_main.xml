@@ -224,6 +224,83 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="22dp"
+            android:text="4. 태경비서방 연동"
+            android:textColor="@color/text"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="방에 올린 미신청 목록을 AI가 읽어 옵니다. 방 열쇠는 이 폰에만 저장되고 앱 코드·공개 저장소에는 들어가지 않습니다. 열쇠가 없어도 폰 조작은 그대로 됩니다."
+            android:textColor="@color/text_dim"
+            android:textSize="12sp" />
+
+        <EditText
+            android:id="@+id/etOfficeBase"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:background="@color/card"
+            android:hint="비서실 주소"
+            android:inputType="textUri"
+            android:minHeight="48dp"
+            android:padding="12dp"
+            android:textColor="@color/text"
+            android:textColorHint="@color/text_dim"
+            android:textSize="13sp" />
+
+        <EditText
+            android:id="@+id/etOfficeRoom"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:background="@color/card"
+            android:hint="방 코드"
+            android:inputType="text"
+            android:minHeight="48dp"
+            android:padding="12dp"
+            android:textColor="@color/text"
+            android:textColorHint="@color/text_dim"
+            android:textSize="13sp" />
+
+        <EditText
+            android:id="@+id/etOfficeKey"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:background="@color/card"
+            android:hint="방 열쇠 amk_… 또는 초대링크(#k=…)"
+            android:inputType="textPassword"
+            android:minHeight="48dp"
+            android:padding="12dp"
+            android:textColor="@color/text"
+            android:textColorHint="@color/text_dim"
+            android:textSize="13sp" />
+
+        <Button
+            android:id="@+id/btnOfficeSave"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:backgroundTint="@color/accent"
+            android:text="연동 저장"
+            android:textColor="@color/primary_dark" />
+
+        <Button
+            android:id="@+id/btnOfficeTest"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:backgroundTint="@color/card"
+            android:text="연결 확인"
+            android:textColor="@color/text" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="22dp"
             android:background="@color/card"
             android:padding="14dp"
             android:text="사용법\n1) Gemini API 키를 넣고 저장\n2) 접근성 설정에서 '금콩 링크'를 켜기\n3) '다른 앱 위에 표시' 권한 허용\n4) 생체 해제 → 눈/제어 켜기\n5) 노란 버블을 눌러 명령 입력\n\n정지 버튼을 누르면 AI는 스스로 풀 수 없습니다. 재개는 폰 주인(생체 해제)만 가능합니다. 앱 코드가 막는 것은 은행·증권·페이 앱 같은 금융 앱입니다. 무료 체험단·이벤트·리뷰 작성은 막지 않고, 실제 돈이 나가는 유료 결제만 하지 않습니다."
@@ -234,7 +311,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="18dp"
-            android:text="v1.1.1 · taekyeong-phone-link"
+            android:text="v2.1.0 · taekyeong-phone-link"
             android:textColor="@color/text_dim"
             android:textSize="11sp" />
     </LinearLayout>

@@ -40,6 +40,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var swControl: Switch
     private lateinit var btnBubble: Button
 
+    private lateinit var etOfficeBase: EditText
+    private lateinit var etOfficeRoom: EditText
+    private lateinit var etOfficeKey: EditText
+    private lateinit var btnOfficeTest: Button
+
     private lateinit var modelAdapter: ArrayAdapter<String>
 
     private val ticker = Handler(Looper.getMainLooper())
@@ -69,6 +74,11 @@ class MainActivity : AppCompatActivity() {
         swEye = findViewById(R.id.swEye)
         swControl = findViewById(R.id.swControl)
         btnBubble = findViewById(R.id.btnBubble)
+
+        etOfficeBase = findViewById(R.id.etOfficeBase)
+        etOfficeRoom = findViewById(R.id.etOfficeRoom)
+        etOfficeKey = findViewById(R.id.etOfficeKey)
+        btnOfficeTest = findViewById(R.id.btnOfficeTest)
 
         ensureCustomOption()
         modelAdapter = simpleAdapter(models)
@@ -108,6 +118,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnModels.setOnClickListener { fetchModels() }
+
+        findViewById<Button>(R.id.btnOfficeSave).setOnClickListener { saveOffice() }
+        btnOfficeTest.setOnClickListener { testOffice() }
 
         findViewById<Button>(R.id.btnUnlock).setOnClickListener { requestUnlock() }
 
@@ -218,7 +231,64 @@ class MainActivity : AppCompatActivity() {
         spMinutes.setSelection(if (minIdx >= 0) minIdx else 0)
         swEye.isChecked = Prefs.eyeOn(this)
         swControl.isChecked = Prefs.controlOn(this)
+
+        etOfficeBase.setText(Prefs.officeBase(this))
+        etOfficeRoom.setText(Prefs.officeRoom(this))
+        // The saved key never goes back onto the screen: the field stays empty
+        // and says a key is already on this phone, until the owner pastes one.
+        val savedKey = Prefs.officeKey(this)
+        // A key already typed into the box is left alone; only the hint follows
+        // what is stored, so nothing the owner pasted disappears mid-edit.
+        etOfficeKey.hint = if (savedKey.isEmpty()) {
+            "방 열쇠 amk_… 또는 초대링크(#k=…)"
+        } else {
+            "저장됨 (${OfficeKey.tail(savedKey)}) · 바꿀 때만 새로 붙여넣기"
+        }
         binding = false
+    }
+
+    /**
+     * Stores the room address, code and key. A pasted invite link is reduced to
+     * the key alone; an empty key field keeps the key already on this phone.
+     */
+    private fun saveOffice() {
+        val typedKey = etOfficeKey.text?.toString().orEmpty().trim()
+        if (typedKey.isNotEmpty()) {
+            val parsed = OfficeKey.parse(typedKey)
+            if (!OfficeKey.looksValid(parsed)) {
+                Toast.makeText(
+                    this,
+                    "열쇠 형식이 아닙니다. amk_… 열쇠나 #k=… 가 들어간 초대링크를 붙여넣어 주세요",
+                    Toast.LENGTH_LONG
+                ).show()
+                return
+            }
+            Prefs.setOfficeKey(this, parsed)
+            etOfficeKey.setText("")
+        }
+        Prefs.setOfficeBase(this, etOfficeBase.text?.toString().orEmpty())
+        Prefs.setOfficeRoom(this, etOfficeRoom.text?.toString().orEmpty())
+        loadPrefs()
+        refresh()
+        Toast.makeText(
+            this,
+            if (Prefs.officeKey(this).isEmpty()) "저장했습니다 · 방 열쇠는 아직 없습니다" else "태경비서방 연동을 저장했습니다",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    /** Asks the room for its own name, without reading or consuming any message. */
+    private fun testOffice() {
+        btnOfficeTest.isEnabled = false
+        btnOfficeTest.text = "확인 중…"
+        Thread {
+            val result = OfficeClient.ping(applicationContext)
+            runOnUiThread {
+                btnOfficeTest.isEnabled = true
+                btnOfficeTest.text = "연결 확인"
+                Toast.makeText(this, result.short, Toast.LENGTH_LONG).show()
+            }
+        }.start()
     }
 
     /** Asks Gemini which models this key can call and offers them in the spinner. */
@@ -271,6 +341,9 @@ class MainActivity : AppCompatActivity() {
         sb.append("\n접근성: ").append(if (accessOn) "켜짐" else "꺼짐 — 설정에서 켜세요")
         sb.append(" · 다른 앱 위 표시: ").append(if (overlayOn) "허용" else "필요")
         sb.append("\n모델: ").append(Prefs.model(this))
+        sb.append("\n태경비서방: ").append(
+            if (Prefs.officeKey(this).isEmpty()) "열쇠 없음 — 4번에서 넣으세요" else "연동됨"
+        )
         tvStatus.text = sb.toString()
     }
 

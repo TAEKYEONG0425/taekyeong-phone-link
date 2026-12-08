@@ -8,6 +8,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -50,6 +51,13 @@ object AgentEngine {
     private var lastActionSig = ""
     private var lastActionCount = 0
 
+    /**
+     * Identifies the run that is current. A run the owner spoke over unwinds in
+     * the background; when it does, it must not write the history or clear the
+     * running flag of the run that replaced it.
+     */
+    @Volatile private var runId = 0
+
     @Volatile private var running = false
     @Volatile private var halt = false
     @Volatile var ownerTyping = false
@@ -61,6 +69,7 @@ object AgentEngine {
     fun detach() {
         service = null
         halt = true
+        runId++
         job?.cancel()
         job = null
         running = false
@@ -75,6 +84,7 @@ object AgentEngine {
     /** Owner pressed stop. Nothing inside the loop can undo this. */
     fun stop() {
         halt = true
+        runId++
         job?.cancel()
         job = null
         running = false
@@ -103,13 +113,34 @@ object AgentEngine {
             ui("👁 눈(보기)이 꺼져 있습니다. 설정에서 켜 주세요.")
             return
         }
-        if (running) {
-            ui("⏳ 아직 진행 중입니다. 끝나면 말씀드릴게요.")
-            return
+
+        // The owner spoke while the assistant was working. Instead of bouncing
+        // the line back ("아직 진행 중"), the old loop stops where it stands and
+        // the new words are taken at once — that is what talking back and forth
+        // needs: a mid-errand "잠깐", "그거 말고", or a plain question lands.
+        val previous = job
+        val interrupted = running && previous != null
+        halt = true
+        previous?.cancel()
+        job = null
+        running = false
+        runId++
+        val id = runId
+        if (interrupted) ui("↩️ 하던 일은 잠깐 멈추고 새 말부터 들을게요.")
+
+        scope.launch {
+            // A step already in flight (a screen read or one HTTP call) is given
+            // a moment to unwind, so two loops never write the same history.
+            if (previous != null) withTimeoutOrNull(2_000L) { previous.join() }
+            if (id != runId) return@launch
+            if (Prefs.stopped(ctx) || !Gate.isUnlocked(ctx) || !Prefs.eyeOn(ctx)) {
+                running = false
+                return@launch
+            }
+            halt = false
+            running = true
+            job = scope.launch { runLoop(ctx, command, svc, id) }
         }
-        halt = false
-        running = true
-        job = scope.launch { runLoop(ctx, command, svc) }
     }
 
     private fun loadGuide(ctx: Context): String = try {
@@ -138,6 +169,8 @@ object AgentEngine {
         "edit_text" -> "글자 입력"
         "go_back" -> "뒤로"
         "go_home" -> "홈"
+        "fetch_office_messages" ->
+            "태경비서방 읽기" + (args.optString("keyword", "").takeIf { it.isNotBlank() }?.let { " · '$it'" } ?: "")
         else -> name
     }
 
@@ -388,7 +421,8 @@ object AgentEngine {
     private suspend fun runLoop(
         ctx: Context,
         command: String,
-        svc: PhoneLinkAccessibilityService
+        svc: PhoneLinkAccessibilityService,
+        id: Int
     ) {
         val conv = ArrayList<JSONObject>(committed.size)
         for (t in committed) conv.add(clone(t))
@@ -540,8 +574,12 @@ object AgentEngine {
         } catch (e: Throwable) {
             ui("⚠️ 오류: ${e.message}")
         } finally {
-            commit(conv)
-            running = false
+            // A superseded run leaves the history and the running flag to the
+            // run that replaced it.
+            if (id == runId) {
+                commit(conv)
+                running = false
+            }
         }
     }
 
