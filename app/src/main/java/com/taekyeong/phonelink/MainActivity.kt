@@ -98,6 +98,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etOfficeRoom: EditText
     private lateinit var etOfficeKey: EditText
     private lateinit var btnOfficeTest: Button
+    private lateinit var btnOfficeWeb: Button
 
     private lateinit var modelAdapter: ArrayAdapter<String>
 
@@ -190,6 +191,7 @@ class MainActivity : AppCompatActivity() {
         etOfficeRoom = findViewById(R.id.etOfficeRoom)
         etOfficeKey = findViewById(R.id.etOfficeKey)
         btnOfficeTest = findViewById(R.id.btnOfficeTest)
+        btnOfficeWeb = findViewById(R.id.btnOfficeWeb)
     }
 
     private fun wireTopBar() {
@@ -424,6 +426,48 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * 웹 화면 끄기/켜기 — the one-press way for the owner (and for us) to see
+     * whether the office WebView is what closes the app. Everything else —
+     * 접근성, 루미, 설정, AI — keeps working with it off.
+     */
+    private fun toggleOfficeWeb() {
+        val now = !Prefs.officeWeb(this)
+        Prefs.setOfficeWeb(this, now)
+        if (!now) {
+            val w = web
+            web = null
+            loadedUrl = ""
+            if (w != null) {
+                try {
+                    webHost.removeView(w)
+                    w.stopLoading()
+                    w.loadUrl("about:blank")
+                    w.destroy()
+                } catch (t: Throwable) {
+                    CrashCatcher.note(this, "웹 화면 정리", t)
+                }
+            }
+            showSafePanel()
+            Toast.makeText(this, "웹 화면을 껐습니다 · 이 상태로도 설정은 다 됩니다", Toast.LENGTH_LONG).show()
+        } else {
+            CrashCatcher.setSafeMode(this, false)
+            webFailure = ""
+            try {
+                safePanel.visibility = View.GONE
+            } catch (ignored: Throwable) {
+                // nothing to restore
+            }
+            if (ensureWeb() != null) {
+                loadOffice()
+                Toast.makeText(this, "웹 화면을 켰습니다", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this, "이번에도 웹 화면을 만들지 못했습니다", Toast.LENGTH_LONG).show()
+            }
+        }
+        refresh()
+    }
+
     private fun loadOffice() {
         val w = web ?: return
         val url = officeUrl()
@@ -478,6 +522,7 @@ class MainActivity : AppCompatActivity() {
         btnModels.setOnClickListener { fetchModels() }
         findViewById<Button>(R.id.btnOfficeSave).setOnClickListener { saveOffice() }
         btnOfficeTest.setOnClickListener { testOffice() }
+        btnOfficeWeb.setOnClickListener { toggleOfficeWeb() }
 
         btnBubble.setOnClickListener {
             val ov = PhoneLinkAccessibilityService.instance?.overlayController()
@@ -810,6 +855,7 @@ class MainActivity : AppCompatActivity() {
 
         btnBubble.text = if (Prefs.bubbleOn(this)) "루미 숨기기" else "루미 띄우기"
         btnMic.text = if (VoiceInput.permitted(this)) "🎤 마이크 허용됨" else "🎤 마이크 권한"
+        btnOfficeWeb.text = if (Prefs.officeWeb(this)) "웹 화면 끄기 (문제 확인용)" else "웹 화면 켜기"
 
         val sb = StringBuilder()
         sb.append(if (paused) "⏸ 일시정지 — 헤더의 ▶로 다시 시작" else "● 활성 — 접근성이 켜져 있는 동안 계속 동작")

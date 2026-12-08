@@ -425,6 +425,16 @@
                     android:textSize="12sp" />
             </LinearLayout>
 
+            <Button
+                android:id="@+id/btnOfficeWeb"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:backgroundTint="#F1F5F9"
+                android:text="웹 화면 끄기 (문제 확인용)"
+                android:textColor="#64748B"
+                android:textSize="12sp" />
+
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
