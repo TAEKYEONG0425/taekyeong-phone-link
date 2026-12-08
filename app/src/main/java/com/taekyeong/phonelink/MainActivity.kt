@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.view.View
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
@@ -20,16 +21,31 @@ import androidx.core.content.ContextCompat
 
 class MainActivity : AppCompatActivity() {
 
-    private val models = listOf("gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash")
+    companion object {
+        private const val CUSTOM_MODEL = "직접 입력"
+    }
+
+    /** Offered first; the owner can also fetch the live list or type a name. */
+    private val modelPresets = mutableListOf(
+        Prefs.DEFAULT_MODEL,
+        "gemini-2.5-pro",
+        "gemini-2.5-flash",
+        "gemini-2.0-flash"
+    )
+    private val models: MutableList<String> = ArrayList(modelPresets)
     private val minutes = listOf(5, 10, 15)
 
     private lateinit var tvStatus: TextView
     private lateinit var etApiKey: EditText
     private lateinit var spModel: Spinner
+    private lateinit var etModelCustom: EditText
+    private lateinit var btnModels: Button
     private lateinit var spMinutes: Spinner
     private lateinit var swEye: Switch
     private lateinit var swControl: Switch
     private lateinit var btnBubble: Button
+
+    private lateinit var modelAdapter: ArrayAdapter<String>
 
     private val ticker = Handler(Looper.getMainLooper())
     private var binding = false
@@ -45,26 +61,58 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
+        // A build older than this one saved "gemini-2.5-flash", which the API
+        // now answers with 404. Move that value before anything is shown.
+        Prefs.migrate(this)
+
         tvStatus = findViewById(R.id.tvStatus)
         etApiKey = findViewById(R.id.etApiKey)
         spModel = findViewById(R.id.spModel)
+        etModelCustom = findViewById(R.id.etModelCustom)
+        btnModels = findViewById(R.id.btnModels)
         spMinutes = findViewById(R.id.spMinutes)
         swEye = findViewById(R.id.swEye)
         swControl = findViewById(R.id.swControl)
         btnBubble = findViewById(R.id.btnBubble)
 
-        spModel.adapter = simpleAdapter(models)
+        ensureCustomOption()
+        modelAdapter = simpleAdapter(models)
+        spModel.adapter = modelAdapter
+        spModel.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(
+                parent: android.widget.AdapterView<*>?,
+                view: View?,
+                position: Int,
+                id: Long
+            ) {
+                val custom = models.getOrNull(position) == CUSTOM_MODEL
+                etModelCustom.visibility = if (custom) View.VISIBLE else View.GONE
+                if (custom && etModelCustom.text.isNullOrBlank()) {
+                    etModelCustom.setText(Prefs.model(this@MainActivity))
+                }
+            }
+
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+        }
         spMinutes.adapter = simpleAdapter(minutes.map { "${it}분" })
 
         loadPrefs()
 
         findViewById<Button>(R.id.btnSave).setOnClickListener {
+            val chosen = selectedModel()
+            if (chosen.isEmpty()) {
+                Toast.makeText(this, "모델명을 입력해 주세요", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
             Prefs.setApiKey(this, etApiKey.text?.toString().orEmpty())
-            Prefs.setModel(this, models[spModel.selectedItemPosition.coerceIn(0, models.size - 1)])
+            Prefs.setModel(this, chosen)
             Prefs.setUnlockMinutes(this, minutes[spMinutes.selectedItemPosition.coerceIn(0, minutes.size - 1)])
-            Toast.makeText(this, "저장했습니다", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "저장했습니다 · 모델 $chosen", Toast.LENGTH_SHORT).show()
+            loadPrefs()
             refresh()
         }
+
+        btnModels.setOnClickListener { fetchModels() }
 
         findViewById<Button>(R.id.btnUnlock).setOnClickListener { requestUnlock() }
 
@@ -140,16 +188,82 @@ class MainActivity : AppCompatActivity() {
         return adapter
     }
 
+    /** Keeps "직접 입력" as the last entry, wherever the list came from. */
+    private fun ensureCustomOption() {
+        models.remove(CUSTOM_MODEL)
+        models.add(CUSTOM_MODEL)
+    }
+
+    /** The spinner value, or whatever the owner typed in the custom field. */
+    private fun selectedModel(): String {
+        val picked = models.getOrNull(spModel.selectedItemPosition).orEmpty()
+        return if (picked == CUSTOM_MODEL) {
+            etModelCustom.text?.toString()?.trim().orEmpty()
+                .removePrefix("models/")
+        } else {
+            picked
+        }
+    }
+
     private fun loadPrefs() {
         binding = true
         etApiKey.setText(Prefs.apiKey(this))
-        val modelIdx = models.indexOf(Prefs.model(this))
-        spModel.setSelection(if (modelIdx >= 0) modelIdx else 0)
+        val saved = Prefs.model(this)
+        val idx = models.indexOf(saved)
+        if (idx >= 0 && saved != CUSTOM_MODEL) {
+            spModel.setSelection(idx)
+            etModelCustom.visibility = View.GONE
+        } else {
+            val customIdx = models.indexOf(CUSTOM_MODEL)
+            spModel.setSelection(if (customIdx >= 0) customIdx else 0)
+            etModelCustom.setText(saved)
+            etModelCustom.visibility = View.VISIBLE
+        }
         val minIdx = minutes.indexOf(Prefs.unlockMinutes(this))
         spMinutes.setSelection(if (minIdx >= 0) minIdx else 0)
         swEye.isChecked = Prefs.eyeOn(this)
         swControl.isChecked = Prefs.controlOn(this)
         binding = false
+    }
+
+    /** Asks Gemini which models this key can call and offers them in the spinner. */
+    private fun fetchModels() {
+        Prefs.setApiKey(this, etApiKey.text?.toString().orEmpty())
+        if (Prefs.apiKey(this).isBlank()) {
+            Toast.makeText(this, "API 키를 먼저 입력해 주세요", Toast.LENGTH_SHORT).show()
+            return
+        }
+        btnModels.isEnabled = false
+        btnModels.text = "불러오는 중…"
+        Thread {
+            val result = GeminiClient.listModels(applicationContext)
+            runOnUiThread {
+                btnModels.isEnabled = true
+                btnModels.text = getString(R.string.load_models)
+                if (result.error != null || result.names.isEmpty()) {
+                    Toast.makeText(
+                        this,
+                        "모델 목록을 받지 못했습니다: " + (result.error ?: "빈 목록"),
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return@runOnUiThread
+                }
+                val current = Prefs.model(this)
+                models.clear()
+                models.addAll(result.names)
+                ensureCustomOption()
+                modelAdapter.notifyDataSetChanged()
+                val idx = models.indexOf(current)
+                if (idx >= 0 && current != CUSTOM_MODEL) {
+                    spModel.setSelection(idx)
+                }
+                Toast.makeText(
+                    this,
+                    "${result.names.size}개 모델을 받았습니다",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }.start()
     }
 
     private fun refresh() {

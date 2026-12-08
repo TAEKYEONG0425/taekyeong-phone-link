@@ -78,6 +78,40 @@
             android:background="@color/card"
             android:minHeight="48dp" />
 
+        <EditText
+            android:id="@+id/etModelCustom"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:background="@color/card"
+            android:hint="@string/hint_model_custom"
+            android:inputType="text"
+            android:minHeight="48dp"
+            android:padding="12dp"
+            android:textColor="@color/text"
+            android:textColorHint="@color/text_dim"
+            android:textSize="14sp"
+            android:visibility="gone" />
+
+        <Button
+            android:id="@+id/btnModels"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:backgroundTint="@color/card"
+            android:text="@string/load_models"
+            android:textColor="@color/text"
+            android:textSize="13sp" />
+
+        <TextView
+            android:id="@+id/tvModelHint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="@string/model_hint"
+            android:textColor="@color/text_dim"
+            android:textSize="11sp" />
+
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -200,7 +234,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="18dp"
-            android:text="v1.0.0 · taekyeong-phone-link"
+            android:text="v1.1.0 · taekyeong-phone-link"
             android:textColor="@color/text_dim"
             android:textSize="11sp" />
     </LinearLayout>

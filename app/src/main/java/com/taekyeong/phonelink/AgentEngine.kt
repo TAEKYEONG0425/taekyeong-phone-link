@@ -182,6 +182,7 @@ object AgentEngine {
                 }
 
                 val resp = GeminiClient.generate(ctx, guide, conv)
+                if (resp.notice != null) ui("ℹ️ ${resp.notice}")
                 if (resp.error != null) {
                     ui("⚠️ ${resp.error}")
                     break

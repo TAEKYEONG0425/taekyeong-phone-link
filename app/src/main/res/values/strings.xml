@@ -12,6 +12,9 @@
     <string name="open_overlay">다른 앱 위 표시 권한</string>
     <string name="bubble_on">버블 띄우기</string>
     <string name="bubble_off">버블 끄기</string>
+    <string name="hint_model_custom">모델명 직접 입력 (예: gemini-3.5-flash-lite)</string>
+    <string name="load_models">사용 가능한 모델 불러오기</string>
+    <string name="model_hint">기본값 gemini-3.5-flash-lite · gemini-2.5-flash는 신규 사용자에게 제공이 끊겨 선택하면 자동으로 3.5-flash-lite로 바뀝니다.</string>
     <string name="eye_on">눈 (화면 보기)</string>
     <string name="control_on">제어 (누르기·입력)</string>
 </resources>

@@ -12,6 +12,7 @@ import android.text.InputType
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
@@ -44,6 +45,17 @@ class OverlayController(private val svc: AccessibilityService) {
     private val lines = ArrayList<String>()
 
     private fun dp(v: Int): Int = (v * ctx.resources.displayMetrics.density).toInt()
+
+    private fun screenWidth(): Int = ctx.resources.displayMetrics.widthPixels
+
+    private fun screenHeight(): Int = ctx.resources.displayMetrics.heightPixels
+
+    /** Real status-bar height, so the top-anchored panel never sits under it. */
+    private fun statusBarHeight(): Int {
+        val id = ctx.resources.getIdentifier("status_bar_height", "dimen", "android")
+        val h = if (id > 0) ctx.resources.getDimensionPixelSize(id) else 0
+        return if (h > 0) h else dp(24)
+    }
 
     private fun toast(msg: String) {
         main.post { Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show() }
@@ -253,12 +265,20 @@ class OverlayController(private val svc: AccessibilityService) {
                     cornerRadii = floatArrayOf(
                         dp(16).toFloat(), dp(16).toFloat(),
                         dp(16).toFloat(), dp(16).toFloat(),
-                        0f, 0f, 0f, 0f
+                        dp(16).toFloat(), dp(16).toFloat(),
+                        dp(16).toFloat(), dp(16).toFloat()
                     )
                     setColor(Color.parseColor("#F20B1220"))
                     setStroke(dp(1), Color.parseColor("#662DD4BF"))
                 }
             }
+
+            // The panel hangs from the top, so the keyboard rises underneath it
+            // instead of over the input row.
+            val screenH = screenHeight()
+            val sideMargin = dp(8)
+            val baseLogHeight = (screenH * 0.26f).toInt().coerceIn(dp(110), dp(230))
+            var logParams: LinearLayout.LayoutParams? = null
 
             val header = LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -332,8 +352,8 @@ class OverlayController(private val svc: AccessibilityService) {
             }
             root.addView(scroll, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(190)
-            ))
+                baseLogHeight
+            ).also { logParams = it })
 
             val inputRow = LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -393,14 +413,16 @@ class OverlayController(private val svc: AccessibilityService) {
             ))
 
             val lp = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT,
+                (screenWidth() - sideMargin * 2).coerceAtLeast(dp(260)),
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT
             )
-            lp.gravity = Gravity.BOTTOM
+            lp.gravity = Gravity.TOP or Gravity.START
+            lp.x = sideMargin
+            lp.y = statusBarHeight() + dp(6)
             lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
                 WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED
             try {
@@ -409,6 +431,44 @@ class OverlayController(private val svc: AccessibilityService) {
             } catch (e: Throwable) {
                 toast("채팅창을 띄울 수 없습니다: ${e.message}")
                 return@post
+            }
+
+            // The panel covers the bubble's spot while it is open.
+            removeView(bubble)
+            bubble = null
+
+            // If the system reports the keyboard, squeeze the log so the input
+            // row and 보내기 stay above it on tall screens (Fold7 unfolded) too.
+            root.setOnApplyWindowInsetsListener { _, insets ->
+                try {
+                    val imeBottom = insets.getInsets(WindowInsets.Type.ime()).bottom
+                    val params = logParams
+                    if (params != null) {
+                        val wanted = if (imeBottom > 0) {
+                            val visibleAboveKeyboard = screenH - imeBottom
+                            val chrome = dp(150) // header + input row + paddings
+                            (visibleAboveKeyboard - lp.y - chrome)
+                                .coerceAtLeast(dp(54))
+                                .coerceAtMost(baseLogHeight)
+                        } else {
+                            baseLogHeight
+                        }
+                        if (params.height != wanted) {
+                            params.height = wanted
+                            scroll.layoutParams = params
+                            scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+                        }
+                    }
+                } catch (e: Throwable) {
+                    // insets are a refinement; the fixed layout already clears the keyboard
+                }
+                insets
+            }
+            root.requestApplyInsets()
+
+            input.setOnFocusChangeListener { _, hasFocus ->
+                AgentEngine.ownerTyping = hasFocus
+                if (hasFocus) scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
             }
 
             for (l in lines) log.append(l + "\n")
@@ -434,6 +494,7 @@ class OverlayController(private val svc: AccessibilityService) {
             } catch (e: Throwable) {
                 // keyboard already gone
             }
+            if (Prefs.bubbleOn(ctx) && bubble == null) showBubble(true)
         }
     }
 

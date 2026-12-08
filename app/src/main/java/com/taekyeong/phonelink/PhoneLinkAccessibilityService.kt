@@ -49,6 +49,7 @@ class PhoneLinkAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        Prefs.migrate(this)
         instance = this
         if (overlay == null) overlay = OverlayController(this)
         overlay?.attach()
