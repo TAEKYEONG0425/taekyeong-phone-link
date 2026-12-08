@@ -1641,25 +1641,42 @@ class OverlayController(private val svc: AccessibilityService) {
 private class WindowHost(context: Context) : FrameLayout(context) {
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        repairChildren(this, 0)
+        repair(this, 0)
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 
-    private fun repairChildren(group: ViewGroup, depth: Int) {
+    /**
+     * Puts any child that somehow holds WindowManager.LayoutParams back on
+     * params its own parent can measure. Only that one case is touched: a child
+     * with the right params is left exactly as it is, so this is silent in a
+     * healthy layout.
+     */
+    private fun repair(group: ViewGroup, depth: Int) {
         if (depth > 8) return
         for (i in 0 until group.childCount) {
             val child = group.getChildAt(i) ?: continue
             try {
                 val lp = child.layoutParams
-                if (lp == null) {
-                    child.layoutParams = group.generateDefaultLayoutParams()
-                } else if (!group.checkLayoutParams(lp)) {
-                    child.layoutParams = group.generateLayoutParams(lp)
+                if (lp is WindowManager.LayoutParams) {
+                    val w = if (lp.width > 0) lp.width else ViewGroup.LayoutParams.MATCH_PARENT
+                    val h = if (lp.height > 0) lp.height else ViewGroup.LayoutParams.WRAP_CONTENT
+                    val next: ViewGroup.LayoutParams? = when (group) {
+                        is LinearLayout -> LinearLayout.LayoutParams(w, h)
+                        is FrameLayout -> FrameLayout.LayoutParams(w, h)
+                        else -> null
+                    }
+                    if (next != null) {
+                        child.layoutParams = next
+                        CrashCatcher.note(
+                            context, "창 자식의 레이아웃 파라미터 복구",
+                            IllegalStateException(child.javaClass.name)
+                        )
+                    }
                 }
             } catch (t: Throwable) {
-                CrashCatcher.note(group.context, "레이아웃 파라미터 복구", t)
+                CrashCatcher.note(context, "레이아웃 파라미터 복구", t)
             }
-            if (child is ViewGroup) repairChildren(child, depth + 1)
+            if (child is ViewGroup) repair(child, depth + 1)
         }
     }
 }
