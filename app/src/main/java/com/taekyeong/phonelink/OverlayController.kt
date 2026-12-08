@@ -259,6 +259,21 @@ class OverlayController(private val svc: AccessibilityService) {
      */
     private fun moveView(v: View?, lp: WindowManager.LayoutParams?) {
         if (v == null || lp == null) return
+        // Only a window's own root belongs to the WindowManager; it is the one
+        // view with no View parent. A child (the pet's WebView, its picture)
+        // must never be handed to updateViewLayout: that call does
+        // `view.setLayoutParams(windowParams)` *before* it fails, and
+        // WindowManager.LayoutParams is not a MarginLayoutParams — the next
+        // FrameLayout measure then dies with
+        // `ClassCastException: WindowManager$LayoutParams cannot be cast to
+        // ViewGroup$MarginLayoutParams` (the v4.0.0~v4.0.1 crash).
+        if (v.parent != null) {
+            CrashCatcher.note(
+                ctx, "창 루트가 아닌 뷰를 움직이려 함",
+                IllegalStateException("moveView: " + v.javaClass.name)
+            )
+            return
+        }
         try {
             if (!v.isAttachedToWindow) return
             wm.updateViewLayout(v, lp)
@@ -471,7 +486,7 @@ class OverlayController(private val svc: AccessibilityService) {
             }
             Prefs.setBubbleOn(ctx, true)
 
-            val host = FrameLayout(ctx)
+            val host = WindowHost(ctx)
             host.contentDescription = "루미 · 링콩"
 
             // The 3D pet is the app's heaviest window (a WebView drawing with
@@ -567,14 +582,18 @@ class OverlayController(private val svc: AccessibilityService) {
             lp.x = dp(8)
             lp.y = (screenHeight() * 0.62f).toInt()
             petParams = lp
-            attachPetTouch(host, lp)
-            // The WebView fills the pet, so it is the view that actually
-            // receives the finger; the host would never see the touch.
-            petWeb?.let { w ->
-                w.isClickable = true
-                attachPetTouch(w, lp)
+            attachPetTouch(host)
+            // The WebView fills the pet, so it is the child that actually
+            // receives the finger; the host would never see the touch. Each
+            // child only reports the gesture — what moves is always the
+            // window root (see attachPetTouch / moveView).
+            for (i in 0 until host.childCount) {
+                val child = host.getChildAt(i) ?: continue
+                if (child is WebView) {
+                    child.isClickable = true
+                }
+                attachPetTouch(child)
             }
-            host.getChildAt(0)?.takeIf { it !is WebView }?.let { attachPetTouch(it, lp) }
             try {
                 wm.addView(host, lp)
                 bubble = host
@@ -590,7 +609,18 @@ class OverlayController(private val svc: AccessibilityService) {
         }
     }
 
-    private fun attachPetTouch(v: View, lp: WindowManager.LayoutParams) {
+    /**
+     * Drag, tap and press on the pet.
+     *
+     * The listener may sit on the WebView or the picture that fills the pet,
+     * but a drag moves the *window*: [moveView] is given the window root
+     * (`bubble`) together with the window's own params (`petParams`). Passing
+     * the touched child there — which is what v4.0.0~v4.0.1 did — put
+     * WindowManager.LayoutParams on a FrameLayout child, and the very next
+     * measure pass killed the process with the ClassCastException the black box
+     * recorded.
+     */
+    private fun attachPetTouch(v: View) {
         var downRawX = 0f
         var downRawY = 0f
         var startX = 0
@@ -598,6 +628,9 @@ class OverlayController(private val svc: AccessibilityService) {
         var moved = false
 
         v.setOnTouchListener { _, event ->
+            val lp = petParams
+            val win = bubble
+            if (lp == null || win == null) return@setOnTouchListener false
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     downRawX = event.rawX
@@ -615,7 +648,8 @@ class OverlayController(private val svc: AccessibilityService) {
                     if (Math.abs(dx) > dp(6) || Math.abs(dy) > dp(6)) moved = true
                     lp.x = startX + dx.toInt()
                     lp.y = startY + dy.toInt()
-                    moveView(v, lp)
+                    // The window moves; the child that took the finger does not.
+                    moveView(win, lp)
                     // The eyes follow the finger.
                     val cx = petSize / 2f
                     val cy = petSize / 2f
@@ -1586,6 +1620,46 @@ class OverlayController(private val svc: AccessibilityService) {
         main.post {
             main.removeCallbacks(progressClear)
             main.postDelayed(progressClear, 900L)
+        }
+    }
+}
+
+/**
+ * The top view of a window added by `WindowManager.addView`.
+ *
+ * Its own layout params are WindowManager.LayoutParams, which extends
+ * ViewGroup.LayoutParams but **not** ViewGroup.MarginLayoutParams. A child that
+ * ever carries those params (because someone called `updateViewLayout` on it,
+ * or a future edit copies the root's params down) makes the next
+ * `FrameLayout.measureChildWithMargins` throw
+ * `ClassCastException: WindowManager$LayoutParams cannot be cast to
+ * ViewGroup$MarginLayoutParams`, which kills the process on the spot and cannot
+ * be caught in app code. Before measuring, this host puts every child back on
+ * params its parent understands, so that crash can never come back from any
+ * direction.
+ */
+private class WindowHost(context: Context) : FrameLayout(context) {
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        repairChildren(this, 0)
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
+    private fun repairChildren(group: ViewGroup, depth: Int) {
+        if (depth > 8) return
+        for (i in 0 until group.childCount) {
+            val child = group.getChildAt(i) ?: continue
+            try {
+                val lp = child.layoutParams
+                if (lp == null) {
+                    child.layoutParams = group.generateDefaultLayoutParams()
+                } else if (!group.checkLayoutParams(lp)) {
+                    child.layoutParams = group.generateLayoutParams(lp)
+                }
+            } catch (t: Throwable) {
+                CrashCatcher.note(group.context, "레이아웃 파라미터 복구", t)
+            }
+            if (child is ViewGroup) repairChildren(child, depth + 1)
         }
     }
 }

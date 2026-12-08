@@ -41,6 +41,7 @@ object CrashCatcher {
     private const val K_FAST = "fast_crash_count"
     private const val K_SAFE = "safe_mode"
     private const val K_NOTES = "notes"
+    private const val K_BUILD = "known_build"
 
     /** A crash this soon after the process started counts as a startup crash. */
     private const val STARTUP_WINDOW_MS = 90_000L
@@ -68,7 +69,18 @@ object CrashCatcher {
         app = context
         val s = sp(context)
         synchronized(lock) {
-            s.edit().putLong(K_BOOT_AT, System.currentTimeMillis()).commit()
+            val build = versionName(context)
+            val seen = s.getString(K_BUILD, "").orEmpty()
+            val editor = s.edit()
+                .putLong(K_BOOT_AT, System.currentTimeMillis())
+                .putString(K_BUILD, build)
+            // A new build is a new chance: the startup-crash streak and 안전
+            // 모드 belong to the build that crashed, not to one that has never
+            // run yet. The crash record itself is kept.
+            if (seen.isNotEmpty() && seen != build) {
+                editor.putBoolean(K_SAFE, false).putInt(K_FAST, 0)
+            }
+            editor.commit()
         }
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         if (previous is Saver) return
@@ -285,7 +297,7 @@ object CrashCatcher {
         return f.format(Date(at))
     }
 
-    /** `4.0.1 (12)` — the build the crash belongs to. */
+    /** `4.0.2 (13)` — the build the crash belongs to. */
     private fun versionName(ctx: Context): String = try {
         val pm = ctx.packageManager
         val info = pm.getPackageInfo(ctx.packageName, 0)

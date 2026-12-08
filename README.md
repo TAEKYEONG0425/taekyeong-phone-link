@@ -20,6 +20,15 @@ AI는 **Gemini API 직결**(`generativelanguage.googleapis.com`)로 동작하며
 - **비밀번호·OTP 보호**: 비밀번호/OTP/보안키패드 화면은 입력값을 `[PROTECTED]`로 가리고 스크린샷을 원천 차단
 - 시스템 프롬프트: `app/src/main/assets/ai_guide.txt`
 
+## v4.0.2 변경 (versionCode 13) — 크래시 원인 확정·수정
+블랙박스(v4.0.1)가 남긴 `java.lang.ClassCastException: android.view.WindowManager$LayoutParams cannot be cast to android.view.ViewGroup$MarginLayoutParams` 의 발생 지점을 코드에서 확정하고 고친 빌드입니다.
+
+- **원인**: v4.0.0(`031d008`)에서 루미의 터치를 WebView에 직접 연결하면서 `attachPetTouch(w, lp)`에 **자식 뷰(WebView·그림 펫)와 창의 `WindowManager.LayoutParams`를 함께** 넘겼다. 손가락이 조금이라도 움직이면(탭에도 1px 이동은 들어온다) `wm.updateViewLayout(자식, 창파라미터)`가 불리고, `WindowManagerGlobal.updateViewLayout`은 실패하기 **전에** `view.setLayoutParams(windowParams)`를 먼저 실행한다. 그 결과 오버레이 `FrameLayout`의 자식이 `WindowManager.LayoutParams`를 들게 되고, 다음 measure에서 `FrameLayout.measureChildWithMargins` → `(MarginLayoutParams) child.getLayoutParams()` 가 터져 **프로세스째(액티비티+접근성 서비스) 즉시 종료**됐다. 접근성 서비스가 같은 프로세스라 앱을 열 때 루미가 다시 뜨고, 그 루미를 만지면 앱이 죽는 것으로 보였다
+- **수정 1 — 창만 움직인다**: `attachPetTouch(v)`는 이제 자식의 제스처만 받고, 이동은 항상 `moveView(bubble, petParams)`(창 루트 + 창 파라미터)로 한다. 덕분에 끌어 옮기기가 실제로 동작한다(전에는 `IllegalArgumentException`이 조용히 삼켜져 창이 움직이지 않았다)
+- **수정 2 — `moveView` 불변식**: `v.parent != null`(창 루트가 아님)이면 움직이지 않고 `CrashCatcher`에 한 줄만 남긴다. `updateViewLayout`은 창 루트에만 닿는다
+- **수정 3 — `WindowHost`**: `WindowManager.addView`로 붙이는 루미 창의 최상위를 `FrameLayout` 대신 `WindowHost`(FrameLayout 하위 클래스)로 만들고, `onMeasure` 직전에 자식들의 `layoutParams`가 부모 타입에 맞는지 검사해 어긋난 것을 부모의 `generateLayoutParams`로 되돌린다. 같은 방식의 크래시가 어느 방향에서 다시 들어와도 measure 단계에서 막힌다
+- **새 빌드는 새 기회**: `CrashCatcher.install`이 빌드(`4.0.2 (13)`)가 바뀐 것을 보면 `safe_mode`와 시작 크래시 연속 횟수를 스스로 지운다(크래시 기록 자체는 유지). 이전 빌드에서 안전 모드에 갇힌 채 업데이트해도 웹 화면·3D 루미가 정상으로 돌아온다
+
 ## v4.0.1 변경 (versionCode 12) — 크래시 전수 점검·수정
 앱을 열자마자 종료되던 문제를 잡는 빌드입니다. 원인을 하나로 특정할 수 없어 **의심되는 모든 길을 막고, 다시 튕기면 이유가 폰에 남게** 했습니다.
 
