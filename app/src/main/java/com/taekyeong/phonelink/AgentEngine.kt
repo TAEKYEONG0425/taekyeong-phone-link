@@ -285,19 +285,22 @@ object AgentEngine {
 
     /**
      * True when the words are a question about the state or a bit of talk, not
-     * an errand: a status marker or a question mark, and no order verb. "이거
-     * 뭐야" and "지금 화면 어때" are not here — those need eyes, so they keep
-     * their screen read.
+     * an errand: a status marker, or a short question about how something went,
+     * and no order verb in either case. "이거 뭐야" and "무신사 뭐 있어?" are not
+     * here — those need eyes, so they keep their screen read.
      */
     private fun isTalkOnly(command: String): Boolean {
         val c = command.trim().lowercase()
         if (c.isEmpty()) return true
         if (c.length > 60) return false
-        val asks = talkMarkers.any { c.contains(it) } ||
-            c.endsWith("?") || c.endsWith("까")
-        if (!asks) return false
-        return workVerbs.none { c.contains(it) }
+        if (workVerbs.any { c.contains(it) }) return false
+        if (talkMarkers.any { c.contains(it) }) return true
+        val question = c.endsWith("?") || c.endsWith("까")
+        return question && c.length <= 24 && statusWords.any { c.contains(it) }
     }
+
+    /** Words that make a short question one about how things went. */
+    private val statusWords = listOf("됐", "돼", "했", "중이", "상태", "어디", "무슨", "몇 개", "몇개")
 
     /** What the owner's question is answered from: the gate and last stop. */
     private fun stateNote(ctx: Context): String =
