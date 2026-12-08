@@ -34,7 +34,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 
 /**
- * 링콩 v4.1.0 — the app is the 태경 비서실 first: a full WebView of the office
+ * 링콩 v4.2.0 — the app is the 태경 비서실 first: a full WebView of the office
  * under a thin white header (active dot, today's API cost, ⏸/▶, ⚙️). Settings
  * open over it with the accessibility state, the Gemini key and model, the
  * office address and room key, the pet's stroll and 3D switch, the usage card,
@@ -42,6 +42,11 @@ import androidx.core.content.ContextCompat
  *
  * There is no clock and no fingerprint any more: the assistant is awake while
  * the accessibility service is on, and the only rest is the owner's ⏸.
+ *
+ * v4.2.0 adds the 「금콩아」 wake word ([WakeWordService], the switch below) and
+ * the home-screen widget ([LinkongWidgetProvider]). The widget's 🎤 opens this
+ * activity with [EXTRA_LISTEN_ONCE] when the phone refuses a background
+ * foreground-service start, so a tap always ends in a listening mic.
  *
  * Everything that builds a screen is wrapped: a failure leaves a readable
  * message and a record in [CrashCatcher] instead of closing the app. The office
@@ -54,6 +59,12 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val CUSTOM_MODEL = "직접 입력"
         private const val HOME_URL = Prefs.OFFICE_BASE_DEFAULT
+
+        /** 위젯 🎤의 대체 경로: 백그라운드에서 서비스를 못 열었을 때 앱이 대신 듣는다. */
+        const val EXTRA_LISTEN_ONCE = "listen_once"
+
+        /** 위젯이 마이크 권한이 없어 앱을 열었을 때 — 권한 창을 바로 띄운다. */
+        const val EXTRA_ASK_MIC = "ask_mic"
     }
 
     private val models: MutableList<String> = ArrayList(Prefs.MODEL_CHOICES)
@@ -61,6 +72,12 @@ class MainActivity : AppCompatActivity() {
     private val micPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             refresh()
+            if (granted && pendingWake) {
+                // 호출어 스위치를 누른 뒤 권한을 물은 경우 — 허용되면 바로 이어서 켠다.
+                pendingWake = false
+                setWakeOn(true)
+                return@registerForActivityResult
+            }
             Toast.makeText(
                 this,
                 if (granted) "🎤 마이크를 허용했습니다 · 채팅의 🎤로 말해 주세요"
@@ -68,6 +85,20 @@ class MainActivity : AppCompatActivity() {
                 Toast.LENGTH_LONG
             ).show()
         }
+
+    /**
+     * Android 13+ 알림 권한. 거절해도 호출어 대기는 돈다 — 다만 "듣고 있다"는
+     * 상시 알림이 보이지 않으므로, 켜는 순간 한 번만 요청한다.
+     */
+    private val notifyPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (!granted) {
+                toastLong("알림을 허용하지 않아 '듣는 중' 표시가 보이지 않습니다 · 대기는 계속됩니다")
+            }
+        }
+
+    /** 마이크 권한을 기다리는 중인 호출어 켜기 요청. */
+    private var pendingWake = false
 
     private var web: WebView? = null
     private var webFailure: String = ""
@@ -94,6 +125,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnMic: Button
     private lateinit var swPetWalk: Switch
     private lateinit var swPetWeb: Switch
+    private lateinit var swWake: Switch
 
     private lateinit var etOfficeLink: EditText
     private lateinit var etOfficeRoom: EditText
@@ -148,6 +180,7 @@ class MainActivity : AppCompatActivity() {
         step("설정 화면") { setupSettings() }
         step("비서실 열기") { loadOffice() }
         step("버튼 연결") { wireTopBar() }
+        step("호출어 연결") { handleIntent(intent) }
 
         if (CrashCatcher.isUnseen(this)) announceLastCrash()
     }
@@ -189,6 +222,7 @@ class MainActivity : AppCompatActivity() {
         btnMic = findViewById(R.id.btnMic)
         swPetWalk = findViewById(R.id.swPetWalk)
         swPetWeb = findViewById(R.id.swPetWeb)
+        swWake = findViewById(R.id.swWake)
         etOfficeLink = findViewById(R.id.etOfficeLink)
         etOfficeRoom = findViewById(R.id.etOfficeRoom)
         etOfficeKey = findViewById(R.id.etOfficeKey)
@@ -332,7 +366,7 @@ class MainActivity : AppCompatActivity() {
         s.cacheMode = WebSettings.LOAD_DEFAULT
         s.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         try {
-            s.userAgentString = s.userAgentString + " Linkong/4.0.3"
+            s.userAgentString = s.userAgentString + " Linkong/4.2.0"
         } catch (t: Throwable) {
             CrashCatcher.note(this, "User-Agent", t)
         }
@@ -561,6 +595,11 @@ class MainActivity : AppCompatActivity() {
             ).show()
         }
 
+        swWake.setOnCheckedChangeListener { _, checked ->
+            if (binding) return@setOnCheckedChangeListener
+            setWakeOn(checked)
+        }
+
         swPetWeb.setOnCheckedChangeListener { _, checked ->
             if (binding) return@setOnCheckedChangeListener
             Prefs.setPetWeb(this, checked)
@@ -669,6 +708,7 @@ class MainActivity : AppCompatActivity() {
             }
             swPetWalk.isChecked = Prefs.petWalk(this)
             swPetWeb.isChecked = Prefs.petWeb(this)
+            swWake.isChecked = Prefs.wakeOn(this)
 
             etOfficeLink.setText(Prefs.officeLink(this))
             etOfficeRoom.setText(Prefs.officeRoom(this))
@@ -802,6 +842,107 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // ------------------------------------------------------------- 호출어 대기
+
+    /**
+     * 「금콩아」 스위치.
+     *
+     * 켜는 순서가 중요하다: 마이크 권한 → (Android 13+) 알림 권한 안내 → 서비스.
+     * 권한이 없는데 스위치만 켜 두면 서비스가 즉시 죽어 "켜진 줄 알았는데 아닌"
+     * 상태가 되므로, 권한이 허용된 뒤에야 [Prefs.setWakeOn]을 참으로 쓴다.
+     */
+    private fun setWakeOn(on: Boolean) {
+        if (!on) {
+            Prefs.setWakeOn(this, false)
+            WakeWordService.stop(this)
+            toastLong("호출어 대기를 껐습니다 · 마이크도 닫았습니다")
+            refresh()
+            return
+        }
+        if (!VoiceInput.available(this)) {
+            Prefs.setWakeOn(this, false)
+            toastLong("이 기기에는 음성 인식 서비스가 없습니다")
+            refresh()
+            return
+        }
+        if (!VoiceInput.permitted(this)) {
+            pendingWake = true
+            toastLong("마이크를 허용하면 바로 「금콩아」 대기가 시작됩니다")
+            micPermission.launch(android.Manifest.permission.RECORD_AUDIO)
+            refresh()
+            return
+        }
+        askNotifyOnce()
+        if (WakeWordService.start(this)) {
+            Prefs.setWakeOn(this, true)
+            toastLong("「금콩아」라고 부르면 듣습니다 · 알림에서 끌 수 있습니다")
+        } else {
+            Prefs.setWakeOn(this, false)
+            toastLong("지금은 마이크 서비스를 열 수 없습니다 · 앱을 화면에 두고 다시 켜 주세요")
+        }
+        refresh()
+    }
+
+    /** Android 13+에서 한 번만 묻는다(거절해도 대기는 계속된다). */
+    private fun askNotifyOnce() {
+        try {
+            if (android.os.Build.VERSION.SDK_INT < 33) return
+            val granted = checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (granted) return
+            if (Prefs.wakeOn(this)) return
+            notifyPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "알림 권한", t)
+        }
+    }
+
+    /**
+     * 위젯·알림에서 이 화면으로 넘어온 요청.
+     *
+     * - [EXTRA_ASK_MIC]: 마이크 권한 창을 바로 띄운다.
+     * - [EXTRA_LISTEN_ONCE]: 위젯 🎤가 백그라운드에서 서비스를 못 열었을 때 —
+     *   앱이 화면에 있으니 여기서는 반드시 열린다.
+     *
+     * 어느 쪽이든 요청은 한 번만 처리되도록 인텐트에서 지운다(회전·재개 때 반복 방지).
+     */
+    private fun handleIntent(intent: Intent?) {
+        if (intent == null) return
+        val askMic = intent.getBooleanExtra(EXTRA_ASK_MIC, false)
+        val listenOnce = intent.getBooleanExtra(EXTRA_LISTEN_ONCE, false)
+        intent.removeExtra(EXTRA_ASK_MIC)
+        intent.removeExtra(EXTRA_LISTEN_ONCE)
+
+        if (askMic && !VoiceInput.permitted(this)) {
+            micPermission.launch(android.Manifest.permission.RECORD_AUDIO)
+            return
+        }
+        if (listenOnce) {
+            if (!VoiceInput.permitted(this)) {
+                toastLong("마이크 권한이 없습니다 · 🎤 마이크 권한을 눌러 허용해 주세요")
+                return
+            }
+            if (!WakeWordService.command(this)) {
+                toastLong("음성 인식을 열지 못했습니다 · 채팅의 🎤를 눌러 주세요")
+            }
+            return
+        }
+        // 앱을 열 때마다 주인이 켜 둔 대기를 되살린다(재부팅·서비스 종료 뒤 복구 경로).
+        if (Prefs.wakeOn(this) && !WakeWordService.isRunning() && VoiceInput.permitted(this)) {
+            WakeWordService.start(this)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        try {
+            setIntent(intent)
+            handleIntent(intent)
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "위젯 요청", t)
+        }
+    }
+
     /** Asks the room for its own name, without reading or consuming any message. */
     private fun testOffice() {
         btnOfficeTest.isEnabled = false
@@ -929,6 +1070,13 @@ class MainActivity : AppCompatActivity() {
             if (Prefs.officeKey(this).isEmpty()) "열쇠 없음 — 3번에서 넣으세요" else "연동됨"
         )
         sb.append("\n음성 입력: ").append(VoiceInput.stateText(this))
+        val wakeState = when {
+            !Prefs.wakeOn(this) -> "꺼짐"
+            WakeWordService.isRunning() -> "「금콩아」 듣는 중"
+            else -> "켜는 중… (앱을 열어 두면 바로 붙습니다)"
+        }
+        sb.append("\n호출어 대기: ").append(wakeState)
+        sb.append(" · 홈 위젯 🎤는 스위치와 상관없이 한 번 듣습니다")
         if (CrashCatcher.safeMode(this)) sb.append("\n🛟 안전 모드 — 웹 화면을 빼고 열었습니다")
         tvStatus.text = sb.toString()
 

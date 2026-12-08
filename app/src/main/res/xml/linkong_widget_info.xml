@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    홈 화면 위젯 정보 — 기본 4×2, 가로·세로 모두 리사이즈.
+
+    minWidth/minHeight는 4×2 셀의 실제 크기(셀당 70dp − 패딩)에 맞춘 값이고,
+    targetCellWidth/Height(Android 12+)는 런처가 "4×2로 놓아 달라"고 읽는 값이다.
+    updatePeriodMillis=0: 스스로 도는 갱신은 없다 — 값이 바뀔 때 앱이 직접 다시
+    그린다(배터리). 새로고침 버튼이 그 자리를 대신한다.
+-->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    tools:targetApi="31"
+    android:description="@string/widget_description"
+    android:initialLayout="@layout/widget_linkong"
+    android:minHeight="110dp"
+    android:minResizeHeight="70dp"
+    android:minResizeWidth="180dp"
+    android:minWidth="250dp"
+    android:previewLayout="@layout/widget_linkong"
+    android:resizeMode="horizontal|vertical"
+    android:targetCellHeight="2"
+    android:targetCellWidth="4"
+    android:updatePeriodMillis="0"
+    android:widgetCategory="home_screen" />

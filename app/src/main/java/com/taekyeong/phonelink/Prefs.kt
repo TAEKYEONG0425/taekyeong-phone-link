@@ -170,6 +170,17 @@ object Prefs {
     fun petWalk(c: Context): Boolean = sp(c).getBoolean("pet_walk", true)
     fun setPetWalk(c: Context, v: Boolean) = sp(c).edit().putBoolean("pet_walk", v).apply()
 
+    // ------------------------------------------------------- 「금콩아」 호출어
+
+    /**
+     * True while the 「금콩아」 wake-word loop should be listening. It is the
+     * owner's switch, not a record of whether the service happens to be alive:
+     * a phone that reboots or a service the system kills finds this still true
+     * and arms itself again (see WakeWordService / MainActivity).
+     */
+    fun wakeOn(c: Context): Boolean = sp(c).getBoolean("wake_on", false)
+    fun setWakeOn(c: Context, v: Boolean) = sp(c).edit().putBoolean("wake_on", v).apply()
+
     /**
      * Whether Lumi is drawn by the 3D WebView. Off means the old still picture,
      * which is also what an install that died while the WebView was being built

@@ -6,6 +6,13 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- The 🎤 button: the phone's own speech recogniser, nothing is recorded here. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- 「금콩아」 호출어 대기: 마이크를 쓰는 포그라운드 서비스 (Android 14+ 타입 권한) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <!-- 호출어 대기 중임을 알리는 상시 알림 (Android 13+) -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 호출어를 들었을 때의 짧은 진동 -->
+    <uses-permission android:name="android.permission.VIBRATE" />
 
     <!-- Android 11+ hides the speech service unless it is named here. -->
     <queries>
@@ -48,6 +55,33 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_service_config" />
         </service>
+
+        <!--
+            「금콩아」 호출어 대기 — 마이크를 쓰는 포그라운드 서비스.
+            타입(microphone)은 Android 14+에서 필수이고, 이 선언이 없으면
+            startForeground가 SecurityException으로 죽는다.
+        -->
+        <service
+            android:name=".WakeWordService"
+            android:exported="false"
+            android:foregroundServiceType="microphone"
+            android:stopWithTask="false" />
+
+        <!--
+            홈 화면 위젯. 런처가 APPWIDGET_UPDATE를 보내야 하므로 exported=true이고,
+            버튼은 명시적 인텐트(클래스 지정)로만 이 리시버에 닿는다.
+        -->
+        <receiver
+            android:name=".LinkongWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/linkong_widget_info" />
+        </receiver>
     </application>
 
 </manifest>

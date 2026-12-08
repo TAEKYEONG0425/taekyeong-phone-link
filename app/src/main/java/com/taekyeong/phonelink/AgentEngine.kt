@@ -113,6 +113,13 @@ object AgentEngine {
         } catch (t: Throwable) {
             CrashCatcher.noteGlobal("채팅줄", t)
         }
+        // 홈 위젯의 가운데 칸은 마지막 한 줄을 보여 준다 — 앱을 안 보고 있을 때
+        // "요즘 무슨 일이 있었는지"가 그 한 줄이기 때문. 위젯이 없으면 아무 일도 없다.
+        try {
+            service?.let { WidgetState.noteLine(it, text) }
+        } catch (t: Throwable) {
+            CrashCatcher.noteGlobal("위젯 줄", t)
+        }
     }
 
     /**
