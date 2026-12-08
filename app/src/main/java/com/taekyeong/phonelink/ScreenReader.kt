@@ -178,7 +178,7 @@ object ScreenReader {
             out.put("protected", true)
             out.put(
                 "protected_note",
-                "비밀번호·OTP·보안키패드 화면입니다. 입력값은 $PROTECTED로 가려지고 " +
+                "비밀번호·OTP·보안키패드 화면입니다. 입력값은 ${PROTECTED}로 가려지고 " +
                     "이 화면의 스크린샷은 찍지 않습니다. 주인이 직접 입력해야 하는 단계입니다."
             )
         }
