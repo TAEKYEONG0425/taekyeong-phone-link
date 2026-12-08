@@ -398,7 +398,21 @@ class MainActivity : AppCompatActivity() {
             Prefs.setOfficeKey(this, parsed)
             etOfficeKey.setText("")
         }
-        Prefs.setOfficeLink(this, etOfficeLink.text?.toString().orEmpty())
+        val link = etOfficeLink.text?.toString().orEmpty().trim()
+        // A pasted invite link carries the room and the key inside it, so the
+        // two fields fill themselves instead of being retyped by hand.
+        if (link.isNotEmpty()) {
+            Regex("/r/([^/?#]+)").find(link)?.groupValues?.getOrNull(1)?.let { room ->
+                if (room.isNotBlank() && etOfficeRoom.text.isNullOrBlank()) {
+                    etOfficeRoom.setText(room)
+                }
+            }
+            if (typedKey.isEmpty()) {
+                val fromLink = OfficeKey.parse(link)
+                if (OfficeKey.looksValid(fromLink)) Prefs.setOfficeKey(this, fromLink)
+            }
+        }
+        Prefs.setOfficeLink(this, link)
         Prefs.setOfficeRoom(this, etOfficeRoom.text?.toString().orEmpty())
         loadPrefs()
         refresh()

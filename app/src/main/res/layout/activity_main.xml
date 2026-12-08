@@ -280,7 +280,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
                 android:background="@drawable/bg_input"
-                android:hint="비서실 주소 또는 방 링크 (비우면 기본 주소)"
+                android:hint="비서실 주소 또는 방 링크 (붙이면 방 코드·열쇠 자동)"
                 android:inputType="textUri"
                 android:minHeight="46dp"
                 android:paddingStart="12dp"
