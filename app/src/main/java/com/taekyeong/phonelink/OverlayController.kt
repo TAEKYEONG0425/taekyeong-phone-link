@@ -87,7 +87,15 @@ class OverlayController(private val svc: AccessibilityService) {
     private var officeTab: TextView? = null
 
     /** AI conversation lines, kept across panel sessions. */
-    private class Line(val kind: Int, val who: String, val text: String)
+    private class Line(
+        val kind: Int,
+        val who: String,
+        val text: String,
+        /** 방 역할(`owner`·`guest`·`agent`·`system`…). AI 대화 줄은 빈 값. */
+        val role: String = "",
+        /** 방 아바타 주소(`/api/media/…`). 없으면 빈 값. */
+        val avatarUrl: String = ""
+    )
 
     private val lines = ArrayList<Line>()
 
@@ -104,8 +112,11 @@ class OverlayController(private val svc: AccessibilityService) {
     /** How often the pet glances at the room: one read a minute is plenty. */
     private val watchEveryMs = 60_000L
 
-    /** How often the open panel refreshes the room, while the owner is reading it. */
-    private val officePollMs = 30_000L
+    /**
+     * How often the open panel looks at the room. The look itself is a long poll
+     * (`wait=25`), so this only decides how soon a finished poll starts again.
+     */
+    private val officePollMs = 1_500L
 
     /** What the assistant is doing right now, shown in the status bar only. */
     @Volatile private var progressText: String? = null
@@ -982,14 +993,17 @@ class OverlayController(private val svc: AccessibilityService) {
         // The AI is working, or the room was read a moment ago: another glance
         // now only spends the shared request budget and can trip a 429 on it.
         if (AgentEngine.isRunning()) return
-        if (OfficeClient.readRecently(30_000L)) return
+        if (OfficeClient.readRecently(5_000L)) return
         Bg.start("room-watch") {
             val posts = OfficeClient.newPosts(ctx)
             if (posts != null && posts.count > 0) {
                 val where = posts.room.ifEmpty { "비서실" }
                 val preview = posts.preview.take(48)
                 main.post {
-                    if (panel == null) petNote("🏢 $where · 새 글 ${posts.count}건\n$preview", "office")
+                    if (panel == null) {
+                        val head = if (posts.mention) "🏢 $where · 나를 부름" else "🏢 $where · 새 글 ${posts.count}건"
+                        petNote("$head\n$preview", "office")
+                    }
                 }
             }
         }
@@ -1265,6 +1279,8 @@ class OverlayController(private val svc: AccessibilityService) {
             else "링콩에게 시킬 일"
             if (mode == "office") {
                 officeNote = ""
+                // 지난번에 읽어 둔 방 이름을 바로 보여 준다(새 응답이 오면 그것으로 바뀐다).
+                if (roomName.isEmpty()) roomName = Prefs.officeRoomName(ctx)
                 refreshOffice()
                 startPolling()
             } else {
@@ -1382,20 +1398,27 @@ class OverlayController(private val svc: AccessibilityService) {
                     field.setSelection(text.length)
                     "⚠️ " + (sent.error ?: "보내지 못했습니다")
                 }
-                refreshOffice()
+                refreshOffice(0)
             }
         }
     }
 
     // -------------------------------------------------------------- office
 
-    private fun refreshOffice() {
+    /**
+     * 방을 한 번 읽는다. [waitSec]가 0보다 크면 롱폴이라, 새 글이 없으면 그만큼
+     * 기다렸다가 돌아온다(그동안 다른 요청은 없다). 받은 줄은 id 순서로 합치고,
+     * 방 주인 글은 오른쪽, 손님·에이전트는 왼쪽, 안내(`system`)는 회색 한 줄로 그린다.
+     */
+    private fun refreshOffice(waitSec: Int = 25) {
         if (mode != "office") return
         if (polling) return
         polling = true
+        // 첫 화면은 기다리지 않는다. 채운 뒤의 조회만 롱폴로 새 글을 기다린다.
+        val wait = if (officeItems.isEmpty()) 0 else waitSec
         Bg.start("office-chat") {
             val result = try {
-                OfficeClient.chat(ctx, 30)
+                OfficeClient.chat(ctx, 40, wait)
             } catch (t: Throwable) {
                 CrashCatcher.note(ctx, "방 읽기", t)
                 null
@@ -1414,28 +1437,39 @@ class OverlayController(private val svc: AccessibilityService) {
                 if (!result.ok) {
                     officeNote = "⚠️ " + result.short
                     renderMessages()
+                    refreshStatus()
                     return@post
                 }
                 if (result.room.isNotEmpty()) roomName = result.room
-                var added = 0
-                for (line in result.lines) {
-                    if (officeItems.any { it.first == line.id }) continue
-                    val head = if (line.mine) "나" else line.sender
-                    officeItems.add(
-                        line.id to Line(if (line.mine) 1 else 0, head, line.text)
-                    )
-                    added++
-                }
-                while (officeItems.size > 80) officeItems.removeAt(0)
-                if (added > 0) {
-                    renderMessages()
-                    scrollRef?.post { scrollRef?.fullScroll(View.FOCUS_DOWN) }
-                } else {
-                    renderMessages()
-                }
+                var added = addLines(result.lines)
+                // 앱을 다시 켠 뒤 처음 열었을 때: 이 폰이 마지막으로 읽은 목록으로 채운다.
+                if (officeItems.isEmpty()) added += addLines(OfficeClient.cachedLines(ctx))
+                if (officeItems.size > 1) officeItems.sortBy { it.first }
+                while (officeItems.size > 120) officeItems.removeAt(0)
+                renderMessages()
+                if (added > 0) scrollRef?.post { scrollRef?.fullScroll(View.FOCUS_DOWN) }
                 refreshStatus()
             }
         }
+    }
+
+    /** 새 줄만 officeItems에 더한다. 이미 있는 id는 건너뛴다. */
+    private fun addLines(lines: List<OfficeClient.ChatLine>): Int {
+        var added = 0
+        for (line in lines) {
+            if (officeItems.any { it.first == line.id }) continue
+            officeItems.add(
+                line.id to Line(
+                    kind = if (line.mine) 1 else RoomJson.side(line.role),
+                    who = if (line.mine) "나" else line.who,
+                    text = line.text,
+                    role = line.role,
+                    avatarUrl = line.avatarUrl
+                )
+            )
+            added++
+        }
+        return added
     }
 
     private val officePoll = object : Runnable {
@@ -1445,7 +1479,7 @@ class OverlayController(private val svc: AccessibilityService) {
                 main.postDelayed(this, officePollMs)
                 return
             }
-            refreshOffice()
+            refreshOffice(25)
             main.postDelayed(this, officePollMs)
         }
     }
@@ -1503,6 +1537,20 @@ class OverlayController(private val svc: AccessibilityService) {
         val row = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = if (mine) Gravity.END else Gravity.START
+        }
+        // 방 줄에만 아바타를 붙인다(역할이 있는 줄). AI 대화 줄은 지금처럼 글자만.
+        if (!mine && line.role.isNotEmpty()) {
+            val side = dp(26)
+            val avatar = ImageView(ctx).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                contentDescription = line.who
+            }
+            row.addView(avatar, LinearLayout.LayoutParams(side, side).apply {
+                gravity = Gravity.TOP
+                topMargin = dp(2)
+                marginEnd = dp(6)
+            })
+            OfficeMedia.into(ctx, line.avatarUrl, avatar)
         }
         row.addView(tv, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -1608,7 +1656,7 @@ class OverlayController(private val svc: AccessibilityService) {
                 Prefs.isPaused(ctx) -> "⏸ 일시정지 — ▶를 누르면 바로 동작"
                 mode == "office" -> when {
                     officeNote.startsWith("⏳") -> "방에 보내는 중…"
-                    roomName.isNotEmpty() -> "$roomName · 20초마다 확인"
+                    roomName.isNotEmpty() -> "$roomName · 새 글 기다리는 중"
                     Prefs.officeKey(ctx).isEmpty() -> "방 열쇠 없음 — 설정에서 넣어 주세요"
                     else -> "방 연결 중…"
                 }

@@ -51,8 +51,8 @@ android {
         applicationId = "com.taekyeong.phonelink"
         minSdk = 30
         targetSdk = 34
-        versionCode = 14
-        versionName = "4.0.3"
+        versionCode = 15
+        versionName = "4.1.0"
         resourceConfigurations += listOf("ko", "en")
     }
 
@@ -111,6 +111,14 @@ android {
             "/META-INF/NOTICE*"
         )
     }
+
+    /**
+     * 단위 테스트는 안드로이드 기기 없이 돈다. 방 JSON 파싱·멘션·오류 문구가
+     * 순수 함수([com.taekyeong.phonelink.RoomJson])라서 JUnit 테스트가 그대로 부를 수 있다.
+     */
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 if (releaseKeystoreFile != null) {
@@ -121,4 +129,9 @@ dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+
+    // 방 JSON 파싱 테스트: JVM에서 org.json을 쓸 수 있게 같은 구현을 넣는다
+    // (안드로이드의 org.json은 스텁이라 단위 테스트에서 그대로 쓸 수 없다).
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

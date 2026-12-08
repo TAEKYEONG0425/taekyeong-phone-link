@@ -17,4 +17,10 @@
     <string name="model_hint">기본값 gemini-4-hydrogen · gemini-2.5-flash는 신규 사용자에게 제공이 끊겨 선택하면 자동으로 바뀝니다.</string>
     <string name="eye_on">눈 (화면 보기)</string>
     <string name="control_on">제어 (누르기·입력)</string>
+
+    <!-- 태경비서실 연동 (3번) -->
+    <string name="office_rooms">방 고르기</string>
+    <string name="office_link_hint">비서실 주소 또는 방 링크 (붙이면 방 코드·열쇠 자동)</string>
+    <string name="office_key_hint">방 주인 열쇠 48자(hex) · amk_… · 초대링크(#k=…)</string>
+    <string name="office_room_hint">방 코드</string>
 </resources>
