@@ -297,7 +297,7 @@ object CrashCatcher {
         return f.format(Date(at))
     }
 
-    /** `4.0.2 (13)` — the build the crash belongs to. */
+    /** `4.0.3 (14)` — the build the crash belongs to. */
     private fun versionName(ctx: Context): String = try {
         val pm = ctx.packageManager
         val info = pm.getPackageInfo(ctx.packageName, 0)

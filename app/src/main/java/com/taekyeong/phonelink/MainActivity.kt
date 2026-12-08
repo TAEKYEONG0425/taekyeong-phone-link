@@ -33,7 +33,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 
 /**
- * 링콩 v4.0.2 — the app is the 태경 비서실 first: a full WebView of the office
+ * 링콩 v4.0.3 — the app is the 태경 비서실 first: a full WebView of the office
  * under a thin white header (active dot, today's API cost, ⏸/▶, ⚙️). Settings
  * open over it with the accessibility state, the Gemini key and model, the
  * office address and room key, the pet's stroll and 3D switch, the usage card,
@@ -329,7 +329,7 @@ class MainActivity : AppCompatActivity() {
         s.cacheMode = WebSettings.LOAD_DEFAULT
         s.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         try {
-            s.userAgentString = s.userAgentString + " Linkong/4.0.2"
+            s.userAgentString = s.userAgentString + " Linkong/4.0.3"
         } catch (t: Throwable) {
             CrashCatcher.note(this, "User-Agent", t)
         }

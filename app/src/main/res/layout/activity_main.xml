@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    링콩 v4.0.2 — 메인은 태경 비서실.
+    링콩 v4.0.3 — 메인은 태경 비서실.
 
     The WebView is deliberately NOT in this file: it is built in code, after
     the black box is read, so a launch that died twice in a row opens with the
@@ -617,7 +617,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="14dp"
-                android:text="v4.0.2 · taekyeong-phone-link"
+                android:text="v4.0.3 · taekyeong-phone-link"
                 android:textColor="#94A3B8"
                 android:textSize="10.5sp" />
         </LinearLayout>
