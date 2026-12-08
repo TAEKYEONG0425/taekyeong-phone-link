@@ -57,7 +57,7 @@ object VoiceInput {
             return
         }
         if (!permitted(ctx)) {
-            onError("마이크 권한이 없습니다. 금콩 링크 앱 설정에서 '마이크 권한'을 눌러 허용해 주세요.")
+            onError("마이크 권한이 없습니다. 링콩 앱 설정에서 '마이크 권한'을 눌러 허용해 주세요.")
             return
         }
         if (!available(ctx)) {

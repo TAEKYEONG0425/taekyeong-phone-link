@@ -129,7 +129,7 @@ object AgentEngine {
     fun submit(command: String) {
         val svc = service
         if (svc == null) {
-            ui("⚠️ 접근성 서비스가 꺼져 있습니다. 설정에서 '금콩 링크'를 켜 주세요.")
+            ui("⚠️ 접근성 서비스가 꺼져 있습니다. 설정에서 '링콩'을 켜 주세요.")
             return
         }
         val ctx = svc.applicationContext

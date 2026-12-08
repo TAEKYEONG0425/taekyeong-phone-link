@@ -408,7 +408,7 @@ class PhoneLinkAccessibilityService : AccessibilityService() {
             null
         }
         try {
-            cm.setPrimaryClip(ClipData.newPlainText("금콩 입력", text))
+            cm.setPrimaryClip(ClipData.newPlainText("링콩 입력", text))
         } catch (e: Throwable) {
             return false
         }
