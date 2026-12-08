@@ -35,10 +35,14 @@ object OfficeClient {
 
     /** At most two pages per read: every extra page is one more counted request. */
     private const val PAGE_BUDGET = 2
-    private const val PAGE_PAUSE_MS = 800L
 
-    /** The shortest gap between two real requests, whichever caller asks for one. */
-    private const val MIN_READ_GAP_MS = 15_000L
+    /**
+     * The shortest gap between two real requests, whichever caller asks for one.
+     * The room refuses an assistant's read that comes sooner than its own
+     * cooldown (30초, `assistant_read_seconds`), so a shorter gap here would only
+     * earn a 429 and then a 45초 lockout of every caller.
+     */
+    private const val MIN_READ_GAP_MS = 30_000L
 
     /** How long a 429 keeps every caller off the endpoint when the reply names no Retry-After. */
     private const val RATE_LIMIT_COOLDOWN_MS = 45_000L
@@ -185,14 +189,11 @@ object OfficeClient {
         var throttled = false
 
         while (pages < PAGE_BUDGET) {
-            if (pages > 0) {
-                try {
-                    Thread.sleep(PAGE_PAUSE_MS)
-                } catch (e: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    break
-                }
-            }
+            // A second page is a second counted request, and inside the room's
+            // cooldown it would be answered 429 and lock every caller for 45초.
+            // When the pacing says wait, hand back this page: the reply already
+            // says "더 있음" and the next call goes on from here.
+            if (pages > 0 && waitBeforeReadMs() > 0L) break
             val page = readPage(base, room, key, cursor)
             if (page.error != null) {
                 failure = page.error
