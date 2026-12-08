@@ -30,8 +30,11 @@ class ScreenShot(val base64: String, val width: Int, val height: Int) {
  *    [QUALITY], so one frame costs a small fraction of the context,
  *  - the platform refuses a capture within 333 ms of the previous one, so
  *    requests are spaced by [MIN_INTERVAL_MS],
- *  - any failure (secure window, rate limit, no accessibility access) returns
- *    null. Vision is an improvement, never a requirement.
+ *  - a password, OTP or security-keypad screen is never photographed at all:
+ *    the check runs before a frame is requested, and the refusal is reported so
+ *    the conversation can say why there is no picture. Any failure (secure
+ *    window, rate limit, no accessibility access) returns null instead;
+ *    vision is an improvement, never a requirement.
  */
 object ScreenShotter {
     /**
@@ -49,8 +52,19 @@ object ScreenShotter {
     private val io = Executors.newSingleThreadExecutor()
     @Volatile private var lastAt = 0L
 
+    /** Why the last capture was refused for privacy, or "" when it was not. */
+    @Volatile var blockedReason: String = ""
+        private set
+
     fun capture(svc: AccessibilityService): ScreenShot? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        // The lens closes before the shutter: a secret screen is not turned
+        // into an image, not even one that is thrown away afterwards.
+        if (isSecretScreen(svc)) {
+            blockedReason = "비밀번호·OTP·보안키패드 화면이라 스크린샷을 찍지 않았습니다."
+            return null
+        }
+        blockedReason = ""
         waitForSlot()
         var grabbed = grab(svc)
         if (grabbed.shot == null && grabbed.error == ERROR_INTERVAL_SHORT) {
@@ -65,6 +79,16 @@ object ScreenShotter {
         }
         lastAt = System.currentTimeMillis()
         return grabbed.shot
+    }
+
+    /** The platform's own answer to "is a password field in front of the owner". */
+    private fun isSecretScreen(svc: AccessibilityService): Boolean {
+        return try {
+            ScreenReader.isSensitive(svc.rootInActiveWindow)
+        } catch (e: Throwable) {
+            // If the screen cannot be inspected, nothing is captured.
+            true
+        }
     }
 
     private fun waitForSlot() {

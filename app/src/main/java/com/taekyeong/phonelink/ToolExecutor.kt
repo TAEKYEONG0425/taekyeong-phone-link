@@ -41,7 +41,7 @@ object ToolExecutor {
         if (!Prefs.eyeOn(ctx)) return err("눈(보기)이 꺼져 있습니다.", true)
 
         val pkg = PhoneLinkAccessibilityService.currentPackage()
-        if (FinanceGuard.isBlocked(pkg)) return err(FinanceGuard.message(), true)
+        if (FinanceGuard.gate(ctx, pkg)) return err(FinanceGuard.message(), true)
 
         // Waiting, reading and the room read move nothing on screen, so they are
         // allowed in view-only mode. Everything that touches the screen is not.
@@ -66,7 +66,7 @@ object ToolExecutor {
                     err("화면을 읽지 못했습니다. 잠금·권한을 확인해 주세요.", true)
                 } else {
                     val shot = if (Prefs.visionMode(ctx) == Prefs.VISION_TEXT) null else svc.captureForVision()
-                    val merged = if (shot == null) json else withVision(json, shot, svc)
+                    val merged = if (shot == null) withPrivacyNote(json) else withVision(json, shot, svc)
                     val short = "화면 읽기 · 항목 ${result.second.size}개" +
                         (if (shot != null) " + 사진" else "")
                     Out(merged, short, false, shot)
@@ -195,8 +195,9 @@ object ToolExecutor {
                 Out(JSONObject().put("ok", done).toString(), "홈")
             }
 
-            // Read only: no screen is touched, and the room's send ticket is
-            // dropped in the parser, so this tool cannot speak in the room.
+            // Read only: no screen is touched. The room's send confirmation is
+            // taken into OfficeClient's memory and never enters this result, so
+            // this tool cannot speak in the room.
             "fetch_office_messages" -> {
                 val limit = args.optInt("limit", 20)
                 val keyword = args.optString("keyword", "")
@@ -210,6 +211,38 @@ object ToolExecutor {
             }
 
             else -> err("허용되지 않은 도구입니다: $name", true)
+        }
+    }
+
+    /**
+     * When the lens stayed shut for privacy, the model is told why in the same
+     * answer, so it asks the owner to type instead of tapping blind.
+     */
+    private fun withPrivacyNote(json: String): String {
+        val why = ScreenShotter.blockedReason
+        if (why.isEmpty()) {
+            return try {
+                val o = JSONObject(json)
+                if (o.optBoolean("protected", false)) {
+                    o.put(
+                        "privacy",
+                        "비밀번호·OTP 화면입니다. 입력값은 ${ScreenReader.PROTECTED}로 가려지고 사진도 찍지 않습니다."
+                    )
+                    o.toString()
+                } else {
+                    json
+                }
+            } catch (e: Exception) {
+                json
+            }
+        }
+        return try {
+            val o = JSONObject(json)
+            o.put("privacy", why)
+            o.put("privacy_note", "주인이 직접 입력해야 하는 단계입니다. 비밀번호·인증번호는 대신 넣지 마세요.")
+            o.toString()
+        } catch (e: Exception) {
+            json
         }
     }
 

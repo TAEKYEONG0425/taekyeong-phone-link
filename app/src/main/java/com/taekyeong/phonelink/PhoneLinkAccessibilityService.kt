@@ -91,7 +91,7 @@ class PhoneLinkAccessibilityService : AccessibilityService() {
             null
         }
         val pkg = root?.packageName?.toString() ?: currentPackage()
-        if (FinanceGuard.isBlocked(pkg)) {
+        if (FinanceGuard.gate(this, pkg)) {
             lastRefs = emptyList()
             return Pair("""{"ok":false,"error":"금융 앱이라 열 수 없습니다"}""", emptyList())
         }
@@ -113,7 +113,7 @@ class PhoneLinkAccessibilityService : AccessibilityService() {
      */
     fun captureForVision(): ScreenShot? {
         if (!Gate.canRead(this)) return null
-        if (FinanceGuard.isBlocked(currentPackage())) return null
+        if (FinanceGuard.gate(this, currentPackage())) return null
         val ov = overlay
         ov?.hideForCapture()
         return try {

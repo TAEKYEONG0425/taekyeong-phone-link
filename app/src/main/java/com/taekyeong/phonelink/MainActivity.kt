@@ -14,6 +14,7 @@ import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
@@ -28,9 +29,24 @@ class MainActivity : AppCompatActivity() {
     /** Offered first; the owner can also fetch the live list or type a name. */
     private val modelPresets = Prefs.MODEL_CHOICES.toMutableList()
     private val models: MutableList<String> = ArrayList(modelPresets)
-    private val minutes = listOf(5, 10, 15)
+
+    /** The unlock windows the owner can pick, short errand to a long session. */
+    private val minutes = listOf(5, 10, 15, 30, 60)
+
+    private val micPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            refresh()
+            Toast.makeText(
+                this,
+                if (granted) "🎤 마이크를 허용했습니다 · 패널의 🎤로 말해 주세요"
+                else "마이크를 허용하지 않았습니다 · 글자로 입력할 수 있습니다",
+                Toast.LENGTH_LONG
+            ).show()
+        }
 
     private lateinit var tvStatus: TextView
+    private lateinit var tvGuard: TextView
+    private lateinit var tvGuardLog: TextView
     private lateinit var etApiKey: EditText
     private lateinit var spModel: Spinner
     private lateinit var etModelCustom: EditText
@@ -39,6 +55,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var swEye: Switch
     private lateinit var swControl: Switch
     private lateinit var btnBubble: Button
+    private lateinit var btnMic: Button
 
     private lateinit var etOfficeBase: EditText
     private lateinit var etOfficeRoom: EditText
@@ -66,6 +83,8 @@ class MainActivity : AppCompatActivity() {
         Prefs.migrate(this)
 
         tvStatus = findViewById(R.id.tvStatus)
+        tvGuard = findViewById(R.id.tvGuard)
+        tvGuardLog = findViewById(R.id.tvGuardLog)
         etApiKey = findViewById(R.id.etApiKey)
         spModel = findViewById(R.id.spModel)
         etModelCustom = findViewById(R.id.etModelCustom)
@@ -74,6 +93,7 @@ class MainActivity : AppCompatActivity() {
         swEye = findViewById(R.id.swEye)
         swControl = findViewById(R.id.swControl)
         btnBubble = findViewById(R.id.btnBubble)
+        btnMic = findViewById(R.id.btnMic)
 
         etOfficeBase = findViewById(R.id.etOfficeBase)
         etOfficeRoom = findViewById(R.id.etOfficeRoom)
@@ -157,6 +177,19 @@ class MainActivity : AppCompatActivity() {
                 ov.showBubble(true)
             }
             refresh()
+        }
+
+        btnMic.setOnClickListener {
+            if (VoiceInput.permitted(this)) {
+                Toast.makeText(
+                    this,
+                    if (VoiceInput.available(this)) "🎤 이미 허용됨 · 오버레이 채팅의 🎤를 누르면 말할 수 있어요"
+                    else "이 기기에는 음성 인식 서비스가 없습니다",
+                    Toast.LENGTH_LONG
+                ).show()
+            } else {
+                micPermission.launch(android.Manifest.permission.RECORD_AUDIO)
+            }
         }
 
         swEye.setOnCheckedChangeListener { _, checked ->
@@ -336,6 +369,7 @@ class MainActivity : AppCompatActivity() {
         val overlayOn = Settings.canDrawOverlays(this)
         val bubbleOn = Prefs.bubbleOn(this)
         btnBubble.text = if (bubbleOn) "버블 끄기" else "버블 띄우기"
+        btnMic.text = if (VoiceInput.permitted(this)) "🎤 마이크 허용됨" else "🎤 마이크 권한 (음성 입력)"
         val sb = StringBuilder()
         sb.append(Gate.statusText(this))
         sb.append("\n접근성: ").append(if (accessOn) "켜짐" else "꺼짐 — 설정에서 켜세요")
@@ -344,7 +378,27 @@ class MainActivity : AppCompatActivity() {
         sb.append("\n태경비서방: ").append(
             if (Prefs.officeKey(this).isEmpty()) "열쇠 없음 — 4번에서 넣으세요" else "연동됨"
         )
+        sb.append("\n음성 입력: ").append(VoiceInput.stateText(this))
         tvStatus.text = sb.toString()
+
+        // The guard's own card: it is always on, and every moment it stopped
+        // something is written here for the owner to read.
+        val hist = FinanceGuard.history(this)
+        tvGuard.text = "🛡 금융 가드 작동 중" +
+            (if (FinanceGuard.recentlyBlocked()) " · 방금 차단됨" else "") +
+            " · 은행·증권·카드·페이 앱은 읽지도 누르지도 않습니다"
+        tvGuard.setTextColor(
+            ContextCompat.getColor(
+                this,
+                if (FinanceGuard.recentlyBlocked()) R.color.danger else R.color.primary
+            )
+        )
+        tvGuardLog.text = if (hist.isEmpty()) {
+            "아직 차단한 기록이 없습니다. (최근 20건까지 이 폰에 저장)"
+        } else {
+            val head = "최근 차단 ${hist.size}건 · 최근 20건까지 저장\n"
+            head + hist.take(10).joinToString("\n") { e -> "· " + e.line() }
+        }
     }
 
     private fun requestUnlock() {

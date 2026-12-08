@@ -14,8 +14,12 @@ import java.net.URLEncoder
  * Reads the 태경비서 room through its mailbox address endpoint:
  * `GET {base}/r/{room}/read?k={key}`.
  *
- * Read only, by construction: the endpoint's send ticket is parsed away and
- * never reaches the model, so nothing in this app can post to the room.
+ * Reading is all the AI can do. The room's send confirmation (`# 보내기 확인값:
+ * amt_v2_…`) is taken out of the read reply into [sendTicket], a field that
+ * lives only in this process's memory: it is never written to disk, never put
+ * into a tool result, and never shown to the model, so no tool call can post to
+ * the room. The only caller of [send] is the overlay's 보내기 button, which the
+ * owner presses by hand.
  *
  * The room key is the owner's own credential. This repository is public, so the
  * key is never compiled in: it lives in SharedPreferences on the phone, is never
@@ -24,13 +28,14 @@ import java.net.URLEncoder
  */
 object OfficeClient {
 
-    private const val UA = "GeumkongLink/2.1.0 (Android)"
+    private const val UA = "GeumkongLink/3.0.0 (Android)"
     private const val CONNECT_TIMEOUT_MS = 8_000
     private const val READ_TIMEOUT_MS = 15_000
     private const val MAX_BYTES = 512 * 1024
     private const val PAGE_BUDGET = 4
     private const val PAGE_PAUSE_MS = 500L
     private const val BODY_LIMIT = 1_200
+    private const val SEND_LIMIT = 2_000
 
     /** A cursor past every real message id: the probe reads nothing and moves nothing. */
     private const val PROBE_SINCE = 9_999_999_999L
@@ -43,6 +48,18 @@ object OfficeClient {
         Regex("""^\[(\d{1,15})\] (\d{4}-\d{2}-\d{2} \d{2}:\d{2}) (.+?)\((사람|비서)\)(.*)${'$'}""")
 
     class Out(val json: String, val short: String, val ok: Boolean = true)
+
+    /** One line of the room as the panel shows it. */
+    class ChatLine(
+        val id: Long,
+        val time: String,
+        val sender: String,
+        val text: String,
+        val mine: Boolean
+    )
+
+    /** The result of one press of the panel's 보내기. */
+    class Sent(val ok: Boolean, val id: Long, val error: String?)
 
     private class Msg(val id: Long, val time: String, val sender: String) {
         val extras = ArrayList<String>()
@@ -64,8 +81,21 @@ object OfficeClient {
         val more: Boolean = false,
         val next: Long = 0L,
         val messages: List<Msg> = emptyList(),
-        val error: String? = null
+        val error: String? = null,
+        val ticket: String = ""
     )
+
+    /**
+     * The send confirmation of the last read, in memory only. It is a bearer
+     * credential for one message: it never leaves this object, and no code that
+     * talks to the model can see it.
+     */
+    @Volatile
+    private var sendTicket: String = ""
+
+    /** When [sendTicket] arrived, so an old one is not even tried. */
+    @Volatile
+    private var sendTicketAt: Long = 0L
 
     // ---------------------------------------------------------------- fetch
 
@@ -109,6 +139,10 @@ object OfficeClient {
                 failure = page.error
                 break
             }
+            if (page.ticket.isNotEmpty()) {
+                sendTicket = page.ticket
+                sendTicketAt = System.currentTimeMillis()
+            }
             pages++
             if (page.room.isNotEmpty()) roomName = page.room
             if (page.me.isNotEmpty()) meName = page.me
@@ -137,6 +171,7 @@ object OfficeClient {
         val fresh = ArrayList(seen.values)
         val matched = if (kw.isEmpty()) fresh else fresh.filter { matches(it, kw) }
         val picked = matched.takeLast(wanted)
+        Prefs.setOfficeMe(ctx, meName)
 
         if (fresh.isNotEmpty()) {
             remember(ctx, fresh.takeLast(40))
@@ -192,6 +227,140 @@ object OfficeClient {
             .put("me", page.me)
             .toString()
         return Out(json, "연결됨 · ${page.room} 방 · ${page.me}", true)
+    }
+
+    class ChatResult(val ok: Boolean, val room: String, val lines: List<ChatLine>, val short: String)
+
+    /**
+     * The room as the panel shows it: the same read the AI does, handed back as
+     * speech bubbles instead of JSON. Only the owner's phone calls this; the
+     * model never sees these lines except through [fetch]'s own JSON.
+     */
+    fun chat(ctx: Context, limit: Int): ChatResult {
+        val out = fetch(ctx, limit, "", null)
+        if (!out.ok) return ChatResult(false, "", emptyList(), out.short)
+        return try {
+            val o = JSONObject(out.json)
+            val me = o.optString("me", "")
+            val room = o.optString("room", "")
+            val arr = o.optJSONArray("messages") ?: JSONArray()
+            val lines = ArrayList<ChatLine>(arr.length())
+            for (i in 0 until arr.length()) {
+                val m = arr.optJSONObject(i) ?: continue
+                val sender = m.optString("sender", "")
+                lines.add(
+                    ChatLine(
+                        m.optLong("id", 0L),
+                        m.optString("time", ""),
+                        sender,
+                        m.optString("text", ""),
+                        sender.isNotEmpty() && sender == me
+                    )
+                )
+            }
+            ChatResult(true, room, lines, out.short)
+        } catch (e: Throwable) {
+            ChatResult(false, "", emptyList(), "방 글을 읽지 못했습니다.")
+        }
+    }
+
+    // ---------------------------------------------------------------- send
+
+    /**
+     * Posts one line to the room. Called only from the panel's 보내기 button —
+     * a person's press — with the confirmation the last read handed back.
+     *
+     * A refused send posts nothing (the server spends the confirmation only
+     * together with the insert), so after a stale confirmation the room is read
+     * once more and the text is tried exactly once more; that cannot duplicate
+     * the line.
+     */
+    fun send(ctx: Context, text: String): Sent {
+        val clean = text.trim()
+        if (clean.isEmpty()) return Sent(false, 0L, "보낼 내용이 없습니다.")
+        if (clean.length > SEND_LIMIT) return Sent(false, 0L, "글이 너무 깁니다 (${SEND_LIMIT}자까지).")
+        val first = sendOnce(ctx, clean)
+        if (first.ok || !first.staleTicket) return Sent(first.ok, first.id, first.error)
+
+        // Confirmation expired or already spent: one read issues a fresh one.
+        val refreshed = fetch(ctx, 1, "", null)
+        if (!refreshed.ok || sendTicket.isEmpty()) {
+            return Sent(false, 0L, "확인값을 새로 받지 못했습니다. 잠시 뒤 다시 눌러 주세요.")
+        }
+        val second = sendOnce(ctx, clean)
+        return Sent(second.ok, second.id, second.error)
+    }
+
+    private class Attempt(
+        val ok: Boolean,
+        val id: Long,
+        val error: String?,
+        val staleTicket: Boolean = false
+    )
+
+    private fun sendOnce(ctx: Context, text: String): Attempt {
+        val base = baseUrl(ctx)
+        val room = roomCode(ctx)
+        val key = Prefs.officeKey(ctx).trim()
+        credentialProblem(base, room, key)?.let { return Attempt(false, 0L, it) }
+        val ticket = sendTicket
+        if (ticket.isEmpty() || System.currentTimeMillis() - sendTicketAt > 25 * 60_000L) {
+            return Attempt(false, 0L, "방을 먼저 읽어야 보낼 수 있습니다.", staleTicket = true)
+        }
+
+        val url = StringBuilder(base)
+            .append("/r/").append(URLEncoder.encode(room, "UTF-8"))
+            .append("/send?k=").append(URLEncoder.encode(key, "UTF-8"))
+            .append("&c=").append(URLEncoder.encode(ticket, "UTF-8"))
+            .append("&text=").append(URLEncoder.encode(text, "UTF-8"))
+            .toString()
+
+        val code: Int
+        val body: String
+        try {
+            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
+                instanceFollowRedirects = true
+                useCaches = false
+                setRequestProperty("User-Agent", UA)
+                setRequestProperty("Accept", "text/plain; charset=utf-8")
+                setRequestProperty("Accept-Encoding", "identity")
+            }
+            try {
+                code = conn.responseCode
+                val stream: InputStream? = if (code in 200..299) conn.inputStream else conn.errorStream
+                body = stream?.let { readCapped(it) } ?: ""
+            } finally {
+                try {
+                    conn.disconnect()
+                } catch (e: Throwable) {
+                    // already gone
+                }
+            }
+        } catch (e: Throwable) {
+            // The URL carries the key and the confirmation; never echo it back.
+            return Attempt(false, 0L, "비서실에 연결하지 못했습니다. 네트워크를 확인해 주세요.")
+        }
+
+        if (code in 200..299 && body.trim().startsWith("ok:")) {
+            // The confirmation was spent with the insert: a new one needs a read.
+            sendTicket = ""
+            sendTicketAt = 0L
+            val id = body.trim().removePrefix("ok:").trim().split("\n").firstOrNull()
+                ?.toLongOrNull() ?: 0L
+            return Attempt(true, id, null)
+        }
+        return when (code) {
+            409 -> Attempt(false, 0L, "확인값이 만료되었습니다. 다시 보내 주세요.", staleTicket = true)
+            401 -> Attempt(false, 0L, "방 열쇠가 확인되지 않았습니다. 앱 설정에서 열쇠를 확인해 주세요.")
+            403 -> Attempt(false, 0L, "이 열쇠로는 이 방에 글을 쓸 수 없습니다.")
+            404 -> Attempt(false, 0L, "그 방 코드를 찾지 못했습니다.")
+            429 -> Attempt(false, 0L, "보내기 한도에 걸렸습니다. 잠시 뒤 다시 보내 주세요.")
+            in 500..599 -> Attempt(false, 0L, "비서실 서버가 지금 응답하지 않습니다(HTTP $code).")
+            else -> Attempt(false, 0L, "보내지 못했습니다 (HTTP $code).")
+        }
     }
 
     // ---------------------------------------------------------------- cache
@@ -307,6 +476,7 @@ object OfficeClient {
         var count = 0
         var more = false
         var next = 0L
+        var ticket = ""
         val msgs = ArrayList<Msg>()
         var cur: Msg? = null
 
@@ -329,6 +499,10 @@ object OfficeClient {
                     }
                     line.startsWith("# 다음 since:") ->
                         next = line.removePrefix("# 다음 since:").trim().toLongOrNull() ?: 0L
+                    // The write confirmation. Taken into memory only; it is
+                    // never part of a message, a cache line or a tool result.
+                    line.startsWith("# 보내기 확인값:") ->
+                        ticket = line.removePrefix("# 보내기 확인값:").trim()
                 }
             }
 
@@ -355,7 +529,7 @@ object OfficeClient {
             }
         }
         flush()
-        return Page(room, me, count, more, next, msgs)
+        return Page(room, me, count, more, next, msgs, ticket = ticket)
     }
 
     private fun unescape(s: String): String = s

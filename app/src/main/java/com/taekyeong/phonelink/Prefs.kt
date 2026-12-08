@@ -165,6 +165,10 @@ object Prefs {
     fun officeSince(c: Context): Long = sp(c).getLong("office_since", 0L)
     fun setOfficeSince(c: Context, v: Long) = sp(c).edit().putLong("office_since", v).apply()
 
+    /** This participant's own name in the room, so the panel can mark its lines. */
+    fun officeMe(c: Context): String = sp(c).getString("office_me", "") ?: ""
+    fun setOfficeMe(c: Context, v: String) = sp(c).edit().putString("office_me", v).apply()
+
     /** The last message list this phone read, so a repeated ask still has it. */
     fun officeCache(c: Context): String = sp(c).getString("office_cache", "") ?: ""
     fun setOfficeCache(c: Context, v: String) = sp(c).edit().putString("office_cache", v).apply()
@@ -179,4 +183,31 @@ object Prefs {
      */
     fun thinkingOk(c: Context): Boolean = sp(c).getBoolean("thinking_ok", true)
     fun setThinkingOk(c: Context, v: Boolean) = sp(c).edit().putBoolean("thinking_ok", v).apply()
+
+    // ------------------------------------------------------- 금융 가드 기록
+
+    /**
+     * The last 20 moments the finance guard stopped something, newest first, as
+     * one JSON array. Each item is `{at, why, pkg, app}`; this is a log for the
+     * owner to read, never an input to the model.
+     */
+    fun guardLog(c: Context): String = sp(c).getString("guard_log", "[]") ?: "[]"
+    fun setGuardLog(c: Context, v: String) = sp(c).edit().putString("guard_log", v).apply()
+
+    // --------------------------------------------------------- 패널 표시 설정
+
+    /** Chat panel opacity, 0.30–1.00, applied live and kept between opens. */
+    fun panelAlpha(c: Context): Float = sp(c).getFloat("panel_alpha", 1f).coerceIn(0.3f, 1f)
+    fun setPanelAlpha(c: Context, v: Float) =
+        sp(c).edit().putFloat("panel_alpha", v.coerceIn(0.3f, 1f)).apply()
+
+    /** Height of the message area in dp; 0 means "use the screen-ratio default". */
+    fun panelLogDp(c: Context): Int = sp(c).getInt("panel_log_dp", 0).coerceIn(0, 900)
+    fun setPanelLogDp(c: Context, v: Int) =
+        sp(c).edit().putInt("panel_log_dp", v.coerceIn(0, 900)).apply()
+
+    /** Which side the panel is talking to: "gemini" or "office". */
+    fun chatMode(c: Context): String = sp(c).getString("chat_mode", "gemini") ?: "gemini"
+    fun setChatMode(c: Context, v: String) =
+        sp(c).edit().putString("chat_mode", if (v == "office") "office" else "gemini").apply()
 }
