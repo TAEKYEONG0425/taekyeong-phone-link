@@ -37,9 +37,9 @@ object AgentEngine {
     private const val MAX_TURNS = 90
 
     /** Where the screenshot rides in a request, best first. */
-    private const val VISION_IN_RESPONSE = 0
-    private const val VISION_SIBLING = 1
-    private const val VISION_TEXT = 2
+    private const val VISION_IN_RESPONSE = Prefs.VISION_IN_RESPONSE
+    private const val VISION_SIBLING = Prefs.VISION_SIBLING
+    private const val VISION_TEXT = Prefs.VISION_TEXT
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var service: PhoneLinkAccessibilityService? = null
@@ -398,6 +398,9 @@ object AgentEngine {
         if (mode == Prefs.VISION_UNSET) mode = VISION_IN_RESPONSE
         var repairs = 0
         var steps = 0
+        // A repeat is a repeat inside one command, not across commands.
+        lastActionSig = ""
+        lastActionCount = 0
         try {
             val guide = loadGuide(ctx)
             conv.add(content("user", openingParts(svc, command)))
@@ -426,7 +429,7 @@ object AgentEngine {
                         stripImages(conv)
                         ui(
                             if (mode == VISION_SIBLING) {
-                                "ℹ️ 이 모델은 사진을 응답 안에 못 넣어서 옆에 붙여 다시 보냅니다."
+                                "ℹ️ 사진을 응답 안에 못 넣어 이번엔 글자만으로 보내고, 다음 화면 읽기부터 옆에 붙입니다."
                             } else {
                                 "ℹ️ 이 모델이 사진을 받지 못해 화면 글자만으로 계속합니다."
                             }

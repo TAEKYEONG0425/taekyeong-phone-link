@@ -41,6 +41,15 @@ object Prefs {
     /** Screenshot placement that last worked; -1 means it was never decided. */
     const val VISION_UNSET = -1
 
+    /** Image inside `functionResponse.parts` — the documented shape. */
+    const val VISION_IN_RESPONSE = 0
+
+    /** Image beside `functionResponse`, in the same user turn. */
+    const val VISION_SIBLING = 1
+
+    /** No images at all: the API refused both shapes. */
+    const val VISION_TEXT = 2
+
     private fun sp(c: Context): SharedPreferences =
         c.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
