@@ -83,6 +83,15 @@ object GeminiClient {
                     call = plain
                 }
             }
+            // A model or key that refuses `toolConfig` is asked once more with
+            // no tools at all: a status question must still get its words.
+            if (call.code == 400 && disableTools) {
+                val bare = callModel(
+                    key, model, systemText, history, THINK_NONE,
+                    disableTools = true, omitTools = true
+                )
+                if (bare.error == null) call = bare
+            }
             if (call.error == null) {
                 // The API's own count for this answer, added to today and the
                 // running total for the settings card.
@@ -141,7 +150,8 @@ object GeminiClient {
         systemText: String,
         history: List<JSONObject>,
         thinking: Int,
-        disableTools: Boolean
+        disableTools: Boolean,
+        omitTools: Boolean = false
     ): Call {
         val url = "$BASE/models/" + Uri.encode(model) + ":generateContent?key=" + Uri.encode(key)
 
@@ -151,8 +161,10 @@ object GeminiClient {
             "systemInstruction",
             JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemText)))
         )
-        body.put("tools", JSONArray().put(JSONObject().put("functionDeclarations", Tools.declarations())))
-        if (disableTools) {
+        if (!omitTools) {
+            body.put("tools", JSONArray().put(JSONObject().put("functionDeclarations", Tools.declarations())))
+        }
+        if (disableTools && !omitTools) {
             // A plain question turn. The declarations stay so the request shape
             // does not change, but the mode makes any call an impossibility.
             body.put(
