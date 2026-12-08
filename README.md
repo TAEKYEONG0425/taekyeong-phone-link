@@ -20,6 +20,19 @@ AI는 **Gemini API 직결**(`generativelanguage.googleapis.com`)로 동작하며
 - **비밀번호·OTP 보호**: 비밀번호/OTP/보안키패드 화면은 입력값을 `[PROTECTED]`로 가리고 스크린샷을 원천 차단
 - 시스템 프롬프트: `app/src/main/assets/ai_guide.txt`
 
+## v4.0.1 변경 (versionCode 12) — 크래시 전수 점검·수정
+앱을 열자마자 종료되던 문제를 잡는 빌드입니다. 원인을 하나로 특정할 수 없어 **의심되는 모든 길을 막고, 다시 튕기면 이유가 폰에 남게** 했습니다.
+
+- **검은 상자(`CrashCatcher`)**: `Application`(`LinkongApp`)에서 `Thread.setDefaultUncaughtExceptionHandler`를 가장 먼저 설치하고, 죽기 직전에 클래스·메시지·스택·시각을 `SharedPreferences`에 `commit()`으로 남긴다. 설정 맨 아래 **6. 마지막 크래시** 카드에 그대로 보이고, `크래시 내용 복사` 버튼으로 통째로 복사된다. 다음 실행에서는 토스트로 한 줄 알려 준다
+- **안전 모드**: 시작하자마자 죽는 일이 두 번 연속이면 다음 실행은 **웹뷰를 아예 만들지 않고** 연다(네이티브 안전 화면 + `웹 화면 다시 켜기` 버튼). 네이티브 WebView 크래시는 코드로 잡을 수 없어서, 앱이 열리지 않는 상태를 만들지 않는 쪽을 택했다
+- **비서실 WebView를 레이아웃에서 제거**: `activity_main.xml`에는 빈 `webHost`만 두고 WebView는 `ensureWeb()`이 코드로 만든다. 생성·설정·`addView` 어느 단계가 실패해도 안전 화면과 기록으로 끝나고 앱은 살아 있다. `onDestroy`에서 `stopLoading`→`about:blank`→`destroy`
+- **오버레이 컨텍스트**: `OverlayController`의 `ctx`를 `svc.applicationContext`에서 **`svc`(AccessibilityService)** 로 바꿨다. `WindowManager`·WebView·`Toast`·`WindowInsets`가 모두 서비스 컨텍스트로 만들어져 `BadTokenException`·테마/리소스 크래시 경로가 사라진다
+- **`updateViewLayout`/`removeView` 전면 가드**: 붙어 있지 않은 뷰(`!isAttachedToWindow`)에는 손대지 않는 `moveView()`를 만들어 모든 레이아웃 변경이 이를 지나간다. `glideTo`·`applyPetState`·`petNote`·터치 숨김/복구 전부 `try/catch`
+- **스레드·코루틴**: `Bg.start()`로 감싼 스레드만 쓴다(방 확인·방 전송·방 읽기·연결 확인·모델 목록). `AgentEngine`에는 `CoroutineExceptionHandler`를 달아 코루틴 예외가 프로세스를 죽이지 않게 했다
+- **서비스 연결 전면 방어**: `onServiceConnected`/`onUnbind`/`onDestroy`를 단계별 `try/catch`로 감싸고 `shutdown()` 하나로 정리한다. `registerReceiver`는 Android 13+에서 `RECEIVER_NOT_EXPORTED`를 명시
+- **루미 3D 안전장치**: WebView는 서비스 컨텍스트로 만들고 `setLayerType(HARDWARE)`를 뺐다. 페이지가 끝까지 로드되지 않은 채 죽으면(`pet_web_tried` 있고 `pet_web_ok` 없음) 다음부터는 그림 펫으로 그린다. 설정에 `루미 3D (웹뷰)` 스위치 추가(끄면 조용한 그림 펫), 안전 모드에서는 자동으로 꺼진다
+- **메인 화면 방어**: `setContentView`·`Prefs.migrate`·WebView·설정·버튼 연결을 각각 감싸고, 인플레이트 자체가 실패하면 손으로 만든 안내 화면을 띄운다. 2초 갱신(`refresh`)도 예외를 밖으로 내보내지 않는다
+
 ## v4.0.0 변경 (versionCode 11)
 - **앱 이름 · 아이콘**: 앱 이름을 **링콩**으로 바꾸고, 루미(Lumi Orb) 모티브 아이콘을 새로 만들어 `mipmap-mdpi`~`xxxhdpi`의 `ic_launcher.png`·`ic_launcher_round.png`와 adaptive icon(foreground PNG + `#010818` 배경)에 모두 적용
 - **메인 = 태경 비서실**: `MainActivity`가 비서실 웹(`https://taekyeong-office.xorud8584000.workers.dev`, 설정에 방 링크가 있으면 그 주소)을 WebView(DOM storage·JS·쿠키 허용)로 꽉 채운다. 위에는 얇은 흰 헤더(후보 A): `링콩 · 태경 비서실` + 상태 점(초록 활성 / 주황 일시정지 / 회색 권한 없음) + 오늘 API 비용 + ⏸/▶ + ⚙️

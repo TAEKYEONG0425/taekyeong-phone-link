@@ -28,7 +28,7 @@ import java.net.URLEncoder
  */
 object OfficeClient {
 
-    private const val UA = "GeumkongLink/3.1.0 (Android)"
+    private const val UA = "Linkong/4.0.1 (Android)"
     private const val CONNECT_TIMEOUT_MS = 8_000
     private const val READ_TIMEOUT_MS = 15_000
     private const val MAX_BYTES = 512 * 1024

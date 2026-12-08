@@ -1,4 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+    링콩 v4.0.1 — 메인은 태경 비서실.
+
+    The WebView is deliberately NOT in this file: it is built in code, after
+    the black box is read, so a launch that died twice in a row opens with the
+    office WebView left out (안전 모드) instead of dying again — see
+    CrashCatcher / MainActivity.ensureWeb().
+-->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
@@ -81,12 +89,82 @@
             android:layout_height="1dp"
             android:background="#E2E8F0" />
 
-        <WebView
-            android:id="@+id/webMain"
+        <!-- The WebView is added into this box in code (or never, in 안전 모드). -->
+        <FrameLayout
+            android:id="@+id/webHost"
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1"
-            android:background="#FFFFFF" />
+            android:background="#FFFFFF">
+
+            <LinearLayout
+                android:id="@+id/safePanel"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:gravity="center_horizontal"
+                android:orientation="vertical"
+                android:paddingStart="22dp"
+                android:paddingTop="44dp"
+                android:paddingEnd="22dp"
+                android:paddingBottom="22dp"
+                android:visibility="gone">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="🛟 안전 모드"
+                    android:textColor="#0F172A"
+                    android:textSize="19sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvSafe"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_card"
+                    android:padding="14dp"
+                    android:text="웹 화면을 잠시 빼고 열었습니다."
+                    android:textColor="#0F172A"
+                    android:textSize="12.5sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:orientation="horizontal">
+
+                    <Button
+                        android:id="@+id/btnSafeRetry"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:backgroundTint="#3B82F6"
+                        android:text="웹 화면 다시 켜기"
+                        android:textColor="#FFFFFF"
+                        android:textSize="12sp" />
+
+                    <Button
+                        android:id="@+id/btnSafeSettings"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="6dp"
+                        android:layout_weight="1"
+                        android:backgroundTint="#F1F5F9"
+                        android:text="⚙️ 설정 열기"
+                        android:textColor="#0F172A"
+                        android:textSize="12sp" />
+                </LinearLayout>
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:text="접근성·루미·설정은 그대로 동작합니다. 설정 맨 아래 '마지막 크래시'에 원인이 적혀 있으니, 웹 화면을 다시 켜도 또 튕기면 그 내용을 캡처해 주세요."
+                    android:textColor="#64748B"
+                    android:textSize="11sp" />
+            </LinearLayout>
+        </FrameLayout>
     </LinearLayout>
 
     <!-- 설정 패널 -->
@@ -367,6 +445,17 @@
                 android:textColor="#0F172A"
                 android:textSize="13sp" />
 
+            <Switch
+                android:id="@+id/swPetWeb"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:background="@drawable/bg_card"
+                android:padding="12dp"
+                android:text="루미 3D (웹뷰) — 끄면 그림 펫으로 조용히"
+                android:textColor="#0F172A"
+                android:textSize="13sp" />
+
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -459,8 +548,66 @@
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="20dp"
+                android:text="6. 마지막 크래시"
+                android:textColor="#0F172A"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:text="앱이 튕겼다면 그 원인이 여기 그대로 남습니다. 화면을 캡처하거나 아래 '복사'로 통째로 보내 주세요."
+                android:textColor="#64748B"
+                android:textSize="11sp" />
+
+            <TextView
+                android:id="@+id/tvCrash"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/bg_card"
+                android:fontFamily="monospace"
+                android:padding="12dp"
+                android:text="아직 기록된 크래시가 없습니다."
+                android:textColor="#0F172A"
+                android:textIsSelectable="true"
+                android:textSize="10.5sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnCrashCopy"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:backgroundTint="#F1F5F9"
+                    android:text="크래시 내용 복사"
+                    android:textColor="#0F172A"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/btnCrashClear"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:backgroundTint="#F1F5F9"
+                    android:text="기록 지우기"
+                    android:textColor="#64748B"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
                 android:layout_marginTop="14dp"
-                android:text="v4.0.0 · taekyeong-phone-link"
+                android:text="v4.0.1 · taekyeong-phone-link"
                 android:textColor="#94A3B8"
                 android:textSize="10.5sp" />
         </LinearLayout>

@@ -49,8 +49,20 @@ import java.util.concurrent.TimeUnit
  */
 class OverlayController(private val svc: AccessibilityService) {
 
-    private val ctx: Context = svc.applicationContext
-    private val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    /**
+     * The service itself, not `svc.applicationContext`.
+     *
+     * A window and a WebView belong to the context that owns them: an
+     * application context carries no window token and no service theme, and on
+     * some devices and OS versions `addView` with one answers
+     * `BadTokenException` or fails to build the WebView at all — which kills
+     * the whole process, chat panel included, a second after the accessibility
+     * service reconnects. Using [svc] is what the platform documents for a
+     * service's own overlay windows, and it is what every window below uses.
+     */
+    private val ctx: Context = svc
+    private val wm: WindowManager =
+        svc.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val main = Handler(Looper.getMainLooper())
     private val random = Random()
 
@@ -162,36 +174,96 @@ class OverlayController(private val svc: AccessibilityService) {
     // ------------------------------------------------------------------ setup
 
     fun attach() {
-        if (!Settings.canDrawOverlays(ctx)) return
-        if (Prefs.bubbleOn(ctx)) showBubble(true)
-        startRoomWatch()
+        // Every step is optional and none of it may take the service, or the
+        // app it lives in, down: a missing permission or a refused window just
+        // means no pet this time.
+        try {
+            if (!Settings.canDrawOverlays(ctx)) return
+        } catch (t: Throwable) {
+            return
+        }
+        try {
+            if (Prefs.bubbleOn(ctx)) showBubble(true)
+        } catch (t: Throwable) {
+            CrashCatcher.note(ctx, "루미 띄우기", t)
+        }
+        try {
+            startRoomWatch()
+        } catch (t: Throwable) {
+            CrashCatcher.note(ctx, "방 확인 시작", t)
+        }
     }
 
     fun detach() {
         main.post {
-            stopPolling()
-            main.removeCallbacks(roomWatch)
-            main.removeCallbacks(roam)
-            VoiceInput.stop()
-            removeView(bubble).also { bubble = null }
-            removeView(panel).also { panel = null }
-            removeView(badge).also { badge = null }
-            removeView(toastView).also { toastView = null }
-            petWeb = null
-            petParams = null
-            messagesBox = null
-            statusView = null
-            inputView = null
-            scrollRef = null
+            try {
+                stopPolling()
+                main.removeCallbacks(roomWatch)
+                main.removeCallbacks(roam)
+                main.removeCallbacks(touchSafety)
+                main.removeCallbacks(progressClear)
+                main.removeCallbacks(toastFade)
+                VoiceInput.stop()
+                // The pet's WebView is destroyed here, on the main thread,
+                // before its window goes: a live WebView kept past its service
+                // is a leak that ends in an OutOfMemoryError later.
+                try {
+                    petWeb?.let { w ->
+                        w.stopLoading()
+                        w.loadUrl("about:blank")
+                        w.destroy()
+                    }
+                } catch (t: Throwable) {
+                    // the renderer is already gone
+                }
+                removeView(bubble)
+                bubble = null
+                removeView(panel)
+                panel = null
+                removeView(badge)
+                badge = null
+                removeView(toastView)
+                toastView = null
+                petWeb = null
+                petParams = null
+                messagesBox = null
+                statusView = null
+                inputView = null
+                scrollRef = null
+                captureHidden.clear()
+                touchHidden.clear()
+            } catch (t: Throwable) {
+                CrashCatcher.note(ctx, "오버레이 정리", t)
+            }
         }
     }
 
     private fun removeView(v: View?) {
         if (v == null) return
         try {
+            if (!v.isAttachedToWindow && v.parent == null) return
             wm.removeViewImmediate(v)
         } catch (e: Throwable) {
             // already detached
+        }
+    }
+
+    /**
+     * Moves a window that is actually on screen.
+     *
+     * `updateViewLayout` on a view that is not attached (a bubble being removed
+     * while a glide is still ticking, a panel closed under a restore) throws
+     * `IllegalArgumentException: View not attached to window manager`, and that
+     * exception on the main thread closes the app. Every layout change in this
+     * file goes through here.
+     */
+    private fun moveView(v: View?, lp: WindowManager.LayoutParams?) {
+        if (v == null || lp == null) return
+        try {
+            if (!v.isAttachedToWindow) return
+            wm.updateViewLayout(v, lp)
+        } catch (e: Throwable) {
+            // the view went away between the check and the call
         }
     }
 
@@ -253,7 +325,7 @@ class OverlayController(private val svc: AccessibilityService) {
                     val lp = v.layoutParams as? WindowManager.LayoutParams ?: continue
                     touchHidden[v] = lp.flags
                     lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-                    wm.updateViewLayout(v, lp)
+                    moveView(v, lp)
                 } catch (e: Throwable) {
                     // the view may be gone; the gesture still goes out
                 }
@@ -279,7 +351,7 @@ class OverlayController(private val svc: AccessibilityService) {
             try {
                 val lp = v.layoutParams as? WindowManager.LayoutParams ?: continue
                 lp.flags = (lp.flags and notTouchable.inv()) or (flags and notTouchable)
-                wm.updateViewLayout(v, lp)
+                moveView(v, lp)
             } catch (e: Throwable) {
                 // already gone
             }
@@ -311,7 +383,7 @@ class OverlayController(private val svc: AccessibilityService) {
             val next = if (on) lp.flags and notFocusable.inv() else lp.flags or notFocusable
             if (next == lp.flags) return
             lp.flags = next
-            wm.updateViewLayout(root, lp)
+            moveView(root, lp)
         } catch (e: Throwable) {
             // the panel is closing; nothing to restore
         }
@@ -321,6 +393,7 @@ class OverlayController(private val svc: AccessibilityService) {
 
     fun showBadge(on: Boolean) {
         main.post {
+            try {
             if (on) {
                 if (badge != null) return@post
                 if (!Settings.canDrawOverlays(ctx)) return@post
@@ -353,6 +426,9 @@ class OverlayController(private val svc: AccessibilityService) {
                 removeView(badge)
                 badge = null
             }
+            } catch (t: Throwable) {
+                CrashCatcher.note(ctx, "배지", t)
+            }
         }
     }
 
@@ -367,12 +443,22 @@ class OverlayController(private val svc: AccessibilityService) {
 
     fun showBubble(on: Boolean) {
         main.post {
+            try {
             if (!on) {
                 main.removeCallbacks(roam)
                 removeView(toastView)
                 toastView = null
                 removeView(bubble)
                 bubble = null
+                try {
+                    petWeb?.let { w ->
+                        w.stopLoading()
+                        w.loadUrl("about:blank")
+                        w.destroy()
+                    }
+                } catch (e: Throwable) {
+                    // the renderer is already gone
+                }
                 petWeb = null
                 petParams = null
                 Prefs.setBubbleOn(ctx, false)
@@ -388,48 +474,84 @@ class OverlayController(private val svc: AccessibilityService) {
             val host = FrameLayout(ctx)
             host.contentDescription = "루미 · 링콩"
 
+            // The 3D pet is the app's heaviest window (a WebView drawing with
+            // WebGL over every other app). It is skipped when the owner turned
+            // it off, when the app is in 안전 모드, and when an earlier attempt
+            // never finished loading — in each case the old picture is drawn
+            // instead, which cannot crash anything.
+            val wantWeb = Prefs.petWeb(ctx) &&
+                !CrashCatcher.safeMode(ctx) &&
+                !(Prefs.petWebAttempted(ctx) && !Prefs.petWebOk(ctx))
+
             var webOk = false
-            try {
-                val web = WebView(ctx)
-                web.setBackgroundColor(Color.TRANSPARENT)
-                web.setLayerType(View.LAYER_TYPE_HARDWARE, null)
-                web.isVerticalScrollBarEnabled = false
-                web.isHorizontalScrollBarEnabled = false
-                web.isLongClickable = false
-                web.setOnLongClickListener { true }
-                web.isClickable = true
-                web.isFocusable = false
-                web.isHapticFeedbackEnabled = false
-                val s = web.settings
-                s.javaScriptEnabled = true
-                s.domStorageEnabled = false
-                s.allowContentAccess = false
-                s.allowFileAccess = true
-                s.allowFileAccessFromFileURLs = false
-                s.allowUniversalAccessFromFileURLs = false
-                s.mediaPlaybackRequiresUserGesture = false
-                s.setSupportZoom(false)
-                s.builtInZoomControls = false
-                s.cacheMode = android.webkit.WebSettings.LOAD_NO_CACHE
-                host.addView(web, FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                ))
-                petWeb = web
-                web.loadUrl("file:///android_asset/lumi.html")
-                webOk = true
-            } catch (e: Throwable) {
-                webOk = false
+            if (wantWeb) {
+                try {
+                    // The service context, not the application context: the
+                    // WebView is created for this service's own overlay window.
+                    val web = WebView(svc)
+                    web.setBackgroundColor(Color.TRANSPARENT)
+                    web.isVerticalScrollBarEnabled = false
+                    web.isHorizontalScrollBarEnabled = false
+                    web.isLongClickable = false
+                    web.setOnLongClickListener { true }
+                    web.isClickable = true
+                    web.isFocusable = false
+                    web.isHapticFeedbackEnabled = false
+                    val s = web.settings
+                    s.javaScriptEnabled = true
+                    s.domStorageEnabled = false
+                    s.allowContentAccess = false
+                    s.allowFileAccess = true
+                    s.allowFileAccessFromFileURLs = false
+                    s.allowUniversalAccessFromFileURLs = false
+                    s.mediaPlaybackRequiresUserGesture = false
+                    s.setSupportZoom(false)
+                    s.builtInZoomControls = false
+                    s.cacheMode = android.webkit.WebSettings.LOAD_NO_CACHE
+                    // Written before the page is asked for: if this process
+                    // dies building it, the next start draws the picture and
+                    // never tries this again on its own.
+                    Prefs.setPetWebAttempted(ctx, true)
+                    web.webViewClient = object : android.webkit.WebViewClient() {
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            super.onPageFinished(view, url)
+                            Prefs.setPetWebOk(ctx, true)
+                        }
+                    }
+                    host.addView(web, FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    ))
+                    petWeb = web
+                    web.loadUrl("file:///android_asset/lumi.html")
+                    webOk = true
+                } catch (e: Throwable) {
+                    CrashCatcher.note(ctx, "루미 3D 웹뷰", e)
+                    webOk = false
+                    try {
+                        petWeb?.let { bad ->
+                            host.removeView(bad)
+                            bad.destroy()
+                        }
+                    } catch (ignored: Throwable) {
+                        // nothing left to clean
+                    }
+                    petWeb = null
+                }
             }
             if (!webOk) {
                 // A device without a usable WebView still keeps the chat
                 // usable; the pet falls back to the old portrait.
-                val dot = ImageView(ctx).apply {
-                    setImageResource(R.drawable.minimi_robot)
-                    scaleType = ImageView.ScaleType.CENTER_INSIDE
-                    alpha = 0.9f
+                try {
+                    val dot = ImageView(ctx).apply {
+                        setImageResource(R.drawable.minimi_robot)
+                        scaleType = ImageView.ScaleType.CENTER_INSIDE
+                        alpha = 0.9f
+                    }
+                    host.addView(dot, FrameLayout.LayoutParams(dp(72), dp(72), Gravity.CENTER))
+                } catch (e: Throwable) {
+                    CrashCatcher.note(ctx, "루미 그림 펫", e)
                 }
-                host.addView(dot, FrameLayout.LayoutParams(dp(72), dp(72), Gravity.CENTER))
             }
 
             val size = petSize
@@ -462,6 +584,9 @@ class OverlayController(private val svc: AccessibilityService) {
             }
             applyPetState(petState)
             scheduleRoam(1_200L)
+            } catch (t: Throwable) {
+                CrashCatcher.note(ctx, "루미 화면", t)
+            }
         }
     }
 
@@ -490,11 +615,7 @@ class OverlayController(private val svc: AccessibilityService) {
                     if (Math.abs(dx) > dp(6) || Math.abs(dy) > dp(6)) moved = true
                     lp.x = startX + dx.toInt()
                     lp.y = startY + dy.toInt()
-                    try {
-                        wm.updateViewLayout(v, lp)
-                    } catch (e: Throwable) {
-                        // view may be gone
-                    }
+                    moveView(v, lp)
                     // The eyes follow the finger.
                     val cx = petSize / 2f
                     val cy = petSize / 2f
@@ -554,11 +675,11 @@ class OverlayController(private val svc: AccessibilityService) {
             if (!touchable) {
                 if (lp.flags and notTouchable == 0) {
                     lp.flags = lp.flags or notTouchable
-                    wm.updateViewLayout(host, lp)
+                    moveView(host, lp)
                 }
             } else if (lp.flags and notTouchable != 0) {
                 lp.flags = lp.flags and notTouchable.inv()
-                wm.updateViewLayout(host, lp)
+                moveView(host, lp)
             }
         } catch (e: Throwable) {
             // window is going away
@@ -642,7 +763,9 @@ class OverlayController(private val svc: AccessibilityService) {
                 val e = 1f - (1f - k) * (1f - k)
                 lp.x = (fromX + (targetX - fromX) * e).toInt()
                 lp.y = (fromY + (targetY - fromY) * e).toInt()
+                if (bubble !== host) return
                 try {
+                    if (!host.isAttachedToWindow) return
                     wm.updateViewLayout(host, lp)
                 } catch (e2: Throwable) {
                     return
@@ -662,6 +785,7 @@ class OverlayController(private val svc: AccessibilityService) {
      */
     fun petNote(message: String, targetMode: String = "gemini") {
         main.post {
+            try {
             if (panel != null) return@post
             if (bubble == null) return@post
             dismissToast()
@@ -729,7 +853,7 @@ class OverlayController(private val svc: AccessibilityService) {
                         lp.x = (petNow.x + petSize / 2 - box.width / 2)
                             .coerceIn(dp(2), (screenWidth() - box.width - dp(2)).coerceAtLeast(dp(2)))
                         lp.y = (petNow.y - box.height - dp(6)).coerceAtLeast(statusBarHeight())
-                        wm.updateViewLayout(box, lp)
+                        moveView(box, lp)
                     }
                 } catch (e: Throwable) {
                     // the window is going away
@@ -737,6 +861,9 @@ class OverlayController(private val svc: AccessibilityService) {
             }
             main.removeCallbacks(toastFade)
             main.postDelayed(toastFade, 6_000L)
+            } catch (t: Throwable) {
+                CrashCatcher.note(ctx, "루미 말풍선", t)
+            }
         }
     }
 
@@ -811,7 +938,7 @@ class OverlayController(private val svc: AccessibilityService) {
         if (!screenOn || panel != null || bubble == null) return
         if (Prefs.officeKey(ctx).isEmpty()) return
         if (Prefs.isPaused(ctx)) return
-        Thread {
+        Bg.start("room-watch") {
             val posts = OfficeClient.newPosts(ctx)
             if (posts != null && posts.count > 0) {
                 val where = posts.room.ifEmpty { "비서실" }
@@ -820,13 +947,14 @@ class OverlayController(private val svc: AccessibilityService) {
                     if (panel == null) petNote("🏢 $where · 새 글 ${posts.count}건\n$preview", "office")
                 }
             }
-        }.start()
+        }
     }
 
     // ------------------------------------------------------------------ panel
 
     fun openPanel(targetMode: String? = null) {
         main.post {
+            try {
             if (panel != null) {
                 if (targetMode != null && targetMode != mode) setMode(targetMode)
                 refreshStatus()
@@ -1044,6 +1172,9 @@ class OverlayController(private val svc: AccessibilityService) {
                     glideTo(dp(10), want, 260L)
                 }
             }
+            } catch (t: Throwable) {
+                CrashCatcher.note(ctx, "채팅창 열기", t)
+            }
         }
     }
 
@@ -1083,6 +1214,7 @@ class OverlayController(private val svc: AccessibilityService) {
 
     private fun applyMode() {
         main.post {
+            try {
             styleTabs()
             inputView?.hint = if (mode == "office") "비서실에 보낼 글 (보내기를 눌러야 전송)"
             else "링콩에게 시킬 일"
@@ -1095,6 +1227,9 @@ class OverlayController(private val svc: AccessibilityService) {
             }
             renderMessages()
             refreshStatus()
+            } catch (t: Throwable) {
+                CrashCatcher.note(ctx, "모드 전환", t)
+            }
         }
     }
 
@@ -1108,6 +1243,7 @@ class OverlayController(private val svc: AccessibilityService) {
     /** ⏸ / ▶ — the owner's one switch. The pet answers it at once too. */
     fun togglePause() {
         main.post {
+            try {
             val nowPaused = !Prefs.isPaused(ctx)
             if (nowPaused) {
                 Gate.pause(ctx)
@@ -1122,6 +1258,9 @@ class OverlayController(private val svc: AccessibilityService) {
             pauseBtn?.background = roundRect(if (nowPaused) C_BLUE_SOFT else C_PILL, 0, null, 12)
             refreshStatus()
             toast(if (nowPaused) "일시정지 — ▶를 누르면 바로 다시 해요" else "다시 시작합니다")
+            } catch (t: Throwable) {
+                CrashCatcher.note(ctx, "일시정지 버튼", t)
+            }
         }
     }
 
@@ -1188,7 +1327,7 @@ class OverlayController(private val svc: AccessibilityService) {
         releasePanelFocus()
         officeNote = "⏳ 방에 보내는 중…"
         renderMessages()
-        Thread {
+        Bg.start("office-send") {
             val sent = OfficeClient.send(ctx, text)
             main.post {
                 officeNote = if (sent.ok) {
@@ -1200,7 +1339,7 @@ class OverlayController(private val svc: AccessibilityService) {
                 }
                 refreshOffice()
             }
-        }.start()
+        }
     }
 
     // -------------------------------------------------------------- office
@@ -1209,8 +1348,21 @@ class OverlayController(private val svc: AccessibilityService) {
         if (mode != "office") return
         if (polling) return
         polling = true
-        Thread {
-            val result = OfficeClient.chat(ctx, 30)
+        Bg.start("office-chat") {
+            val result = try {
+                OfficeClient.chat(ctx, 30)
+            } catch (t: Throwable) {
+                CrashCatcher.note(ctx, "방 읽기", t)
+                null
+            }
+            if (result == null) {
+                main.post {
+                    polling = false
+                    officeNote = "⚠️ 방을 읽지 못했습니다"
+                    renderMessages()
+                }
+                return@start
+            }
             main.post {
                 polling = false
                 if (mode != "office") return@post
@@ -1238,7 +1390,7 @@ class OverlayController(private val svc: AccessibilityService) {
                 }
                 refreshStatus()
             }
-        }.start()
+        }
     }
 
     private val officePoll = object : Runnable {
@@ -1330,6 +1482,7 @@ class OverlayController(private val svc: AccessibilityService) {
 
     fun closePanel() {
         main.post {
+            try {
             AgentEngine.ownerTyping = false
             VoiceInput.stop()
             stopPolling()
@@ -1353,6 +1506,9 @@ class OverlayController(private val svc: AccessibilityService) {
             }
             if (Prefs.bubbleOn(ctx) && bubble == null) showBubble(true)
             scheduleRoam(1_500L)
+            } catch (t: Throwable) {
+                CrashCatcher.note(ctx, "채팅창 닫기", t)
+            }
         }
     }
 
@@ -1377,6 +1533,7 @@ class OverlayController(private val svc: AccessibilityService) {
 
     private fun append(line: Line) {
         main.post {
+            try {
             if (lines.size > 80) lines.removeAt(0)
             lines.add(line)
             if (mode == "gemini") {
@@ -1388,6 +1545,9 @@ class OverlayController(private val svc: AccessibilityService) {
             if (panel == null && line.kind != 1 && line.text.isNotBlank()) {
                 val t = line.text.trim()
                 if (t.length > 4 && !t.startsWith("🗣")) petNote(t.take(90))
+            }
+            } catch (t: Throwable) {
+                CrashCatcher.note(ctx, "채팅줄 추가", t)
             }
         }
     }

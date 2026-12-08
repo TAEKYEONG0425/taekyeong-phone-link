@@ -2,6 +2,7 @@ package com.taekyeong.phonelink
 
 import android.content.Context
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -49,7 +50,17 @@ object AgentEngine {
     private const val VISION_SIBLING = Prefs.VISION_SIBLING
     private const val VISION_TEXT = Prefs.VISION_TEXT
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    /**
+     * An exception that escapes a coroutine reaches the thread's default
+     * handler and takes the whole process with it, chat panel included. This
+     * keeps such a slip inside the errand: it is written to the black box and
+     * the app keeps running.
+     */
+    private val crashHandler = CoroutineExceptionHandler { _, t ->
+        CrashCatcher.noteGlobal("AI 코루틴", t)
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + crashHandler)
     private var service: PhoneLinkAccessibilityService? = null
     private val committed = ArrayList<JSONObject>()
     private var job: Job? = null
@@ -97,7 +108,11 @@ object AgentEngine {
     fun isRunning(): Boolean = running
 
     private fun ui(text: String) {
-        service?.overlayController()?.addLine(text)
+        try {
+            service?.overlayController()?.addLine(text)
+        } catch (t: Throwable) {
+            CrashCatcher.noteGlobal("채팅줄", t)
+        }
     }
 
     /**
@@ -106,7 +121,11 @@ object AgentEngine {
      * not a stream of `▶ 화면 읽기` debug lines.
      */
     private fun progress(text: String) {
-        service?.overlayController()?.progress(text)
+        try {
+            service?.overlayController()?.progress(text)
+        } catch (t: Throwable) {
+            CrashCatcher.noteGlobal("상태줄", t)
+        }
     }
 
     /** Owner pressed stop. Nothing inside the loop can undo this. */

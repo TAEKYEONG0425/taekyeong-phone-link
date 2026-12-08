@@ -1,6 +1,9 @@
 package com.taekyeong.phonelink
 
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
@@ -9,6 +12,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -17,6 +21,9 @@ import android.webkit.WebViewClient
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
@@ -26,13 +33,20 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 
 /**
- * 링콩 v4.0.0 — the app is the 태경 비서실 first: a full WebView of the office
+ * 링콩 v4.0.1 — the app is the 태경 비서실 first: a full WebView of the office
  * under a thin white header (active dot, today's API cost, ⏸/▶, ⚙️). Settings
  * open over it with the accessibility state, the Gemini key and model, the
- * office address and room key, the pet's stroll switch and the usage card.
+ * office address and room key, the pet's stroll and 3D switch, the usage card,
+ * and — at the very bottom — the last crash this phone recorded.
  *
  * There is no clock and no fingerprint any more: the assistant is awake while
  * the accessibility service is on, and the only rest is the owner's ⏸.
+ *
+ * Everything that builds a screen is wrapped: a failure leaves a readable
+ * message and a record in [CrashCatcher] instead of closing the app. The office
+ * WebView is not in the layout — it is built here, and left out entirely when
+ * the last two starts died at once (안전 모드), because a native WebView crash
+ * cannot be caught and the app still has to open.
  */
 class MainActivity : AppCompatActivity() {
 
@@ -54,7 +68,12 @@ class MainActivity : AppCompatActivity() {
             ).show()
         }
 
-    private lateinit var web: WebView
+    private var web: WebView? = null
+    private var webFailure: String = ""
+
+    private lateinit var webHost: ViewGroup
+    private lateinit var safePanel: View
+    private lateinit var tvSafe: TextView
     private lateinit var headerDot: View
     private lateinit var tvTitle: TextView
     private lateinit var tvCost: TextView
@@ -65,6 +84,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvGuard: TextView
     private lateinit var tvGuardLog: TextView
     private lateinit var tvUsage: TextView
+    private lateinit var tvCrash: TextView
     private lateinit var etApiKey: EditText
     private lateinit var spModel: Spinner
     private lateinit var etModelCustom: EditText
@@ -72,6 +92,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnBubble: Button
     private lateinit var btnMic: Button
     private lateinit var swPetWalk: Switch
+    private lateinit var swPetWeb: Switch
 
     private lateinit var etOfficeLink: EditText
     private lateinit var etOfficeRoom: EditText
@@ -83,6 +104,7 @@ class MainActivity : AppCompatActivity() {
     private val ticker = Handler(Looper.getMainLooper())
     private var binding = false
     private var loadedUrl: String = ""
+    private var viewsReady = false
 
     private val tick = object : Runnable {
         override fun run() {
@@ -91,16 +113,60 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
+    // ------------------------------------------------------------- 시작
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_main)
+
+        // Idempotent: the Application already did this, but the settings screen
+        // must never run without a black box even if it started some other way.
+        try {
+            CrashCatcher.install(applicationContext)
+        } catch (ignored: Throwable) {
+            // nothing to do
+        }
+
+        try {
+            setContentView(R.layout.activity_main)
+            bindViews()
+            viewsReady = true
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "activity_main 펼치기", t)
+            viewsReady = false
+            showFallback(t)
+            return
+        }
 
         // A build older than this one saved "gemini-2.5-flash", which the API
         // now answers with 404. Move that value before anything is shown.
-        Prefs.migrate(this)
+        step("설정 이전") { Prefs.migrate(this) }
 
-        web = findViewById(R.id.webMain)
+        step("웹 화면") { ensureWeb() }
+        step("설정 화면") { setupSettings() }
+        step("비서실 열기") { loadOffice() }
+        step("버튼 연결") { wireTopBar() }
+
+        if (CrashCatcher.isUnseen(this)) announceLastCrash()
+    }
+
+    /** Runs one startup step; a failure is recorded and the next step still runs. */
+    private inline fun step(name: String, block: () -> Unit) {
+        try {
+            block()
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, name, t)
+            if (name == "웹 화면") {
+                webFailure = t.javaClass.simpleName + ": " + (t.message ?: "")
+                showSafePanel()
+            }
+        }
+    }
+
+    private fun bindViews() {
+        webHost = findViewById(R.id.webHost)
+        safePanel = findViewById(R.id.safePanel)
+        tvSafe = findViewById(R.id.tvSafe)
+
         headerDot = findViewById(R.id.headerDot)
         tvTitle = findViewById(R.id.tvTitle)
         tvCost = findViewById(R.id.tvCost)
@@ -111,6 +177,7 @@ class MainActivity : AppCompatActivity() {
         tvGuard = findViewById(R.id.tvGuard)
         tvGuardLog = findViewById(R.id.tvGuardLog)
         tvUsage = findViewById(R.id.tvUsage)
+        tvCrash = findViewById(R.id.tvCrash)
         etApiKey = findViewById(R.id.etApiKey)
         spModel = findViewById(R.id.spModel)
         etModelCustom = findViewById(R.id.etModelCustom)
@@ -118,24 +185,78 @@ class MainActivity : AppCompatActivity() {
         btnBubble = findViewById(R.id.btnBubble)
         btnMic = findViewById(R.id.btnMic)
         swPetWalk = findViewById(R.id.swPetWalk)
+        swPetWeb = findViewById(R.id.swPetWeb)
         etOfficeLink = findViewById(R.id.etOfficeLink)
         etOfficeRoom = findViewById(R.id.etOfficeRoom)
         etOfficeKey = findViewById(R.id.etOfficeKey)
         btnOfficeTest = findViewById(R.id.btnOfficeTest)
+    }
 
-        setupWeb()
-        setupSettings()
-        loadOffice()
-
+    private fun wireTopBar() {
         findViewById<View>(R.id.btnSettings).setOnClickListener { openSettings() }
         findViewById<View>(R.id.btnSettingsClose).setOnClickListener { closeSettings() }
         findViewById<View>(R.id.btnPause).setOnClickListener { togglePause() }
+        findViewById<View>(R.id.btnSafeRetry).setOnClickListener { retryWeb() }
+        findViewById<View>(R.id.btnSafeSettings).setOnClickListener { openSettings() }
         tvTitle.setOnClickListener { loadOffice() }
         tvTitle.setOnLongClickListener {
             openSettings()
             true
         }
+    }
 
+    /**
+     * The last start died before the owner could read anything. Lumi says so in
+     * one line and the whole trace waits in settings, so a repeat never has to
+     * be described from memory.
+     */
+    private fun announceLastCrash() {
+        try {
+            CrashCatcher.markSeen(this)
+            val head = CrashCatcher.headline(this)
+            Toast.makeText(
+                this,
+                "지난 실행에서 앱이 튕겼습니다\n$head\n(⚙️ 설정 맨 아래 '마지막 크래시'에 전체 기록)",
+                Toast.LENGTH_LONG
+            ).show()
+            if (CrashCatcher.safeMode(this)) showSafePanel()
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "크래시 안내", t)
+        }
+    }
+
+    /** Nothing could be inflated: still show why, on a screen built by hand. */
+    private fun showFallback(t: Throwable) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 96, 48, 48)
+            setBackgroundColor(0xFFFFFFFF.toInt())
+        }
+        val title = TextView(this).apply {
+            text = "링콩을 여는 중 문제가 생겼습니다"
+            setTextColor(0xFF0F172A.toInt())
+            textSize = 18f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+        }
+        val detail = TextView(this).apply {
+            text = t.javaClass.name + ": " + (t.message ?: "") +
+                "\n\n설정 맨 아래의 '마지막 크래시'와 같은 내용이 폰에 저장되어 있습니다. " +
+                "이 화면을 캡처해 주시면 바로 고칠 수 있습니다."
+            setTextColor(0xFF334155.toInt())
+            textSize = 12.5f
+            setPadding(0, 28, 0, 0)
+        }
+        val clear = Button(this).apply {
+            text = "기록 지우고 다시 열기"
+            setOnClickListener {
+                CrashCatcher.clear(this@MainActivity)
+                recreate()
+            }
+        }
+        box.addView(title)
+        box.addView(detail)
+        box.addView(clear)
+        setContentView(ScrollView(this).apply { addView(box) })
     }
 
     // ------------------------------------------------------------------ web
@@ -146,9 +267,55 @@ class MainActivity : AppCompatActivity() {
         return Prefs.officeBase(this)
     }
 
+    /**
+     * Builds the office WebView — the only place one is ever created for this
+     * screen, so the two ways it can go wrong (no WebView on the device, and a
+     * start that already died here twice) end in the safe panel instead of a
+     * closed app.
+     */
+    private fun ensureWeb(): WebView? {
+        web?.let { return it }
+        if (!Prefs.officeWeb(this) || CrashCatcher.safeMode(this)) {
+            showSafePanel()
+            return null
+        }
+        val made = try {
+            WebView(this)
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "WebView 만들기", t)
+            webFailure = t.javaClass.simpleName + ": " + (t.message ?: "")
+            showSafePanel()
+            return null
+        }
+        return try {
+            configureWeb(made)
+            webHost.addView(
+                made,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+            web = made
+            safePanel.visibility = View.GONE
+            made
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "WebView 설정", t)
+            webFailure = t.javaClass.simpleName + ": " + (t.message ?: "")
+            try {
+                (made.parent as? ViewGroup)?.removeView(made)
+                made.destroy()
+            } catch (ignored: Throwable) {
+                // already gone
+            }
+            showSafePanel()
+            null
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
-    private fun setupWeb() {
-        val s = web.settings
+    private fun configureWeb(w: WebView) {
+        val s = w.settings
         s.javaScriptEnabled = true
         s.domStorageEnabled = true
         s.databaseEnabled = true
@@ -159,13 +326,21 @@ class MainActivity : AppCompatActivity() {
         s.mediaPlaybackRequiresUserGesture = false
         s.cacheMode = WebSettings.LOAD_DEFAULT
         s.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-        s.userAgentString = s.userAgentString + " Linkong/4.0.0"
-        CookieManager.getInstance().setAcceptCookie(true)
-        CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
+        try {
+            s.userAgentString = s.userAgentString + " Linkong/4.0.1"
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "User-Agent", t)
+        }
+        try {
+            CookieManager.getInstance().setAcceptCookie(true)
+            CookieManager.getInstance().setAcceptThirdPartyCookies(w, true)
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "쿠키 설정", t)
+        }
 
-        web.setBackgroundColor(0xFFFFFFFF.toInt())
-        web.isVerticalScrollBarEnabled = true
-        web.webViewClient = object : WebViewClient() {
+        w.setBackgroundColor(0xFFFFFFFF.toInt())
+        w.isVerticalScrollBarEnabled = true
+        w.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
             }
@@ -192,17 +367,17 @@ class MainActivity : AppCompatActivity() {
                 error: android.webkit.WebResourceError?
             ) {
                 super.onReceivedError(view, request, error)
-                if (request?.isForMainFrame == true) {
+                if (request?.isForMainFrame == true && viewsReady) {
                     tvTitle.text = "링콩 · 연결 안 됨"
                 }
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                tvTitle.text = "링콩 · 태경 비서실"
+                if (viewsReady) tvTitle.text = "링콩 · 태경 비서실"
             }
         }
-        web.setDownloadListener { url, _, _, _, _ ->
+        w.setDownloadListener { url, _, _, _, _ ->
             try {
                 startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
             } catch (e: Throwable) {
@@ -211,11 +386,55 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun showSafePanel() {
+        if (!viewsReady) return
+        try {
+            safePanel.visibility = View.VISIBLE
+            val why = when {
+                CrashCatcher.safeMode(this) ->
+                    "이전 실행에서 앱이 두 번 연속 켜지자마자 종료되어, 이번에는 웹 화면(태경비서실)과 " +
+                        "루미 3D를 빼고 열었습니다. 아래는 그때 남은 원인입니다."
+                webFailure.isNotEmpty() -> "웹 화면을 만들지 못했습니다: $webFailure"
+                !Prefs.officeWeb(this) -> "웹 화면이 꺼져 있습니다(설정에서 다시 켤 수 있습니다)."
+                else -> "웹 화면이 꺼져 있습니다."
+            }
+            tvSafe.text = why + "\n\n" + CrashCatcher.headline(this)
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "안전 모드 화면", t)
+        }
+    }
+
+    /** 안전 모드의 '웹 화면 다시 켜기': the reason is cleared and the office is tried once more. */
+    private fun retryWeb() {
+        CrashCatcher.setSafeMode(this, false)
+        Prefs.setOfficeWeb(this, true)
+        webFailure = ""
+        loadedUrl = ""
+        try {
+            safePanel.visibility = View.GONE
+        } catch (ignored: Throwable) {
+            // nothing to restore
+        }
+        val w = ensureWeb()
+        if (w != null) {
+            loadOffice()
+            Toast.makeText(this, "웹 화면을 다시 켰습니다", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(this, "이번에도 웹 화면을 만들지 못했습니다", Toast.LENGTH_LONG).show()
+        }
+    }
+
     private fun loadOffice() {
+        val w = web ?: return
         val url = officeUrl()
-        if (url == loadedUrl && web.url != null && web.url != "about:blank") return
+        if (url == loadedUrl && w.url != null && w.url != "about:blank") return
         loadedUrl = url
-        web.loadUrl(url)
+        try {
+            w.loadUrl(url)
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "비서실 주소 열기", t)
+            tvTitle.text = "링콩 · 연결 안 됨"
+        }
     }
 
     // ------------------------------------------------------------- settings
@@ -293,6 +512,25 @@ class MainActivity : AppCompatActivity() {
             ).show()
         }
 
+        swPetWeb.setOnCheckedChangeListener { _, checked ->
+            if (binding) return@setOnCheckedChangeListener
+            Prefs.setPetWeb(this, checked)
+            // Turning it back on is also the owner saying "try the 3D again",
+            // so the earlier failed attempt is forgotten.
+            if (checked) Prefs.clearPetWebMarks(this)
+            val ov = PhoneLinkAccessibilityService.instance?.overlayController()
+            if (ov != null) {
+                ov.showBubble(false)
+                ov.showBubble(true)
+            }
+            Toast.makeText(
+                this,
+                if (checked) "루미 3D를 켰습니다 · 잠시 뒤 다시 나타납니다"
+                else "루미를 그림 펫으로 바꿨습니다 (가볍고 안전)",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+
         findViewById<Button>(R.id.btnAccessibility).setOnClickListener {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
@@ -308,17 +546,41 @@ class MainActivity : AppCompatActivity() {
             refresh()
             Toast.makeText(this, "사용량 기록을 0으로 초기화했습니다", Toast.LENGTH_SHORT).show()
         }
+
+        findViewById<Button>(R.id.btnCrashCopy).setOnClickListener { copyCrash() }
+
+        findViewById<Button>(R.id.btnCrashClear).setOnClickListener {
+            CrashCatcher.clear(this)
+            CrashCatcher.setSafeMode(this, false)
+            refresh()
+            Toast.makeText(this, "크래시 기록을 지웠습니다", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun copyCrash() {
+        try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("링콩 크래시", CrashCatcher.text(this)))
+            Toast.makeText(this, "크래시 내용을 복사했습니다 · 채팅에 붙여넣어 주세요", Toast.LENGTH_LONG).show()
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "크래시 복사", t)
+            Toast.makeText(this, "복사하지 못했습니다 · 화면을 캡처해 주세요", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun openSettings() {
-        settingsPanel.visibility = View.VISIBLE
-        loadPrefs()
-        refresh()
+        step("설정 열기") {
+            settingsPanel.visibility = View.VISIBLE
+            loadPrefs()
+            refresh()
+        }
     }
 
     private fun closeSettings() {
-        settingsPanel.visibility = View.GONE
-        loadOffice()
+        step("설정 닫기") {
+            settingsPanel.visibility = View.GONE
+            loadOffice()
+        }
     }
 
     private fun simpleAdapter(items: List<String>): ArrayAdapter<String> {
@@ -343,31 +605,37 @@ class MainActivity : AppCompatActivity() {
 
     private fun loadPrefs() {
         binding = true
-        etApiKey.setText(Prefs.apiKey(this))
-        val saved = Prefs.model(this)
-        val idx = models.indexOf(saved)
-        if (idx >= 0 && saved != CUSTOM_MODEL) {
-            spModel.setSelection(idx)
-            etModelCustom.visibility = View.GONE
-        } else {
-            val customIdx = models.indexOf(CUSTOM_MODEL)
-            spModel.setSelection(if (customIdx >= 0) customIdx else 0)
-            etModelCustom.setText(saved)
-            etModelCustom.visibility = View.VISIBLE
-        }
-        swPetWalk.isChecked = Prefs.petWalk(this)
+        try {
+            etApiKey.setText(Prefs.apiKey(this))
+            val saved = Prefs.model(this)
+            val idx = models.indexOf(saved)
+            if (idx >= 0 && saved != CUSTOM_MODEL) {
+                spModel.setSelection(idx)
+                etModelCustom.visibility = View.GONE
+            } else {
+                val customIdx = models.indexOf(CUSTOM_MODEL)
+                spModel.setSelection(if (customIdx >= 0) customIdx else 0)
+                etModelCustom.setText(saved)
+                etModelCustom.visibility = View.VISIBLE
+            }
+            swPetWalk.isChecked = Prefs.petWalk(this)
+            swPetWeb.isChecked = Prefs.petWeb(this)
 
-        etOfficeLink.setText(Prefs.officeLink(this))
-        etOfficeRoom.setText(Prefs.officeRoom(this))
-        // The saved key never goes back onto the screen: the field stays empty
-        // and says a key is already on this phone, until the owner pastes one.
-        val savedKey = Prefs.officeKey(this)
-        etOfficeKey.hint = if (savedKey.isEmpty()) {
-            "방 열쇠 amk_… 또는 초대링크(#k=…)"
-        } else {
-            "저장됨 (${OfficeKey.tail(savedKey)}) · 바꿀 때만 새로 붙여넣기"
+            etOfficeLink.setText(Prefs.officeLink(this))
+            etOfficeRoom.setText(Prefs.officeRoom(this))
+            // The saved key never goes back onto the screen: the field stays empty
+            // and says a key is already on this phone, until the owner pastes one.
+            val savedKey = Prefs.officeKey(this)
+            etOfficeKey.hint = if (savedKey.isEmpty()) {
+                "방 열쇠 amk_… 또는 초대링크(#k=…)"
+            } else {
+                "저장됨 (${OfficeKey.tail(savedKey)}) · 바꿀 때만 새로 붙여넣기"
+            }
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "설정값 채우기", t)
+        } finally {
+            binding = false
         }
-        binding = false
     }
 
     /**
@@ -430,14 +698,19 @@ class MainActivity : AppCompatActivity() {
     private fun testOffice() {
         btnOfficeTest.isEnabled = false
         btnOfficeTest.text = "확인 중…"
-        Thread {
-            val result = OfficeClient.ping(applicationContext)
+        Bg.start("office-ping") {
+            val result = try {
+                OfficeClient.ping(applicationContext)
+            } catch (t: Throwable) {
+                CrashCatcher.note(applicationContext, "연결 확인", t)
+                OfficeClient.Out("{}", "연결 확인 중 오류: " + t.javaClass.simpleName, false)
+            }
             runOnUiThread {
                 btnOfficeTest.isEnabled = true
                 btnOfficeTest.text = "연결 확인"
                 Toast.makeText(this, result.short, Toast.LENGTH_LONG).show()
             }
-        }.start()
+        }
     }
 
     /** Asks Gemini which models this key can call and offers them in the spinner. */
@@ -449,8 +722,13 @@ class MainActivity : AppCompatActivity() {
         }
         btnModels.isEnabled = false
         btnModels.text = "불러오는 중…"
-        Thread {
-            val result = GeminiClient.listModels(applicationContext)
+        Bg.start("models") {
+            val result = try {
+                GeminiClient.listModels(applicationContext)
+            } catch (t: Throwable) {
+                CrashCatcher.note(applicationContext, "모델 목록", t)
+                GeminiClient.ModelList(emptyList(), t.javaClass.simpleName + ": " + (t.message ?: ""))
+            }
             runOnUiThread {
                 btnModels.isEnabled = true
                 btnModels.text = getString(R.string.load_models)
@@ -471,7 +749,7 @@ class MainActivity : AppCompatActivity() {
                 if (idx >= 0 && current != CUSTOM_MODEL) spModel.setSelection(idx)
                 Toast.makeText(this, "${result.names.size}개 모델을 받았습니다", Toast.LENGTH_SHORT).show()
             }
-        }.start()
+        }
     }
 
     // ------------------------------------------------------------------ refresh
@@ -484,8 +762,12 @@ class MainActivity : AppCompatActivity() {
         } else {
             Gate.resume(this)
         }
-        PhoneLinkAccessibilityService.instance?.overlayController()
-            ?.setPetState(if (nowPaused) "paused" else "idle")
+        try {
+            PhoneLinkAccessibilityService.instance?.overlayController()
+                ?.setPetState(if (nowPaused) "paused" else "idle")
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "루미 상태", t)
+        }
         refresh()
         Toast.makeText(
             this,
@@ -494,7 +776,17 @@ class MainActivity : AppCompatActivity() {
         ).show()
     }
 
+    /** Never a reason to close the app: a broken read is recorded and skipped. */
     private fun refresh() {
+        if (!viewsReady) return
+        try {
+            refreshNow()
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "화면 갱신", t)
+        }
+    }
+
+    private fun refreshNow() {
         val accessOn = PhoneLinkAccessibilityService.instance != null
         val overlayOn = Settings.canDrawOverlays(this)
         val paused = Prefs.isPaused(this)
@@ -528,6 +820,7 @@ class MainActivity : AppCompatActivity() {
             if (Prefs.officeKey(this).isEmpty()) "열쇠 없음 — 3번에서 넣으세요" else "연동됨"
         )
         sb.append("\n음성 입력: ").append(VoiceInput.stateText(this))
+        if (CrashCatcher.safeMode(this)) sb.append("\n🛟 안전 모드 — 웹 화면을 빼고 열었습니다")
         tvStatus.text = sb.toString()
 
         val todayIn = Prefs.usageTodayIn(this)
@@ -559,12 +852,19 @@ class MainActivity : AppCompatActivity() {
             val head = "최근 차단 ${hist.size}건 · 최근 20건까지 저장\n"
             head + hist.take(10).joinToString("\n") { e -> "· " + e.line() }
         }
+
+        // Only while the settings screen is open: the trace is long and the
+        // owner may be selecting part of it.
+        if (settingsPanel.visibility == View.VISIBLE) {
+            tvCrash.text = CrashCatcher.text(this)
+        }
     }
 
     // ------------------------------------------------------------------ life
 
     override fun onResume() {
         super.onResume()
+        CrashCatcher.noteHealthy(this)
         refresh()
         ticker.removeCallbacks(tick)
         ticker.post(tick)
@@ -575,15 +875,45 @@ class MainActivity : AppCompatActivity() {
         ticker.removeCallbacks(tick)
     }
 
+    override fun onDestroy() {
+        ticker.removeCallbacks(tick)
+        try {
+            val w = web
+            web = null
+            if (w != null) {
+                try {
+                    webHost.removeView(w)
+                } catch (ignored: Throwable) {
+                    // already detached
+                }
+                try {
+                    w.stopLoading()
+                    w.loadUrl("about:blank")
+                    w.destroy()
+                } catch (ignored: Throwable) {
+                    // the renderer is already gone
+                }
+            }
+        } catch (ignored: Throwable) {
+            // nothing to clean
+        }
+        super.onDestroy()
+    }
+
     @Deprecated("The office is a WebView, so back must walk its history first.")
     override fun onBackPressed() {
-        if (settingsPanel.visibility == View.VISIBLE) {
-            closeSettings()
-            return
-        }
-        if (web.canGoBack()) {
-            web.goBack()
-            return
+        try {
+            if (viewsReady && settingsPanel.visibility == View.VISIBLE) {
+                closeSettings()
+                return
+            }
+            val w = web
+            if (w != null && w.canGoBack()) {
+                w.goBack()
+                return
+            }
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "뒤로 가기", t)
         }
         super.onBackPressed()
     }

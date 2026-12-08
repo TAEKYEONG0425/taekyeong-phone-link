@@ -151,6 +151,31 @@ object Prefs {
     fun petWalk(c: Context): Boolean = sp(c).getBoolean("pet_walk", true)
     fun setPetWalk(c: Context, v: Boolean) = sp(c).edit().putBoolean("pet_walk", v).apply()
 
+    /**
+     * Whether Lumi is drawn by the 3D WebView. Off means the old still picture,
+     * which is also what an install that died while the WebView was being built
+     * falls back to — see [petWebAttempted] / [petWebOk].
+     */
+    fun petWeb(c: Context): Boolean = sp(c).getBoolean("pet_web", true)
+    fun setPetWeb(c: Context, v: Boolean) = sp(c).edit().putBoolean("pet_web", v).apply()
+
+    /**
+     * `tried` is written just before a pet WebView is created and `ok` once its
+     * page has loaded. Finding `tried` without `ok` on the next start means the
+     * last attempt never finished — the one honest signal that this device
+     * cannot draw the 3D pet, and the reason to draw the picture instead.
+     */
+    fun petWebAttempted(c: Context): Boolean = sp(c).getBoolean("pet_web_tried", false)
+    fun setPetWebAttempted(c: Context, v: Boolean) =
+        sp(c).edit().putBoolean("pet_web_tried", v).commit()
+
+    fun petWebOk(c: Context): Boolean = sp(c).getBoolean("pet_web_ok", false)
+    fun setPetWebOk(c: Context, v: Boolean) = sp(c).edit().putBoolean("pet_web_ok", v).apply()
+
+    /** Cleared by the owner's own "3D 다시 켜기": the next pet tries the WebView again. */
+    fun clearPetWebMarks(c: Context) =
+        sp(c).edit().remove("pet_web_tried").remove("pet_web_ok").apply()
+
     // ------------------------------------------------------- 태경비서실 연동
 
     /**
@@ -203,6 +228,11 @@ object Prefs {
     /** This participant's own name in the room, so the panel can mark its lines. */
     fun officeMe(c: Context): String = sp(c).getString("office_me", "") ?: ""
     fun setOfficeMe(c: Context, v: String) = sp(c).edit().putString("office_me", v).apply()
+
+    /** Whether the office WebView may be built at all (see CrashCatcher.safeMode). */
+    fun officeWeb(c: Context): Boolean = sp(c).getBoolean("office_web", true)
+    fun setOfficeWeb(c: Context, v: Boolean) =
+        sp(c).edit().putBoolean("office_web", v).commit()
 
     /** The last message list this phone read, so a repeated ask still has it. */
     fun officeCache(c: Context): String = sp(c).getString("office_cache", "") ?: ""

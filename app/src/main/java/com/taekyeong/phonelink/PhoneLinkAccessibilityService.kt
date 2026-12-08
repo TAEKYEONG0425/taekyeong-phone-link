@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Path
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -45,12 +46,37 @@ class PhoneLinkAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        Prefs.migrate(this)
+        // Nothing in this method may throw: an exception here closes the whole
+        // process — the settings screen the owner may be looking at included —
+        // and the system then restarts the service, so the app would die again
+        // and again a second after it opens. Each step stands alone.
+        try {
+            Prefs.migrate(this)
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "서비스 설정 이전", t)
+        }
         instance = this
-        if (overlay == null) overlay = OverlayController(this)
-        overlay?.attach()
-        AgentEngine.attach(this)
-        registerScreenOff()
+        try {
+            if (overlay == null) overlay = OverlayController(this)
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "오버레이 준비", t)
+            overlay = null
+        }
+        try {
+            overlay?.attach()
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "오버레이 붙이기", t)
+        }
+        try {
+            AgentEngine.attach(this)
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "AI 연결", t)
+        }
+        try {
+            registerScreenOff()
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "화면 꺼짐 감시", t)
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -62,21 +88,38 @@ class PhoneLinkAccessibilityService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
-        unregisterScreenOff()
-        overlay?.detach()
-        overlay = null
-        AgentEngine.detach()
-        if (instance === this) instance = null
-        return super.onUnbind(intent)
+        shutdown()
+        return try {
+            super.onUnbind(intent)
+        } catch (t: Throwable) {
+            false
+        }
     }
 
     override fun onDestroy() {
-        unregisterScreenOff()
-        overlay?.detach()
-        overlay = null
-        AgentEngine.detach()
-        if (instance === this) instance = null
+        shutdown()
         super.onDestroy()
+    }
+
+    /** Lets go of every window and job exactly once, and never throws. */
+    private fun shutdown() {
+        try {
+            unregisterScreenOff()
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "감시 해제", t)
+        }
+        try {
+            overlay?.detach()
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "오버레이 정리", t)
+        }
+        overlay = null
+        try {
+            AgentEngine.detach()
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "AI 정리", t)
+        }
+        if (instance === this) instance = null
     }
 
     // ------------------------------------------------------ screen going dark
@@ -105,10 +148,18 @@ class PhoneLinkAccessibilityService : AccessibilityService() {
                 addAction(Intent.ACTION_SCREEN_OFF)
                 addAction(Intent.ACTION_SCREEN_ON)
             }
-            registerReceiver(screenPower, filter)
+            // Android 13/14 ask every receiver to declare whether other apps
+            // may reach it. These two actions are the system's own, and saying
+            // "not exported" explicitly is what a targetSdk 34 service does.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(screenPower, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(screenPower, filter)
+            }
             screenOffOn = true
         } catch (e: Throwable) {
             // the service is going away; nothing to watch
+            CrashCatcher.note(this, "화면 꺼짐 수신 등록", e)
         }
     }
 
