@@ -79,15 +79,22 @@ object ToolExecutor {
             }
 
             "wait_seconds" -> {
-                val seconds = args.optInt("seconds", 1).coerceIn(1, 5)
+                // A fraction of a second is enough after most presses; a loading
+                // screen does not need a whole second of sleep to start moving.
+                val seconds = args.optDouble("seconds", 1.0).coerceIn(0.3, 5.0)
                 try {
-                    Thread.sleep(seconds * 1000L)
+                    Thread.sleep((seconds * 1000.0).toLong())
                 } catch (e: InterruptedException) {
                     Thread.currentThread().interrupt()
                 }
+                val label = if (seconds == Math.floor(seconds)) {
+                    seconds.toInt().toString()
+                } else {
+                    String.format(java.util.Locale.US, "%.1f", seconds)
+                }
                 Out(
                     JSONObject().put("ok", true).put("waited", seconds).toString(),
-                    "${seconds}초 기다림 — 이제 화면을 다시 읽으세요"
+                    "$label 초 기다림 — 이제 화면을 다시 읽으세요"
                 )
             }
 

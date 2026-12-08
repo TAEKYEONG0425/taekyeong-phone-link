@@ -10,13 +10,24 @@ import android.content.Context
  * gesture, stop() from the owner-facing stop control.
  */
 object Gate {
+    /** 0 minutes in the settings means "keep until I lock it myself". */
+    fun isUnlimited(c: Context): Boolean = Prefs.unlockUntil(c) == Long.MAX_VALUE
+
     fun isUnlocked(c: Context): Boolean = Prefs.unlockUntil(c) > System.currentTimeMillis()
 
     fun remainMs(c: Context): Long =
-        (Prefs.unlockUntil(c) - System.currentTimeMillis()).coerceAtLeast(0L)
+        if (isUnlimited(c)) Long.MAX_VALUE
+        else (Prefs.unlockUntil(c) - System.currentTimeMillis()).coerceAtLeast(0L)
 
     fun unlock(c: Context, minutes: Int) {
-        Prefs.setUnlockUntil(c, System.currentTimeMillis() + minutes * 60_000L)
+        // 0 is the owner's "continue" choice: no clock, until the stop button,
+        // the bubble-off gesture, or the screen going dark locks it.
+        val until = if (minutes <= 0) {
+            Long.MAX_VALUE
+        } else {
+            System.currentTimeMillis() + minutes * 60_000L
+        }
+        Prefs.setUnlockUntil(c, until)
         Prefs.setStopped(c, false)
         // One unlock is the whole permission. The owner's fingerprint opens the
         // eyes and the hands together, so there are no two switches to press
@@ -45,7 +56,14 @@ object Gate {
         Prefs.stopped(c) -> "정지됨 — 재개는 생체 해제로만"
         !Prefs.eyeOn(c) -> "눈(보기) 꺼짐 — 화면 읽기 불가"
         !isUnlocked(c) -> "잠김 — 생체 해제가 필요합니다"
-        !Prefs.controlOn(c) -> "해제됨 · 보기 전용 (${remainMs(c) / 1000}초)"
-        else -> "해제됨 · 보기+제어 (${remainMs(c) / 1000}초 남음)"
+        !Prefs.controlOn(c) -> "해제됨 · 보기 전용" + remainText(c)
+        else -> "해제됨 · 보기+제어" + remainText(c)
     }
+
+    private fun remainText(c: Context): String =
+        if (isUnlimited(c)) {
+            " (계속 유지)"
+        } else {
+            " (${remainMs(c) / 1000}초 남음)"
+        }
 }

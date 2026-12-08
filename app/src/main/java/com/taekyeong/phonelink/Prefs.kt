@@ -62,6 +62,11 @@ object Prefs {
      * after that the owner's own choice stands.
      */
     fun migrate(c: Context) {
+        migrateModels(c)
+        migrateUnlock(c)
+    }
+
+    private fun migrateModels(c: Context) {
         val s = sp(c)
         if (!s.getBoolean("model_migrated_v3", false)) {
             val saved = s.getString("model", null)?.trim().orEmpty()
@@ -89,6 +94,23 @@ object Prefs {
         }
     }
 
+    /**
+     * A window of 5, 10, 15 or 60 minutes was the old set. A session that ends
+     * in the middle of an errand is the complaint this fixes, so every value
+     * under half an hour is raised once. 0 already means "keep until I lock"
+     * and is left alone.
+     */
+    private fun migrateUnlock(c: Context) {
+        val s = sp(c)
+        if (s.getBoolean("unlock_migrated_v4", false)) return
+        val saved = s.getInt("unlock_minutes", DEFAULT_UNLOCK_MINUTES)
+        val target = if (saved in 1 until DEFAULT_UNLOCK_MINUTES) DEFAULT_UNLOCK_MINUTES else saved
+        s.edit()
+            .putInt("unlock_minutes", target)
+            .putBoolean("unlock_migrated_v4", true)
+            .apply()
+    }
+
     fun model(c: Context): String {
         val v = sp(c).getString("model", DEFAULT_MODEL)?.trim().orEmpty()
         return if (v.isEmpty()) DEFAULT_MODEL else v
@@ -107,7 +129,10 @@ object Prefs {
 
     fun setVisionMode(c: Context, v: Int) = sp(c).edit().putInt("vision_mode", v).apply()
 
-    fun unlockMinutes(c: Context): Int = sp(c).getInt("unlock_minutes", 5)
+    /** Half an hour by default; 0 means "keep until the owner locks". */
+    const val DEFAULT_UNLOCK_MINUTES = 30
+
+    fun unlockMinutes(c: Context): Int = sp(c).getInt("unlock_minutes", DEFAULT_UNLOCK_MINUTES)
     fun setUnlockMinutes(c: Context, v: Int) = sp(c).edit().putInt("unlock_minutes", v).apply()
 
     fun unlockUntil(c: Context): Long = sp(c).getLong("unlock_until", 0L)
@@ -210,4 +235,60 @@ object Prefs {
     fun chatMode(c: Context): String = sp(c).getString("chat_mode", "gemini") ?: "gemini"
     fun setChatMode(c: Context, v: String) =
         sp(c).edit().putString("chat_mode", if (v == "office") "office" else "gemini").apply()
+
+    // -------------------------------------------------- Gemini 사용량 (표시용)
+
+    /** Local calendar day of the counters below, `YYYY-MM-DD`. */
+    fun usageDay(c: Context): String = sp(c).getString("usage_day", "") ?: ""
+
+    /** Input tokens spent today; 0 once the local date has moved on. */
+    fun usageTodayIn(c: Context): Long =
+        if (usageDay(c) == Usage.today()) sp(c).getLong("usage_today_in", 0L) else 0L
+
+    /** Output tokens (answer + thoughts) spent today. */
+    fun usageTodayOut(c: Context): Long =
+        if (usageDay(c) == Usage.today()) sp(c).getLong("usage_today_out", 0L) else 0L
+
+    fun usageTodayMicroUsd(c: Context): Long =
+        if (usageDay(c) == Usage.today()) sp(c).getLong("usage_today_usd", 0L) else 0L
+
+    fun usageTotalIn(c: Context): Long = sp(c).getLong("usage_total_in", 0L)
+    fun usageTotalOut(c: Context): Long = sp(c).getLong("usage_total_out", 0L)
+    fun usageTotalMicroUsd(c: Context): Long = sp(c).getLong("usage_total_usd", 0L)
+
+    /**
+     * Adds one answer's usage to today's and to the running total. The day is
+     * rolled over here, so the first answer after midnight starts today at zero
+     * while the total keeps growing.
+     */
+    fun addUsage(c: Context, inTokens: Long, outTokens: Long, microUsd: Long) {
+        val s = sp(c)
+        val today = Usage.today()
+        val sameDay = s.getString("usage_day", "") == today
+        val todayIn = (if (sameDay) s.getLong("usage_today_in", 0L) else 0L) + inTokens
+        val todayOut = (if (sameDay) s.getLong("usage_today_out", 0L) else 0L) + outTokens
+        val todayUsd = (if (sameDay) s.getLong("usage_today_usd", 0L) else 0L) + microUsd
+        s.edit()
+            .putString("usage_day", today)
+            .putLong("usage_today_in", todayIn)
+            .putLong("usage_today_out", todayOut)
+            .putLong("usage_today_usd", todayUsd)
+            .putLong("usage_total_in", s.getLong("usage_total_in", 0L) + inTokens)
+            .putLong("usage_total_out", s.getLong("usage_total_out", 0L) + outTokens)
+            .putLong("usage_total_usd", s.getLong("usage_total_usd", 0L) + microUsd)
+            .apply()
+    }
+
+    /** The reset button: today and the running total both start again at zero. */
+    fun resetUsage(c: Context) {
+        sp(c).edit()
+            .putString("usage_day", Usage.today())
+            .putLong("usage_today_in", 0L)
+            .putLong("usage_today_out", 0L)
+            .putLong("usage_today_usd", 0L)
+            .putLong("usage_total_in", 0L)
+            .putLong("usage_total_out", 0L)
+            .putLong("usage_total_usd", 0L)
+            .apply()
+    }
 }

@@ -6,7 +6,7 @@ AI는 **Gemini API 직결**(`generativelanguage.googleapis.com`)로 동작하며
 ## 핵심 기능
 - `AccessibilityService` 기반 사람식 조작: 화면 읽기(`get_screen_state`), 누르기(`click_node`/`click_by_text`/`tap_xy`), 스크롤(`scroll`), 밀기(`swipe`), 끌기(`drag`), 글자 입력(`edit_text`), 기다리기(`wait_seconds`), 뒤로/홈(`go_back`/`go_home`)
 - **실시간 화면 사진(비전)**: 화면을 읽을 때 노드 목록과 함께 실제 스크린샷(JPEG)을 Gemini에 보낸다. 그림 버튼·웹뷰·체크박스처럼 글자가 없는 요소도 사진을 보고 좌표로 누른다
-- **생체 인증 잠금 게이트**: 지문/생체 인증으로 5·10·15·30·60분 중 고른 시간만 해제, 만료 시 자동 잠금
+- **생체 인증 잠금 게이트**: 지문/생체 인증으로 30분·60분·3시간·계속 유지 중 고른 시간만 해제, 만료 시 자동 잠금. 화면이 꺼지면 설정과 무관하게 즉시 잠금
 - **눈(보기) / 제어 독립 토글**: 눈만 켜면 보기 전용
 - **즉시 정지 버튼**: AI 루프 즉시 중단, AI가 스스로 해제 불가(재개는 폰 주인 생체 해제)
 - **"금콩 보는 중 👀" 상단 배지**: 읽는 동안 화면 위에 표시
@@ -19,6 +19,16 @@ AI는 **Gemini API 직결**(`generativelanguage.googleapis.com`)로 동작하며
 - **금융 앱 강제 차단 + 차단 기록**: 은행·증권·카드·페이 앱 패키지 감지 시 "금융 앱이라 열 수 없습니다". 차단할 때마다 최근 20건(`MM-dd HH:mm:ss · 사유 · 앱명`)을 폰에 남기고 앱 화면 카드에 보여 준다
 - **비밀번호·OTP 보호**: 비밀번호/OTP/보안키패드 화면은 입력값을 `[PROTECTED]`로 가리고 스크린샷을 원천 차단
 - 시스템 프롬프트: `app/src/main/assets/ai_guide.txt`
+
+## v3.2.0 변경
+- **자연스러운 비서 말투**: `temperature` 0.2 → 0.7. `ai_guide.txt` 맨 앞 정체성을 "대표님(태경 님)의 유능하고 밝은 비서 금콩"으로 다시 썼다. 평소에는 자연스럽게 대화하다가 폰 조작을 시킬 때만 조용히 도구를 쓴다. 보고서체·같은 문구 반복 금지
+- **기계적 로그 제거**: 채팅창에 `▶ 화면 읽기`, `↳ 화면 읽기 · 항목 74개 + 사진`, `▶ (x, y) 누르기`를 쌓지 않는다. 진행 중인 동작은 상단 상태줄에 "화면 보는 중…", "'체험단' 누르는 중…" 한 줄로만 표시되고 6초 뒤 스스로 사라진다. 채팅에는 주인 말·AI의 자연스러운 대답·결과·실제 오류/멈춤 이유만 남는다
+- **질문 턴의 도구 물리 차단**: "왜 멈춘거야"·"뭐해"·"왜 안 돼"·"어떻게 됐어"처럼 실행 동사가 없는 상태·이유 질문은 `GeminiClient.generate(disableTools = true)`로 `toolConfig.functionCallingConfig.mode = "NONE"`을 실어 보내고, 첫 턴 스크린샷도 생략한다. 잠금·정지 중에 물으면 모델을 부르지 않고 바로 한 줄로 답한다
+- **직전 멈춤 이유 주입**: `AgentEngine.lastStopReason`에 "해제 시간 만료로 자동 잠금"·"정지 버튼"·"금융 앱 차단: …"·"화면이 꺼져서 자동 잠금"·"정상 완료"를 기록하고, 질문 턴의 컨텍스트에 짧게 함께 넣어 AI가 이유를 지어내지 않게 했다
+- **속도**: `captureForVision` 대기 120→40ms, `ScreenShotter.MIN_INTERVAL_MS` 450→340ms(+10ms 여유), `wait_seconds`가 `Double`을 받아 0.3~5.0초(예: 0.5초) 지원. 가이드도 "보통은 기다리지 말고 바로 다음 동작"으로 수정
+- **창·팝업·터치 안전성**: `frontApp()`이 `TYPE_APPLICATION`만 보던 것을 고쳐, 우리 앱 오버레이 창·키보드·systemui만 건너뛰고 최상위 가시 창을 읽는다(권한 허용 팝업 `com.android.permissioncontroller`, 공유 시트, 다른 앱 다이얼로그 포함). 설정 화면이 활성일 때는 종전 안내 유지. `withOverlayOutOfTheWay`는 `finally`에서 반드시 복구하고, 오버레이 쪽에도 5초 안전 복구 타이머를 두어 영구 터치 불가를 막았다
+- **해제 기본 30분 + 계속 유지 + 화면 꺼짐 잠금**: 기본 30분, 선택지 30분·60분·3시간·계속 유지(0 = `Long.MAX_VALUE`). `unlock_migrated_v4`로 30분 미만 값은 한 번 30으로 올린다(0은 그대로). `ACTION_SCREEN_OFF` 리시버가 화면이 꺼지는 즉시 `Gate.lock` + `AgentEngine.stop`(서비스 `onUnbind`/`onDestroy`에서 해제)
+- **API 사용량·예상 금액 카드**: `usageMetadata`(`promptTokenCount`·`candidatesTokenCount`·`thoughtsTokenCount`·`cachedContentTokenCount`)를 응답마다 집계해 오늘(로컬 날짜가 바뀌면 자동 0부터)과 누적 입력/출력 토큰, 모델별 1M 토큰 단가표로 계산한 예상 USD·KRW(1,400원/$)를 앱 하단 카드에 표시하고 초기화 버튼을 둔다. "공식 단가 기반 추정치 · 무료 티어면 실제 과금 0원" 안내 포함
 
 ## v3.1.0 변경
 - **오버레이가 떠 있어도 밑의 앱을 그대로 조작**: `PhoneLinkAccessibilityService.frontApp()`이 `rootInActiveWindow`가 이 앱(패널·배지·버블)일 때 `windows`에서 `TYPE_APPLICATION`이면서 다른 패키지인 **보이는** 창을 찾아 그 `root`/패키지로 읽고 누른다. 설정 화면만 떠 있어 밑에 앱이 없을 때만 "지금 앞에 금콩 링크 창이 있습니다" 안내. 보내기 직후에는 `inputView.clearFocus()` + 패널 윈도우에 `FLAG_NOT_FOCUSABLE`을 다시 걸어 키보드와 포커스가 밑 앱으로 즉시 돌아가고, 입력칸을 누르면 포커스를 다시 가져온다

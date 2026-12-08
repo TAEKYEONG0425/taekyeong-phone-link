@@ -81,6 +81,18 @@ class OverlayController(private val svc: AccessibilityService) {
     private var expandedLogDp = 0
     private var collapsed = false
 
+    /**
+     * What the assistant is doing right now, shown in the status bar only. The
+     * chat is kept for the owner's words and the assistant's answers, so this
+     * line is where `화면 보는 중…` or `'체험단' 누르는 중…` appears and expires.
+     */
+    @Volatile private var progressText: String? = null
+
+    private val progressClear = Runnable {
+        progressText = null
+        refreshNow()
+    }
+
     /** Views hidden for the instant of a screenshot, with the state to put back. */
     private val captureHidden = LinkedHashMap<View, Int>()
 
@@ -243,24 +255,40 @@ class OverlayController(private val svc: AccessibilityService) {
                     // the view may be gone; the gesture still goes out
                 }
             }
+            // A restore that never arrives — an interrupted gesture, a main
+            // thread that was busy — must not leave the windows permanently
+            // untouchable, so the safety restore is always queued.
+            main.removeCallbacks(touchSafety)
+            main.postDelayed(touchSafety, 5_000L)
         }
     }
 
     /** Gives each window its own touchability back, exactly as it was. */
     fun showAfterTouch() {
+        onMainNow { restoreTouchNow() }
+    }
+
+    private val touchSafety = Runnable { restoreTouchNow() }
+
+    /**
+     * Puts the NOT_TOUCHABLE bit of every window back to what it was before
+     * [hideForTouch]. Only that bit is touched, so a focus change made in the
+     * meantime survives. Runs on the main thread and cannot fail out of itself.
+     */
+    private fun restoreTouchNow() {
+        main.removeCallbacks(touchSafety)
         if (touchHidden.isEmpty()) return
-        onMainNow {
-            val notTouchable = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-            for ((v, saved) in touchHidden) {
-                try {
-                    val lp = v.layoutParams as? WindowManager.LayoutParams ?: continue
-                    lp.flags = (lp.flags and notTouchable.inv()) or (saved and notTouchable)
-                    wm.updateViewLayout(v, lp)
-                } catch (e: Throwable) {
-                    // already gone
-                }
+        val saved = LinkedHashMap(touchHidden)
+        touchHidden.clear()
+        val notTouchable = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        for ((v, flags) in saved) {
+            try {
+                val lp = v.layoutParams as? WindowManager.LayoutParams ?: continue
+                lp.flags = (lp.flags and notTouchable.inv()) or (flags and notTouchable)
+                wm.updateViewLayout(v, lp)
+            } catch (e: Throwable) {
+                // already gone
             }
-            touchHidden.clear()
         }
     }
 
@@ -478,7 +506,7 @@ class OverlayController(private val svc: AccessibilityService) {
                         // Dragging the bubble off the bottom = hang up and lock.
                         Gate.stop(ctx)
                         Gate.lock(ctx)
-                        AgentEngine.stop()
+                        AgentEngine.stop("버블을 꺼서 자동 잠금")
                         showBubble(false)
                         closePanel()
                         toast("버블을 껐습니다 · 잠금")
@@ -1225,22 +1253,46 @@ class OverlayController(private val svc: AccessibilityService) {
     }
 
     fun refreshStatus() {
-        main.post {
-            val st = statusView
-            if (st != null) {
-                st.text = if (mode == "office") {
-                    when {
-                        officeNote.startsWith("⏳") -> "방에 보내는 중…"
-                        roomName.isNotEmpty() -> "$roomName · 20초마다 확인"
-                        Prefs.officeKey(ctx).isEmpty() -> "방 열쇠 없음 — 앱 설정 4번"
-                        else -> "방 연결 중…"
-                    }
-                } else {
-                    shortStatus()
+        main.post { refreshNow() }
+    }
+
+    /** The status bar's one line: what it is doing, else the connection state. */
+    private fun refreshNow() {
+        val st = statusView
+        if (st != null) {
+            st.text = if (mode == "office") {
+                when {
+                    officeNote.startsWith("⏳") -> "방에 보내는 중…"
+                    roomName.isNotEmpty() -> "$roomName · 20초마다 확인"
+                    Prefs.officeKey(ctx).isEmpty() -> "방 열쇠 없음 — 앱 설정 4번"
+                    else -> "방 연결 중…"
                 }
+            } else {
+                progressText ?: shortStatus()
             }
-            eyeBtn?.text = if (Prefs.eyeOn(ctx)) "눈 끄기" else "눈 켜기"
-            updateBubbleDot()
+        }
+        eyeBtn?.text = if (Prefs.eyeOn(ctx)) "눈 끄기" else "눈 켜기"
+        updateBubbleDot()
+    }
+
+    /**
+     * Shows one short line of what is being done, e.g. "화면 보는 중…". It
+     * clears itself so a finished step does not leave a stale label behind.
+     */
+    fun progress(text: String) {
+        main.post {
+            progressText = text
+            main.removeCallbacks(progressClear)
+            main.postDelayed(progressClear, 6_000L)
+            refreshNow()
+        }
+    }
+
+    /** The run ended: let the connection state come back in a moment. */
+    fun progressDone() {
+        main.post {
+            main.removeCallbacks(progressClear)
+            main.postDelayed(progressClear, 900L)
         }
     }
 
@@ -1248,6 +1300,7 @@ class OverlayController(private val svc: AccessibilityService) {
         Prefs.stopped(ctx) -> "차단됨 — 정지"
         !Prefs.eyeOn(ctx) -> "눈 꺼짐"
         !Gate.isUnlocked(ctx) -> "잠김 — 생체 해제"
+        Gate.isUnlimited(ctx) -> "연결됨 · 계속 유지"
         else -> {
             val sec = Gate.remainMs(ctx) / 1000
             "연결됨 · " + String.format(java.util.Locale.KOREA, "%d:%02d 남음", sec / 60, sec % 60)

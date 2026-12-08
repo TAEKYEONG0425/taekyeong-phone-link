@@ -45,7 +45,13 @@ object ScreenShotter {
      */
     private const val MAX_LONG_SIDE = 640
     private const val QUALITY = 50
-    private const val MIN_INTERVAL_MS = 450L
+
+    /**
+     * 340 ms, just past the platform's 333 ms floor: the shortest gap Android
+     * 11+ allows, so a read after a press gets its frame a third of a second
+     * after the last one instead of half a second.
+     */
+    private const val MIN_INTERVAL_MS = 340L
     private const val ERROR_INTERVAL_SHORT = 3
     private const val WAIT_MS = 2500L
 
@@ -95,7 +101,7 @@ object ScreenShotter {
         val gap = System.currentTimeMillis() - lastAt
         if (gap < MIN_INTERVAL_MS) {
             try {
-                Thread.sleep(MIN_INTERVAL_MS - gap + 20L)
+                Thread.sleep(MIN_INTERVAL_MS - gap + 10L)
             } catch (e: InterruptedException) {
                 Thread.currentThread().interrupt()
             }

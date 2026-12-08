@@ -2,10 +2,12 @@ package com.taekyeong.phonelink
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Bundle
@@ -48,6 +50,7 @@ class PhoneLinkAccessibilityService : AccessibilityService() {
         if (overlay == null) overlay = OverlayController(this)
         overlay?.attach()
         AgentEngine.attach(this)
+        registerScreenOff()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -59,6 +62,7 @@ class PhoneLinkAccessibilityService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        unregisterScreenOff()
         overlay?.detach()
         overlay = null
         AgentEngine.detach()
@@ -67,11 +71,51 @@ class PhoneLinkAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        unregisterScreenOff()
         overlay?.detach()
         overlay = null
         AgentEngine.detach()
         if (instance === this) instance = null
         super.onDestroy()
+    }
+
+    // ------------------------------------------------------ screen going dark
+
+    /**
+     * The screen turning off ends the unlock window at once. A phone in a
+     * pocket is dark with the service still running, and an open window there
+     * is exactly how the assistant would press things nobody asked it to.
+     * Locking needs no biometric: it only ever takes permission away.
+     */
+    private val screenOff = object : BroadcastReceiver() {
+        override fun onReceive(c: Context?, intent: Intent?) {
+            if (intent?.action != Intent.ACTION_SCREEN_OFF) return
+            AgentEngine.stop("화면이 꺼져서 자동 잠금")
+            Gate.lock(applicationContext)
+            overlay?.refreshStatus()
+        }
+    }
+
+    private var screenOffOn = false
+
+    private fun registerScreenOff() {
+        if (screenOffOn) return
+        try {
+            registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF))
+            screenOffOn = true
+        } catch (e: Throwable) {
+            // the service is going away; nothing to watch
+        }
+    }
+
+    private fun unregisterScreenOff() {
+        if (!screenOffOn) return
+        try {
+            unregisterReceiver(screenOff)
+        } catch (e: Throwable) {
+            // already unregistered
+        }
+        screenOffOn = false
     }
 
     fun overlayController(): OverlayController? = overlay
@@ -95,6 +139,24 @@ class PhoneLinkAccessibilityService : AccessibilityService() {
      * instead. Only when no other app is visible (the settings screen alone in
      * front) does the answer stay our own window.
      */
+    /**
+     * The window the owner is actually looking at while our own window is the
+     * active one.
+     *
+     * Our badge, bubble and chat panel are `TYPE_APPLICATION_OVERLAY` windows
+     * of this package, and the settings screen is this package's activity; both
+     * are skipped. So is the keyboard, and systemui's own chrome: the AI works
+     * on the app, not on the keys it is typing with. What is left, in window
+     * order from the top, is the app itself or whatever sits on top of it — a
+     * permission dialog of `com.android.permissioncontroller`, the share sheet,
+     * a dialog of another app — and that is what is read and pressed. The old
+     * version only looked at `TYPE_APPLICATION`, so a permission popup or a
+     * share sheet was invisible to it and the press underneath did nothing.
+     *
+     * When this app's own activity (the settings screen) is the active window,
+     * no app of the owner's is underneath it, and the answer stays as it was:
+     * the caller sees our own package and says so.
+     */
     private fun appWindowBelow(): Front? {
         val ws = try {
             windows
@@ -102,29 +164,25 @@ class PhoneLinkAccessibilityService : AccessibilityService() {
             null
         } ?: return null
 
-        // `windows` is ordered top to bottom. When the active application window
-        // is this app's own activity, the settings screen is what is in front
-        // and there is no app of the owner's underneath it — that is the one
-        // case where our own window is the right answer.
+        // The settings screen in front: there is no app of the owner's under it.
         for (w in ws) {
             try {
+                if (!w.isActive) continue
                 if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
                 val r = w.root ?: continue
-                val p = r.packageName?.toString().orEmpty()
-                if (w.isActive && p == ownPackage()) return null
+                if (r.packageName?.toString() == ownPackage()) return null
             } catch (e: Throwable) {
                 // A window can vanish between being listed and being read.
             }
         }
 
-        // Otherwise the first application window of another package in that
-        // order is the app the panel was opened over.
         for (w in ws) {
             try {
-                if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
                 val r = w.root ?: continue
                 val p = r.packageName?.toString().orEmpty()
                 if (p.isEmpty() || p == ownPackage()) continue
+                if (w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue
+                if (w.type == AccessibilityWindowInfo.TYPE_SYSTEM && p.startsWith("com.android.systemui")) continue
                 if (!r.isVisibleToUser) continue
                 return Front(r, p)
             } catch (e: Throwable) {
@@ -187,7 +245,7 @@ class PhoneLinkAccessibilityService : AccessibilityService() {
         return try {
             // One frame is enough for the INVISIBLE windows to finish drawing
             // out of the composition before the display is captured.
-            Thread.sleep(120L)
+            Thread.sleep(40L)
             ScreenShotter.capture(this)
         } catch (e: Throwable) {
             null
@@ -267,11 +325,21 @@ class PhoneLinkAccessibilityService : AccessibilityService() {
      */
     private fun <T> withOverlayOutOfTheWay(block: () -> T): T {
         val ov = overlay ?: return block()
-        ov.hideForTouch()
+        // Neither half of this may keep the gesture from going out or leave a
+        // window unable to be touched; the overlay also queues its own restore.
+        try {
+            ov.hideForTouch()
+        } catch (e: Throwable) {
+            // the gesture still goes out
+        }
         return try {
             block()
         } finally {
-            ov.showAfterTouch()
+            try {
+                ov.showAfterTouch()
+            } catch (e: Throwable) {
+                // the queued safety restore puts the flags back
+            }
         }
     }
 

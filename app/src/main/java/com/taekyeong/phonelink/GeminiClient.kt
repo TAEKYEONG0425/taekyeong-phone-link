@@ -30,7 +30,12 @@ object GeminiClient {
 
     class ModelList(val names: List<String>, val error: String?)
 
-    private class Call(val parts: JSONArray?, val error: String?, val code: Int)
+    private class Call(
+        val parts: JSONArray?,
+        val error: String?,
+        val code: Int,
+        val usage: JSONObject? = null
+    )
 
     /**
      * Sends the conversation. The saved model goes first; when the API says
@@ -40,8 +45,19 @@ object GeminiClient {
      *
      * Only a 404/403 moves to the next name: a 400 or a network error is about
      * this request, and replaying it under another model would not fix it.
+     *
+     * [disableTools] is not a hint to the model but a lock on the request:
+     * `functionCallingConfig.mode = "NONE"` is sent with it, so an answer to
+     * "왜 멈췄어?" cannot turn into a press or a screen read even if the model
+     * wanted one. The question is answered from the words already in the
+     * history.
      */
-    fun generate(ctx: Context, systemText: String, history: List<JSONObject>): Response {
+    fun generate(
+        ctx: Context,
+        systemText: String,
+        history: List<JSONObject>,
+        disableTools: Boolean = false
+    ): Response {
         val key = Prefs.apiKey(ctx)
         if (key.isBlank()) return Response(null, "API 키가 없습니다. 설정에서 입력해 주세요.")
 
@@ -56,11 +72,11 @@ object GeminiClient {
         var lastCode = 0
         for (model in chain) {
             var thinking = if (Prefs.thinkingOk(ctx)) thinkingModeFor(model) else THINK_NONE
-            var call = callModel(key, model, systemText, history, thinking)
+            var call = callModel(key, model, systemText, history, thinking, disableTools)
             // A model that refuses thinkingConfig answers 400; the same request
             // without it is retried once and the refusal is remembered.
             if (call.code == 400 && thinking != THINK_NONE) {
-                val plain = callModel(key, model, systemText, history, THINK_NONE)
+                val plain = callModel(key, model, systemText, history, THINK_NONE, disableTools)
                 if (plain.error == null) {
                     Prefs.setThinkingOk(ctx, false)
                     thinking = THINK_NONE
@@ -68,6 +84,9 @@ object GeminiClient {
                 }
             }
             if (call.error == null) {
+                // The API's own count for this answer, added to today and the
+                // running total for the settings card.
+                call.usage?.let { Usage.record(ctx, model, it) }
                 if (!model.equals(saved, ignoreCase = true)) {
                     Prefs.setModel(ctx, model)
                     return Response(
@@ -121,7 +140,8 @@ object GeminiClient {
         model: String,
         systemText: String,
         history: List<JSONObject>,
-        thinking: Int
+        thinking: Int,
+        disableTools: Boolean
     ): Call {
         val url = "$BASE/models/" + Uri.encode(model) + ":generateContent?key=" + Uri.encode(key)
 
@@ -132,7 +152,18 @@ object GeminiClient {
             JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemText)))
         )
         body.put("tools", JSONArray().put(JSONObject().put("functionDeclarations", Tools.declarations())))
-        val generation = JSONObject().put("temperature", 0.2).put("maxOutputTokens", 4096)
+        if (disableTools) {
+            // A plain question turn. The declarations stay so the request shape
+            // does not change, but the mode makes any call an impossibility.
+            body.put(
+                "toolConfig",
+                JSONObject().put(
+                    "functionCallingConfig",
+                    JSONObject().put("mode", "NONE")
+                )
+            )
+        }
+        val generation = JSONObject().put("temperature", 0.7).put("maxOutputTokens", 4096)
         when (thinking) {
             THINK_LEVEL_LOW ->
                 generation.put("thinkingConfig", JSONObject().put("thinkingLevel", "low"))
@@ -158,6 +189,7 @@ object GeminiClient {
                 return Call(null, "Gemini $code: " + extractError(raw), code)
             }
             val root = JSONObject(raw)
+            val usage = root.optJSONObject("usageMetadata")
             val candidates = root.optJSONArray("candidates")
             val parts = candidates
                 ?.optJSONObject(0)
@@ -173,7 +205,7 @@ object GeminiClient {
                 }
                 return Call(null, why, code)
             }
-            return Call(parts, null, code)
+            return Call(parts, null, code, usage)
         } catch (e: Exception) {
             return Call(null, "연결 오류: ${e.message}", -1)
         } finally {

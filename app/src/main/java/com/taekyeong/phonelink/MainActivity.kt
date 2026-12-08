@@ -30,8 +30,18 @@ class MainActivity : AppCompatActivity() {
     private val modelPresets = Prefs.MODEL_CHOICES.toMutableList()
     private val models: MutableList<String> = ArrayList(modelPresets)
 
-    /** The unlock windows the owner can pick, short errand to a long session. */
-    private val minutes = listOf(5, 10, 15, 30, 60)
+    /**
+     * The unlock windows the owner can pick. Half an hour is the default; 0 is
+     * "keep it until I lock", which ends at the stop button, the bubble-off
+     * gesture or the screen going dark.
+     */
+    private val minutes = listOf(30, 60, 180, 0)
+
+    private fun minuteLabel(v: Int): String = when (v) {
+        0 -> "계속 유지 (직접 잠글 때까지)"
+        180 -> "3시간"
+        else -> "${v}분"
+    }
 
     private val micPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -47,6 +57,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvStatus: TextView
     private lateinit var tvGuard: TextView
     private lateinit var tvGuardLog: TextView
+    private lateinit var tvUsage: TextView
     private lateinit var etApiKey: EditText
     private lateinit var spModel: Spinner
     private lateinit var etModelCustom: EditText
@@ -85,6 +96,7 @@ class MainActivity : AppCompatActivity() {
         tvStatus = findViewById(R.id.tvStatus)
         tvGuard = findViewById(R.id.tvGuard)
         tvGuardLog = findViewById(R.id.tvGuardLog)
+        tvUsage = findViewById(R.id.tvUsage)
         etApiKey = findViewById(R.id.etApiKey)
         spModel = findViewById(R.id.spModel)
         etModelCustom = findViewById(R.id.etModelCustom)
@@ -119,7 +131,7 @@ class MainActivity : AppCompatActivity() {
 
             override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
         }
-        spMinutes.adapter = simpleAdapter(minutes.map { "${it}분" })
+        spMinutes.adapter = simpleAdapter(minutes.map { minuteLabel(it) })
 
         loadPrefs()
 
@@ -147,9 +159,16 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnStop).setOnClickListener {
             Gate.stop(this)
             AgentEngine.stop()
-            PhoneLinkAccessibilityService.instance?.overlayController()?.addLine("⏹ 정지 — 재개는 생체 해제로만")
+            PhoneLinkAccessibilityService.instance?.overlayController()
+                ?.addLine("⏹ 정지 — 재개는 생체 해제로만")
             Toast.makeText(this, "정지했습니다. 재개는 생체 해제로만 가능합니다.", Toast.LENGTH_LONG).show()
             refresh()
+        }
+
+        findViewById<Button>(R.id.btnUsageReset).setOnClickListener {
+            Prefs.resetUsage(this)
+            refresh()
+            Toast.makeText(this, "사용량 기록을 0으로 초기화했습니다", Toast.LENGTH_SHORT).show()
         }
 
         findViewById<Button>(R.id.btnAccessibility).setOnClickListener {
@@ -389,6 +408,21 @@ class MainActivity : AppCompatActivity() {
         sb.append("\n음성 입력: ").append(VoiceInput.stateText(this))
         tvStatus.text = sb.toString()
 
+        // Gemini usage: the API's own token counts for this phone's key, plus a
+        // price estimated from public rates. Nothing is billed from here.
+        val todayIn = Prefs.usageTodayIn(this)
+        val todayOut = Prefs.usageTodayOut(this)
+        val todayUsd = Prefs.usageTodayMicroUsd(this)
+        val totalIn = Prefs.usageTotalIn(this)
+        val totalOut = Prefs.usageTotalOut(this)
+        val totalUsd = Prefs.usageTotalMicroUsd(this)
+        tvUsage.text = "📊 Gemini API 사용량 · 예상 금액\n" +
+            "오늘 · 입력 ${Usage.tokensText(todayIn)} · 출력 ${Usage.tokensText(todayOut)} 토큰\n" +
+            "      ${Usage.usdText(todayUsd)} (약 ${Usage.krwText(todayUsd)})\n" +
+            "누적 · 입력 ${Usage.tokensText(totalIn)} · 출력 ${Usage.tokensText(totalOut)} 토큰\n" +
+            "      ${Usage.usdText(totalUsd)} (약 ${Usage.krwText(totalUsd)})\n" +
+            "표시 금액은 공식 단가 기반 추정치(환율 1,400원/$) · 무료 티어라면 실제 과금은 0원입니다."
+
         // The guard's own card: it is always on, and every moment it stopped
         // something is written here for the owner to read.
         val hist = FinanceGuard.history(this)
@@ -430,7 +464,8 @@ class MainActivity : AppCompatActivity() {
                     refresh()
                     Toast.makeText(
                         this@MainActivity,
-                        "해제되었습니다 · $mins 분 동안 보기+제어 (눈·제어는 비상용 스위치로 남아 있습니다)",
+                        if (mins <= 0) "해제되었습니다 · 직접 잠글 때까지 계속 유지"
+                        else "해제되었습니다 · $mins 분 동안 보기+제어",
                         Toast.LENGTH_SHORT
                     ).show()
                 }
@@ -448,7 +483,10 @@ class MainActivity : AppCompatActivity() {
 
         val info = BiometricPrompt.PromptInfo.Builder()
             .setTitle("금콩 링크 해제")
-            .setSubtitle("${Prefs.unlockMinutes(this)}분 동안만 화면 보기·조작이 열립니다")
+            .setSubtitle(
+                if (Prefs.unlockMinutes(this) <= 0) "직접 잠글 때까지 열려 있습니다"
+                else "${Prefs.unlockMinutes(this)}분 동안만 화면 보기·조작이 열립니다"
+            )
             .setAllowedAuthenticators(allowed)
             .build()
 

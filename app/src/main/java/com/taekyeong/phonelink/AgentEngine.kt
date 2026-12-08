@@ -11,6 +11,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 
 /**
  * The Gemini loop: owner command in, tool calls out, progress lines back to the
@@ -68,6 +69,18 @@ object AgentEngine {
     @Volatile private var halt = false
     @Volatile var ownerTyping = false
 
+    /**
+     * Why the last errand, or the gate itself, stopped — "해제 시간 만료로
+     * 자동 잠금", "금융 앱 차단: …", "정상 완료". It is written where the stop
+     * happens and handed to the model only when the owner asks what happened,
+     * so the answer is the real reason and not a guess.
+     */
+    @Volatile private var lastStopReason: String = "아직 멈춘 적 없음"
+
+    fun noteStop(reason: String) {
+        lastStopReason = reason
+    }
+
     fun attach(s: PhoneLinkAccessibilityService) {
         service = s
     }
@@ -87,13 +100,36 @@ object AgentEngine {
         service?.overlayController()?.addLine(text)
     }
 
+    /**
+     * The one-line "what it is doing" note. It goes to the panel's status bar
+     * only: the chat stays the owner's words and the assistant's own answers,
+     * not a stream of `▶ 화면 읽기` debug lines.
+     */
+    private fun progress(text: String) {
+        service?.overlayController()?.progress(text)
+    }
+
     /** Owner pressed stop. Nothing inside the loop can undo this. */
-    fun stop() {
+    fun stop(reason: String = "정지 버튼") {
+        noteStop(reason)
         halt = true
         runId++
         job?.cancel()
         job = null
         running = false
+    }
+
+    /**
+     * What to say to a status question while the gate is closed. No tool could
+     * run anyway, and the owner asked about exactly this state.
+     */
+    private fun lockedAnswer(ctx: Context): String = when {
+        Prefs.stopped(ctx) ->
+            "지금은 정지 상태예요. 생체 해제로 다시 열어 주시면 바로 이어서 할게요."
+        !Prefs.eyeOn(ctx) ->
+            "눈(보기)이 꺼져 있어서 잠깐 숨을 고른 상태예요. 설정에서 눈을 켜 주세요."
+        else ->
+            "해제 시간이 끝나서 잠겼어요(" + lastStopReason + "). 생체 해제하고 다시 불러 주시면 이어서 할게요."
     }
 
     fun submit(command: String) {
@@ -105,6 +141,15 @@ object AgentEngine {
         val ctx = svc.applicationContext
         if (Prefs.apiKey(ctx).isBlank()) {
             ui("⚠️ Gemini API 키가 없습니다. 앱 설정에서 입력해 주세요.")
+            return
+        }
+        // A status question asked by a phone that is locked, stopped or with its
+        // eyes off is answered here, in words: it needs no screen and no model,
+        // and the reason is already known.
+        if ((Prefs.stopped(ctx) || !Gate.isUnlocked(ctx) || !Prefs.eyeOn(ctx)) &&
+            isTalkOnly(command)
+        ) {
+            ui("💬 " + lockedAnswer(ctx))
             return
         }
         if (Prefs.stopped(ctx)) {
@@ -132,7 +177,10 @@ object AgentEngine {
         running = false
         runId++
         val id = runId
-        if (interrupted) ui("↩️ 하던 일은 잠깐 멈추고 새 말부터 들을게요.")
+        if (interrupted) {
+            noteStop("주인이 새 말을 해서 하던 일을 그 자리에서 멈춤")
+            ui("↩️ 하던 일은 잠깐 멈추고 새 말부터 들을게요.")
+        }
 
         scope.launch {
             // A step already in flight (a screen read or one HTTP call) is given
@@ -165,7 +213,7 @@ object AgentEngine {
 
     private fun describe(name: String, args: JSONObject): String = when (name) {
         "get_screen_state" -> "화면 읽기"
-        "wait_seconds" -> "${args.optInt("seconds", 1)}초 기다리기"
+        "wait_seconds" -> "${secsText(args.optDouble("seconds", 1.0))}초 기다리기"
         "click_node" -> "항목 ${args.optInt("node_id", -1)} 누르기"
         "click_by_text" -> "'${args.optString("text", "")}' 누르기"
         "tap_xy" -> "(${args.optInt("x", 0)}, ${args.optInt("y", 0)}) 누르기"
@@ -179,6 +227,83 @@ object AgentEngine {
             "태경비서방 읽기" + (args.optString("keyword", "").takeIf { it.isNotBlank() }?.let { " · '$it'" } ?: "")
         else -> name
     }
+
+    /** `0.5` for a half second, `2` for two — the way a person would say it. */
+    private fun secsText(v: Double): String {
+        val one = Math.round(v * 10.0) / 10.0
+        return if (one == Math.floor(one)) one.toInt().toString()
+        else String.format(Locale.US, "%.1f", one)
+    }
+
+    /**
+     * The line the status bar shows while a tool runs, e.g. `"'체험단' 누르는
+     * 중…"`. It is deliberately short and human: the owner can see what is
+     * happening without the chat filling up with coordinates and node ids.
+     */
+    private fun progressLabel(
+        svc: PhoneLinkAccessibilityService,
+        name: String,
+        args: JSONObject
+    ): String = when (name) {
+        "get_screen_state" -> "화면 보는 중…"
+        "click_by_text" -> "'${args.optString("text", "").take(16)}' 누르는 중…"
+        "click_node" -> svc.nodeById(args.optInt("node_id", -1))?.label
+            ?.take(16)?.takeIf { it.isNotBlank() }
+            ?.let { "'$it' 누르는 중…" } ?: "버튼 누르는 중…"
+        "tap_xy" -> "그 자리 누르는 중…"
+        "edit_text" -> "글자 넣는 중…"
+        "scroll" -> "화면 넘기는 중…"
+        "swipe" -> "화면 미는 중…"
+        "drag" -> "끌어 옮기는 중…"
+        "go_back" -> "뒤로 가는 중…"
+        "go_home" -> "홈으로 가는 중…"
+        "wait_seconds" -> "잠깐 기다리는 중…"
+        "fetch_office_messages" -> "태경비서방 읽는 중…"
+        else -> describe(name, args) + " 중…"
+    }
+
+    // ------------------------------------------------- words, not commands
+
+    /**
+     * Ways the owner asks what is going on rather than ordering more work. A
+     * turn like this is answered in words with the tools switched off, so
+     * "왜 멈춘거야" can never turn into another press.
+     */
+    private val talkMarkers = listOf(
+        "왜 멈", "왜멈", "왜 안", "왜안", "왜 그", "왜그", "왜 이", "왜요",
+        "뭐해", "뭐 해", "뭐하", "뭐 하", "뭐하는", "무슨 일", "무슨일",
+        "어떻게 됐", "어떻게됐", "어떻게 되", "멈춘 이유", "안 되는 이유",
+        "잠깐", "고마워", "고맙", "수고", "안녕", "누구야", "괜찮아", "쉬어"
+    )
+
+    /** Words that make a turn an order even when a question mark is in it. */
+    private val workVerbs = listOf(
+        "신청", "눌러", "클릭", "찾아", "열어", "스크롤", "입력", "작성", "보내",
+        "올려", "내려", "다시 해", "다시해", "진행", "시작", "계속", "해 줘", "해줘",
+        "해라", "하자", "받아", "밀어", "골라", "넘어가", "이어"
+    )
+
+    /**
+     * True when the words are a question about the state or a bit of talk, not
+     * an errand: a status marker or a question mark, and no order verb. "이거
+     * 뭐야" and "지금 화면 어때" are not here — those need eyes, so they keep
+     * their screen read.
+     */
+    private fun isTalkOnly(command: String): Boolean {
+        val c = command.trim().lowercase()
+        if (c.isEmpty()) return true
+        if (c.length > 60) return false
+        val asks = talkMarkers.any { c.contains(it) } ||
+            c.endsWith("?") || c.endsWith("까")
+        if (!asks) return false
+        return workVerbs.none { c.contains(it) }
+    }
+
+    /** What the owner's question is answered from: the gate and last stop. */
+    private fun stateNote(ctx: Context): String =
+        "[지금 상태] " + Gate.statusText(ctx) +
+            " · 직전에 멈춘 이유: " + lastStopReason +
+            " · 이번 턴은 대화로만 답하세요. 앱이 도구 호출을 막았습니다."
 
     private suspend fun waitWhileOwnerTyping(ctx: Context): Boolean {
         var waited = 0
@@ -470,8 +595,18 @@ object AgentEngine {
      * owner is looking at, so the plan starts from what is actually there and
      * not from a guess about the app that happens to be open.
      */
-    private fun openingParts(svc: PhoneLinkAccessibilityService, command: String): JSONArray {
+    private fun openingParts(
+        svc: PhoneLinkAccessibilityService,
+        command: String,
+        talkOnly: Boolean
+    ): JSONArray {
         val parts = JSONArray().put(JSONObject().put("text", command))
+        if (talkOnly) {
+            // A question gets no photograph: there is nothing to press, and the
+            // answer must be the few hundred milliseconds it takes to speak.
+            parts.put(JSONObject().put("text", stateNote(svc)))
+            return parts
+        }
         val mode = Prefs.visionMode(svc)
         if (mode == VISION_TEXT) return parts
         val shot = svc.captureForVision() ?: return parts
@@ -497,19 +632,28 @@ object AgentEngine {
         if (mode == Prefs.VISION_UNSET) mode = VISION_IN_RESPONSE
         var repairs = 0
         var steps = 0
+        // A status question is answered in words with the tools switched off.
+        val talkOnly = isTalkOnly(command)
         // A repeat is a repeat inside one command, not across commands.
         lastActionSig = ""
         lastActionCount = 0
         try {
             val guide = loadGuide(ctx)
-            conv.add(content("user", openingParts(svc, command)))
+            conv.add(content("user", openingParts(svc, command, talkOnly)))
 
             while (steps < MAX_STEPS) {
                 if (!stepAllowed(ctx)) {
-                    ui("⏹ 잠금·정지로 멈췄습니다.")
+                    val why = when {
+                        Prefs.stopped(ctx) -> "정지 버튼이 눌려 있음"
+                        !Prefs.eyeOn(ctx) -> "눈(보기)이 꺼져 있음"
+                        else -> "해제 시간이 끝나 자동 잠금"
+                    }
+                    noteStop(why)
+                    ui("⏹ $why — 이어서 하려면 생체 해제 후 다시 말해 주세요.")
                     break
                 }
                 if (!waitWhileOwnerTyping(ctx)) {
+                    noteStop("주인이 입력 중이라 잠시 멈춤")
                     ui("⏹ 주인 입력 중이라 잠시 멈췄습니다.")
                     break
                 }
@@ -517,7 +661,7 @@ object AgentEngine {
                 sanitizeAndTrim(conv)
                 pruneImages(conv)
                 pruneOldScreenReads(conv)
-                val resp = GeminiClient.generate(ctx, guide, conv)
+                val resp = GeminiClient.generate(ctx, guide, conv, disableTools = talkOnly)
                 if (resp.notice != null) ui("ℹ️ ${resp.notice}")
                 if (resp.error != null) {
                     // A 400 that comes with pictures is almost always the shape
@@ -580,7 +724,12 @@ object AgentEngine {
                 val said = textBuf.toString().trim()
                 if (said.isNotEmpty()) ui("💬 $said")
 
-                if (calls.isEmpty()) break
+                if (calls.isEmpty() || talkOnly) {
+                    // A question answered in words leaves the last real stop
+                    // reason where it was, for the next "왜 멈췄어?".
+                    if (!talkOnly) noteStop("정상 완료")
+                    break
+                }
 
                 // Every call in this turn gets an answer, even when the run stops
                 // halfway: a turn with fewer responses than calls poisons the
@@ -593,26 +742,34 @@ object AgentEngine {
                     val out: ToolExecutor.Out = when {
                         stopped || halt || !stepAllowed(ctx) -> {
                             stopped = true
+                            if (halt && stepAllowed(ctx)) noteStop("주인이 새 말을 해서 하던 일을 멈춤")
+                            else if (!stepAllowed(ctx)) noteStop("해제 시간이 끝나 자동 잠금")
                             ToolExecutor.refused("중단되어 실행하지 않았습니다.")
                         }
                         !waitWhileOwnerTyping(ctx) -> {
                             stopped = true
+                            noteStop("주인이 입력 중이라 잠시 멈춤")
                             ToolExecutor.refused("주인 입력 중이라 실행하지 않았습니다.")
                         }
                         else -> {
                             val repeat = noticeRepeat(name, args)
                             if (repeat != null) {
-                                ui("   ↳ $repeat")
+                                progress("같은 자리라 다른 길을 찾는 중…")
                                 ToolExecutor.hint(repeat)
                             } else {
-                                ui("▶ " + describe(name, args))
+                                progress(progressLabel(svc, name, args))
                                 val result = try {
                                     ToolExecutor.execute(svc, name, args)
                                 } catch (e: Throwable) {
                                     ToolExecutor.refused("도구 실행 오류: ${e.message}")
                                 }
-                                ui("   ↳ " + result.short)
-                                if (result.fatal) stopped = true
+                                // The chat carries what the owner needs to know:
+                                // a real failure or a stop, never the step log.
+                                if (!okOf(result)) ui("⚠️ " + result.short)
+                                if (result.fatal) {
+                                    stopped = true
+                                    noteStop(result.short)
+                                }
                                 result
                             }
                         }
@@ -626,18 +783,20 @@ object AgentEngine {
 
                 if (stopped || halt) {
                     halt = true
-                    ui("⏹ 멈췄습니다. 필요한 것이 있으면 말씀해 주세요.")
+                    ui("⏹ 멈췄어요 — " + lastStopReason + ". 이어서 하려면 말씀해 주세요.")
                     break
                 }
                 steps++
             }
 
             if (steps >= MAX_STEPS && !halt) {
+                noteStop("단계 60개를 다 써서 멈춤")
                 ui("…단계가 길어져 여기서 멈췄습니다. 이어서 말씀해 주세요.")
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
+            noteStop("오류: ${e.message}")
             ui("⚠️ 오류: ${e.message}")
         } finally {
             // A superseded run leaves the history and the running flag to the
@@ -645,8 +804,16 @@ object AgentEngine {
             if (id == runId) {
                 commit(conv)
                 running = false
+                service?.overlayController()?.progressDone()
             }
         }
+    }
+
+    /** Whether a tool call actually did what it was asked, read from its own answer. */
+    private fun okOf(out: ToolExecutor.Out): Boolean = try {
+        JSONObject(out.json).optBoolean("ok", false)
+    } catch (e: Exception) {
+        false
     }
 
     /**
