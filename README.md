@@ -30,6 +30,7 @@ AI는 **Gemini API 직결**(`generativelanguage.googleapis.com`)로 동작하며
 - **웹뷰 글자 입력**: `ACTION_SET_TEXT`가 실패하면 클립보드에 넣고 `ACTION_PASTE`로 폴백(비밀번호·OTP 입력칸은 제외, 주인 클립보드는 잠시 뒤 복구)
 - **금융 가드 보강**: `com.kakaobank`·`com.samsung.android.monimo`·`com.bccard.paybooc`·`com.nhn.android.pay`·`com.dunamu.exchange`(업비트)·`com.btckorea.bithumb`(빗썸)·`kr.co.coinone.android`(코인원) 추가
 - **방 열쇠 안내**: `ams_`(공간 관리 열쇠)를 넣으면 "공간 관리 열쇠(ams_)가 아닌 태경비서 방 참여자 열쇠(amk_...)를 넣어 주세요"로 안내, `amt_`(보내기 확인값)도 구분. `amk_…`가 든 초대링크 전체를 붙여넣어도 키만 추출(기존 `OfficeKey.parse` 유지)
+- **해제 한 번으로 보기+제어**: 생체 해제(`Gate.unlock`)가 끝나면 자동으로 `Prefs.setEyeOn(true)`·`Prefs.setControlOn(true)`를 함께 켜, 스위치를 두 번 더 누를 필요 없이 바로 동작한다. `눈 끄기`·`제어` 스위치는 비상용으로 그대로 남아 있다(잠금·정지 시에는 종전대로 둘 다 꺼짐)
 
 ## v3.0.0 변경
 - **미니미 캐릭터**: 시계 사진에서 SD 메카 로봇만 추출해 배경 투명 PNG(`res/drawable-nodpi/minimi_robot.png`, 256×256)로 만들고, 기존 동그란 "금" 글자 버블을 68dp 미니미로 교체. 상태 점만 모서리에 유지

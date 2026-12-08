@@ -430,7 +430,7 @@ class MainActivity : AppCompatActivity() {
                     refresh()
                     Toast.makeText(
                         this@MainActivity,
-                        "해제되었습니다 · $mins 분 동안만",
+                        "해제되었습니다 · $mins 분 동안 보기+제어 (눈·제어는 비상용 스위치로 남아 있습니다)",
                         Toast.LENGTH_SHORT
                     ).show()
                 }

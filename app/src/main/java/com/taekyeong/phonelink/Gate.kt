@@ -18,6 +18,12 @@ object Gate {
     fun unlock(c: Context, minutes: Int) {
         Prefs.setUnlockUntil(c, System.currentTimeMillis() + minutes * 60_000L)
         Prefs.setStopped(c, false)
+        // One unlock is the whole permission. The owner's fingerprint opens the
+        // eyes and the hands together, so there are no two switches to press
+        // before the assistant can do what it was asked. Both switches stay as
+        // the emergency way to take either one back.
+        Prefs.setEyeOn(c, true)
+        Prefs.setControlOn(c, true)
     }
 
     fun lock(c: Context) {
@@ -33,7 +39,6 @@ object Gate {
 
     fun canRead(c: Context): Boolean =
         Prefs.eyeOn(c) && !Prefs.stopped(c) && isUnlocked(c)
-
     fun canControl(c: Context): Boolean = canRead(c) && Prefs.controlOn(c)
 
     fun statusText(c: Context): String = when {

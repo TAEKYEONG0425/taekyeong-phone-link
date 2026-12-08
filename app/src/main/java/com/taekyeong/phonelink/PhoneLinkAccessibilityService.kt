@@ -101,21 +101,37 @@ class PhoneLinkAccessibilityService : AccessibilityService() {
         } catch (e: Throwable) {
             null
         } ?: return null
-        var fallback: Front? = null
+
+        // `windows` is ordered top to bottom. When the active application window
+        // is this app's own activity, the settings screen is what is in front
+        // and there is no app of the owner's underneath it — that is the one
+        // case where our own window is the right answer.
         for (w in ws) {
             try {
                 if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
-                val p = w.root?.packageName?.toString().orEmpty()
-                if (p.isEmpty() || p == ownPackage()) continue
-                if (!w.isVisibleToUser) continue
-                val front = Front(w.root, p)
-                if (w.isActive) return front
-                if (fallback == null) fallback = front
+                val r = w.root ?: continue
+                val p = r.packageName?.toString().orEmpty()
+                if (w.isActive && p == ownPackage()) return null
             } catch (e: Throwable) {
                 // A window can vanish between being listed and being read.
             }
         }
-        return fallback
+
+        // Otherwise the first application window of another package in that
+        // order is the app the panel was opened over.
+        for (w in ws) {
+            try {
+                if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+                val r = w.root ?: continue
+                val p = r.packageName?.toString().orEmpty()
+                if (p.isEmpty() || p == ownPackage()) continue
+                if (!r.isVisibleToUser) continue
+                return Front(r, p)
+            } catch (e: Throwable) {
+                // A window can vanish between being listed and being read.
+            }
+        }
+        return null
     }
 
     /**
