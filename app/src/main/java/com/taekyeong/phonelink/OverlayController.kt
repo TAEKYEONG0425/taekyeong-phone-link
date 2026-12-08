@@ -650,7 +650,7 @@ class OverlayController(private val svc: AccessibilityService) {
      * that finished, an error or a stop. It sits above the pet, fades after six
      * seconds, and opens the chat in [targetMode] when tapped.
      */
-    fun petNote(text: String, targetMode: String = "gemini") {
+    fun petNote(message: String, targetMode: String = "gemini") {
         main.post {
             if (panel != null) return@post
             if (bubble == null) return@post
@@ -663,7 +663,7 @@ class OverlayController(private val svc: AccessibilityService) {
                 background = roundRect(C_BG, dp(1), C_LINE, 14)
             }
             val label = TextView(ctx).apply {
-                text = text
+                text = message
                 setTextColor(Color.parseColor(C_INK))
                 textSize = 11.5f
                 maxLines = 2
@@ -731,7 +731,7 @@ class OverlayController(private val svc: AccessibilityService) {
     }
 
     private val toastFade = Runnable {
-        val v = toastView ?: return@run
+        val v = toastView ?: return@Runnable
         v.animate().alpha(0f).setDuration(320L).withEndAction { dismissToast() }.start()
     }
 
