@@ -70,8 +70,8 @@ object AgentEngine {
     @Volatile var ownerTyping = false
 
     /**
-     * Why the last errand, or the gate itself, stopped — "해제 시간 만료로
-     * 자동 잠금", "금융 앱 차단: …", "정상 완료". It is written where the stop
+     * Why the last errand, or the gate itself, stopped — "주인이 일시정지",
+     * "금융 앱 차단: …", "정상 완료". It is written where the stop
      * happens and handed to the model only when the owner asks what happened,
      * so the answer is the real reason and not a guess.
      */
@@ -630,7 +630,7 @@ object AgentEngine {
                 if (!stepAllowed(ctx)) {
                     val why = if (Prefs.isPaused(ctx)) "주인이 일시정지" else "중단"
                     noteStop(why)
-                    ui("⏹ $why — 이어서 하려면 생체 해제 후 다시 말해 주세요.")
+                    ui("⏹ $why — 이어서 하려면 ▶ 재개를 누르고 다시 말해 주세요.")
                     break
                 }
                 if (!waitWhileOwnerTyping(ctx)) {

@@ -397,6 +397,9 @@ class OverlayController(private val svc: AccessibilityService) {
                 web.isHorizontalScrollBarEnabled = false
                 web.isLongClickable = false
                 web.setOnLongClickListener { true }
+                web.isClickable = true
+                web.isFocusable = false
+                web.isHapticFeedbackEnabled = false
                 val s = web.settings
                 s.javaScriptEnabled = true
                 s.domStorageEnabled = false
@@ -443,6 +446,13 @@ class OverlayController(private val svc: AccessibilityService) {
             lp.y = (screenHeight() * 0.62f).toInt()
             petParams = lp
             attachPetTouch(host, lp)
+            // The WebView fills the pet, so it is the view that actually
+            // receives the finger; the host would never see the touch.
+            petWeb?.let { w ->
+                w.isClickable = true
+                attachPetTouch(w, lp)
+            }
+            host.getChildAt(0)?.takeIf { it !is WebView }?.let { attachPetTouch(it, lp) }
             try {
                 wm.addView(host, lp)
                 bubble = host

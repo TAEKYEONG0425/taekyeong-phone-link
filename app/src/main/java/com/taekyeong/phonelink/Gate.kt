@@ -16,7 +16,6 @@ object Gate {
     /** The ⏸ / ▶ button: the one switch that rests the assistant. */
     fun pause(c: Context) {
         Prefs.setPaused(c, true)
-        Prefs.setChatMode(c, Prefs.chatMode(c))
     }
 
     fun resume(c: Context) {
