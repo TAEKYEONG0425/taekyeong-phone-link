@@ -32,8 +32,16 @@ object OfficeClient {
     private const val CONNECT_TIMEOUT_MS = 8_000
     private const val READ_TIMEOUT_MS = 15_000
     private const val MAX_BYTES = 512 * 1024
-    private const val PAGE_BUDGET = 4
-    private const val PAGE_PAUSE_MS = 500L
+
+    /** At most two pages per read: every extra page is one more counted request. */
+    private const val PAGE_BUDGET = 2
+    private const val PAGE_PAUSE_MS = 800L
+
+    /** The shortest gap between two real requests, whichever caller asks for one. */
+    private const val MIN_READ_GAP_MS = 15_000L
+
+    /** How long a 429 keeps every caller off the endpoint when the reply names no Retry-After. */
+    private const val RATE_LIMIT_COOLDOWN_MS = 45_000L
     private const val BODY_LIMIT = 1_200
     private const val SEND_LIMIT = 2_000
 
@@ -82,7 +90,9 @@ object OfficeClient {
         val next: Long = 0L,
         val messages: List<Msg> = emptyList(),
         val error: String? = null,
-        val ticket: String = ""
+        val ticket: String = "",
+        /** The room said 429: nothing is wrong with the room, it is just resting. */
+        val rateLimited: Boolean = false
     )
 
     /**
@@ -97,6 +107,48 @@ object OfficeClient {
     @Volatile
     private var sendTicketAt: Long = 0L
 
+    // -------------------------------------------------- rate limit (429) guard
+
+    /**
+     * When the last real request went out, and until when a 429 keeps the door
+     * shut. Every caller — the AI's read, the pet's glance, the panel — goes
+     * through these, because the room's limit is counted per room and key, not
+     * per caller: one caller's burst silences all of them.
+     */
+    @Volatile
+    private var lastHttpAt: Long = 0L
+
+    @Volatile
+    private var throttledUntil: Long = 0L
+
+    private val gateLock = Any()
+
+    /** Milliseconds to wait before the next real request may go out (0 = now). */
+    private fun waitBeforeReadMs(): Long {
+        val now = System.currentTimeMillis()
+        val until = maxOf(throttledUntil, lastHttpAt + MIN_READ_GAP_MS)
+        return (until - now).coerceAtLeast(0L)
+    }
+
+    /** True when a real request went out within [withinMs]. */
+    fun readRecently(withinMs: Long): Boolean {
+        val at = lastHttpAt
+        return at > 0L && System.currentTimeMillis() - at <= withinMs
+    }
+
+    private fun markRead() {
+        synchronized(gateLock) { lastHttpAt = System.currentTimeMillis() }
+    }
+
+    /** A 429 shuts the door for the server's Retry-After, or 45 seconds. */
+    private fun noteThrottled(retryAfterSec: Long) {
+        val wait = if (retryAfterSec > 0L) retryAfterSec * 1000L else RATE_LIMIT_COOLDOWN_MS
+        val capped = wait.coerceIn(5_000L, 120_000L)
+        synchronized(gateLock) {
+            throttledUntil = maxOf(throttledUntil, System.currentTimeMillis() + capped)
+        }
+    }
+
     // ---------------------------------------------------------------- fetch
 
     /**
@@ -109,6 +161,12 @@ object OfficeClient {
         val room = roomCode(ctx)
         val key = Prefs.officeKey(ctx).trim()
         credentialProblem(base, room, key)?.let { return fail(it) }
+
+        // While the last 429 is still cooling down, or another caller read a
+        // moment ago, no request goes out: the answer comes from the list this
+        // phone already has, so the conversation never stops on a 429.
+        val wait = waitBeforeReadMs()
+        if (wait > 0L) return fromCache(ctx, limit, keyword, wait)
 
         val wanted = limit.coerceIn(1, 40)
         val kw = keyword.trim()
@@ -124,6 +182,7 @@ object OfficeClient {
         var roomName = ""
         var meName = ""
         var failure: String? = null
+        var throttled = false
 
         while (pages < PAGE_BUDGET) {
             if (pages > 0) {
@@ -137,6 +196,7 @@ object OfficeClient {
             val page = readPage(base, room, key, cursor)
             if (page.error != null) {
                 failure = page.error
+                throttled = page.rateLimited
                 break
             }
             if (page.ticket.isNotEmpty()) {
@@ -160,6 +220,9 @@ object OfficeClient {
         }
 
         if (pages == 0 || (seen.isEmpty() && failure != null)) {
+            // A 429 is not a broken room. Hand back what this phone read last
+            // so the chat keeps working, and fail only when there is nothing.
+            if (throttled) return fromCache(ctx, limit, keyword, waitBeforeReadMs())
             return fail(failure ?: "비서실 응답을 읽지 못했습니다.")
         }
 
@@ -279,23 +342,95 @@ object OfficeClient {
         val room = roomCode(ctx)
         val key = Prefs.officeKey(ctx).trim()
         if (credentialProblem(base, room, key) != null) return null
-        val first = Prefs.officePeekSince(ctx) <= 0L
-        val page = readPage(base, room, key, if (first) 0L else Prefs.officePeekSince(ctx))
+
+        // A fresh install used to read from the beginning: the oldest page came
+        // back first, and the glance after that announced months-old lines as
+        // new. It now only asks where "now" is, in one small reply.
+        if (Prefs.officePeekSince(ctx) <= 0L) {
+            learnNow(ctx, base, room, key)
+            return null
+        }
+
+        // The room is already being read (the AI, the panel, or a glance just
+        // now): a second request this second only spends the shared limit.
+        if (waitBeforeReadMs() > 0L) return null
+
+        val page = readPage(base, room, key, Prefs.officePeekSince(ctx))
         if (page.error != null) return null
         if (page.ticket.isNotEmpty()) {
             sendTicket = page.ticket
             sendTicketAt = System.currentTimeMillis()
         }
-        if (page.messages.isEmpty()) return NewPosts(page.room.ifEmpty { room }, 0, "")
-        val high = page.messages.maxOf { it.id }
-        Prefs.setOfficePeekSince(ctx, high)
-        if (first) return NewPosts(page.room.ifEmpty { room }, 0, "")
         if (page.me.isNotEmpty()) Prefs.setOfficeMe(ctx, page.me)
+        val high = maxOf(page.messages.maxOfOrNull { it.id } ?: 0L, page.next)
+        if (high > 0L) Prefs.setOfficePeekSince(ctx, high)
+        if (page.messages.isEmpty()) return NewPosts(page.room.ifEmpty { room }, 0, "")
         val me = page.me.ifEmpty { Prefs.officeMe(ctx) }
         val others = page.messages.filter { it.sender.isNotEmpty() && it.sender != me }
         val last = others.lastOrNull() ?: return NewPosts(page.room.ifEmpty { room }, 0, "")
         val preview = last.text().replace('\n', ' ').take(60)
         return NewPosts(page.room.ifEmpty { room }, others.size, preview)
+    }
+
+    /**
+     * Learns where "now" is without walking the room: one small reply that
+     * carries the newest cursor and nothing else. The read endpoint answers a
+     * fresh install from the beginning, so asking it first would hand back the
+     * oldest page and the next glance would announce months-old lines as new.
+     */
+    private fun learnNow(ctx: Context, base: String, room: String, key: String) {
+        val url = StringBuilder(base)
+            .append("/api/rooms/").append(URLEncoder.encode(room, "UTF-8"))
+            .append("/messages?after=").append(PROBE_SINCE)
+            .toString()
+        val body = httpGetJson(url, key) ?: return
+        try {
+            val o = JSONObject(body)
+            val me = o.optJSONObject("me")?.optString("name").orEmpty()
+            if (me.isNotEmpty()) Prefs.setOfficeMe(ctx, me)
+            val next = o.optLong("next", 0L)
+            if (next > 0L) Prefs.setOfficePeekSince(ctx, next)
+        } catch (e: Throwable) {
+            // Not the room's JSON: the next glance tries again.
+        }
+    }
+
+    /** One GET with the room key in a header; null unless the reply is a 200. */
+    private fun httpGetJson(url: String, key: String): String? {
+        val code: Int
+        val body: String
+        var retryAfter = 0L
+        markRead()
+        try {
+            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
+                instanceFollowRedirects = true
+                useCaches = false
+                setRequestProperty("User-Agent", UA)
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("Accept-Encoding", "identity")
+                setRequestProperty("X-Mailbox-Key", key)
+            }
+            try {
+                code = conn.responseCode
+                retryAfter = conn.getHeaderField("Retry-After")?.trim()?.toLongOrNull() ?: 0L
+                val stream: InputStream? = if (code in 200..299) conn.inputStream else conn.errorStream
+                body = stream?.let { readCapped(it) } ?: ""
+            } finally {
+                try {
+                    conn.disconnect()
+                } catch (e: Throwable) {
+                    // already gone
+                }
+            }
+        } catch (e: Throwable) {
+            // The URL carries the key; never echo it back.
+            return null
+        }
+        if (code == 429) noteThrottled(retryAfter)
+        return if (code in 200..299) body else null
     }
 
     // ---------------------------------------------------------------- send
@@ -399,6 +534,44 @@ object OfficeClient {
 
     // ---------------------------------------------------------------- cache
 
+    /**
+     * The answer while the endpoint is resting: the list this phone read last,
+     * with a line that says why it is not new. A 429 is a pause, not a failure,
+     * so the room keeps working from what is on the phone.
+     */
+    private fun fromCache(c: Context, limit: Int, keyword: String, waitMs: Long): Out {
+        val wanted = limit.coerceIn(1, 40)
+        val kw = keyword.trim()
+        val list = cached(c)
+        val shown = if (kw.isEmpty()) list.takeLast(wanted) else list.filter { matches(it, kw) }.takeLast(wanted)
+        val note = if (kw.isEmpty()) NOTE else "'$kw' 기준입니다. " + NOTE
+        val secs = ((waitMs + 999L) / 1000L).coerceAtLeast(1L)
+        val whenText = cachedAtText(c)
+
+        if (list.isEmpty()) {
+            return Out(
+                JSONObject()
+                    .put("ok", false)
+                    .put("throttled", true)
+                    .put("retry_in_sec", secs)
+                    .put("error", "방 읽기 한도(429)로 잠시 쉬는 중입니다(약 ${secs}초). 아직 캐시에 남은 글이 없어 보여 줄 목록이 없습니다.")
+                    .put("note", "한도 때문입니다. 방이 비었거나 열쇠가 틀린 것이 아니니, 약 ${secs}초 뒤 다시 읽으세요.")
+                    .toString(),
+                "방 읽기 한도 · 약 ${secs}초 뒤 다시",
+                false
+            )
+        }
+
+        val json = resultJson(
+            // Empty room: the panel keeps the name it already shows instead of
+            // printing the room code in its place.
+            "", Prefs.officeMe(c), shown, 0, false, Prefs.officeSince(c),
+            "방 읽기 한도(429)로 약 ${secs}초 쉬는 중입니다. 아래는 $whenText 마지막으로 읽은 목록입니다. " + note,
+            stale = true
+        )
+        return Out(json, "방 읽기 한도 · 캐시 ${shown.size}건 ($whenText)", true)
+    }
+
     private fun remember(ctx: Context, msgs: List<Msg>) {
         val arr = JSONArray()
         for (m in msgs) arr.put(toJson(m))
@@ -442,6 +615,8 @@ object OfficeClient {
 
         val code: Int
         val body: String
+        var retryAfter = 0L
+        markRead()
         try {
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
@@ -455,6 +630,7 @@ object OfficeClient {
             }
             try {
                 code = conn.responseCode
+                retryAfter = conn.getHeaderField("Retry-After")?.trim()?.toLongOrNull() ?: 0L
                 val stream: InputStream? = if (code in 200..299) conn.inputStream else conn.errorStream
                 body = stream?.let { readCapped(it) } ?: ""
             } finally {
@@ -480,7 +656,13 @@ object OfficeClient {
             401 -> Page(error = "방 열쇠가 확인되지 않았습니다. 앱 설정 > 태경비서방 연동에서 열쇠나 초대링크를 다시 확인해 주세요.")
             403 -> Page(error = "이 열쇠로는 이 방을 읽을 수 없습니다. 초대받은 그 방의 열쇠인지 확인해 주세요.")
             404 -> Page(error = "그 방 코드를 찾지 못했습니다. 앱 설정의 방 코드를 확인해 주세요.")
-            429 -> Page(error = "방 읽기 한도에 걸렸습니다. 30초쯤 뒤에 다시 읽어 주세요.")
+            429 -> {
+                noteThrottled(retryAfter)
+                Page(
+                    error = "방 읽기 한도(429)에 걸렸습니다. 잠시 쉬었다가 다시 읽습니다.",
+                    rateLimited = true
+                )
+            }
             in 500..599 -> Page(error = "비서실 서버가 지금 응답하지 않습니다(HTTP $code). 잠시 뒤 다시 시도해 주세요.")
             else -> Page(error = "비서실 응답 오류입니다 (HTTP $code).")
         }

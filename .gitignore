@@ -8,3 +8,8 @@
 /captures
 .externalNativeBuild
 .cxx
+
+# 서명 키는 저장소에 넣지 않는다 (이 저장소는 공개다)
+*.jks
+*.keystore
+keystore.properties

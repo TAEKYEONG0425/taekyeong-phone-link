@@ -101,6 +101,12 @@ class OverlayController(private val svc: AccessibilityService) {
     private var screenOn = true
     private var petState: String = "idle"
 
+    /** How often the pet glances at the room: one read a minute is plenty. */
+    private val watchEveryMs = 60_000L
+
+    /** How often the open panel refreshes the room, while the owner is reading it. */
+    private val officePollMs = 30_000L
+
     /** What the assistant is doing right now, shown in the status bar only. */
     @Volatile private var progressText: String? = null
 
@@ -952,26 +958,31 @@ class OverlayController(private val svc: AccessibilityService) {
     // ---------------------------------------------------------- room watch
 
     /**
-     * While the chat is closed and the screen is on, the room is checked every
-     * fifteen seconds; a post from someone else raises Lumi's note. The owner's
-     * own lines never trigger a note.
+     * While the chat is closed and the screen is on, the room is checked once a
+     * minute; a post from someone else raises Lumi's note. The owner's own
+     * lines never trigger a note. It used to be every fifteen seconds, which on
+     * its own kept the room's read limit tripped for every participant.
      */
     private val roomWatch = object : Runnable {
         override fun run() {
             watchRoom()
-            main.postDelayed(this, 15_000L)
+            main.postDelayed(this, watchEveryMs)
         }
     }
 
     private fun startRoomWatch() {
         main.removeCallbacks(roomWatch)
-        main.postDelayed(roomWatch, 15_000L)
+        main.postDelayed(roomWatch, watchEveryMs)
     }
 
     private fun watchRoom() {
         if (!screenOn || panel != null || bubble == null) return
         if (Prefs.officeKey(ctx).isEmpty()) return
         if (Prefs.isPaused(ctx)) return
+        // The AI is working, or the room was read a moment ago: another glance
+        // now only spends the shared request budget and can trip a 429 on it.
+        if (AgentEngine.isRunning()) return
+        if (OfficeClient.readRecently(30_000L)) return
         Bg.start("room-watch") {
             val posts = OfficeClient.newPosts(ctx)
             if (posts != null && posts.count > 0) {
@@ -1431,17 +1442,17 @@ class OverlayController(private val svc: AccessibilityService) {
         override fun run() {
             if (panel == null || mode != "office") return
             if (!screenOn) {
-                main.postDelayed(this, 20_000L)
+                main.postDelayed(this, officePollMs)
                 return
             }
             refreshOffice()
-            main.postDelayed(this, 20_000L)
+            main.postDelayed(this, officePollMs)
         }
     }
 
     private fun startPolling() {
         main.removeCallbacks(officePoll)
-        main.postDelayed(officePoll, 20_000L)
+        main.postDelayed(officePoll, officePollMs)
     }
 
     private fun stopPolling() {
