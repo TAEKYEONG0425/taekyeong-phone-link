@@ -37,6 +37,12 @@ object AgentEngine {
     /** Turns kept between commands. A step is 2 turns, so this is ~45 steps. */
     private const val MAX_TURNS = 90
 
+    /**
+     * How many of the newest screen reads keep their full node list. Older ones
+     * are kept as the fact that the screen was read, without the 350 nodes.
+     */
+    private const val KEEP_SCREEN_READS = 2
+
     /** Where the screenshot rides in a request, best first. */
     private const val VISION_IN_RESPONSE = Prefs.VISION_IN_RESPONSE
     private const val VISION_SIBLING = Prefs.VISION_SIBLING
@@ -400,6 +406,65 @@ object AgentEngine {
         }
     }
 
+    // ------------------------------------------------------- old screen reads
+
+    private fun isScreenReadTurn(turn: JSONObject?): Boolean {
+        val parts = partsOf(turn) ?: return false
+        for (i in 0 until parts.length()) {
+            val p = parts.optJSONObject(i) ?: continue
+            val fr = p.optJSONObject("functionResponse") ?: continue
+            if (fr.optString("name", "") == "get_screen_state") return true
+        }
+        return false
+    }
+
+    /**
+     * Every `get_screen_state` answer carries up to 350 nodes with boxes and
+     * coordinates. Ten steps in, that is ten screens of text sent again on
+     * every request, and the model only ever acts on the newest one. So the
+     * newest [KEEP_SCREEN_READS] reads keep their nodes and the older ones are
+     * lightened to a stub that still answers for its call — the history keeps
+     * its shape, the request keeps its meaning, and each turn costs a fraction
+     * of what it did.
+     *
+     * Only the working copy of the conversation is touched; the committed
+     * history is written from it at the end of the run, as usual.
+     */
+    private fun pruneOldScreenReads(conv: MutableList<JSONObject>) {
+        val at = ArrayList<Int>()
+        for (i in conv.indices) if (isScreenReadTurn(conv[i])) at.add(i)
+        if (at.size <= KEEP_SCREEN_READS) return
+        for (k in 0 until at.size - KEEP_SCREEN_READS) lightenScreenRead(conv[at[k]])
+    }
+
+    /** Replaces one old screen read's node list with a note, keeping its call answered. */
+    private fun lightenScreenRead(turn: JSONObject) {
+        val parts = turn.optJSONArray("parts") ?: return
+        for (i in 0 until parts.length()) {
+            val p = parts.optJSONObject(i) ?: continue
+            val fr = p.optJSONObject("functionResponse") ?: continue
+            if (fr.optString("name", "") != "get_screen_state") continue
+            val resp = fr.optJSONObject("response") ?: continue
+            val raw = resp.optString("result", "")
+            if (raw.isEmpty()) continue
+            val screen = try {
+                JSONObject(raw)
+            } catch (e: Exception) {
+                continue
+            }
+            if (screen.optBoolean("nodes_omitted", false)) continue
+            val nodes = screen.optJSONArray("nodes") ?: continue
+            screen.remove("nodes")
+            screen.put("nodes_omitted", true)
+            screen.put("nodes_count", nodes.length())
+            screen.put(
+                "nodes_note",
+                "지난 단계의 화면입니다. 항목 목록은 지워졌으니 지금 화면은 get_screen_state로 다시 읽으세요."
+            )
+            resp.put("result", screen.toString())
+        }
+    }
+
     /**
      * The first request of a command goes out with a picture of the screen the
      * owner is looking at, so the plan starts from what is actually there and
@@ -451,6 +516,7 @@ object AgentEngine {
 
                 sanitizeAndTrim(conv)
                 pruneImages(conv)
+                pruneOldScreenReads(conv)
                 val resp = GeminiClient.generate(ctx, guide, conv)
                 if (resp.notice != null) ui("ℹ️ ${resp.notice}")
                 if (resp.error != null) {

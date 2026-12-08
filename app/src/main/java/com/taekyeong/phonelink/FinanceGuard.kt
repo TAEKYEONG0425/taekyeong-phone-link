@@ -72,7 +72,16 @@ object FinanceGuard {
         "com.payco",
         "com.ktb.ktbank",
         "com.ahnlab.v3mobileplus",
-        "com.liberty.mobile"
+        "com.liberty.mobile",
+        // 인터넷전문은행·카드·간편결제 중 위 목록에 없던 것
+        "com.kakaobank",            // 카카오뱅크
+        "com.samsung.android.monimo", // 삼성 모니모
+        "com.bccard.paybooc",        // BC 페이북
+        "com.nhn.android.pay",       // 네이버페이
+        // 가상자산 거래소: 입출금·주문이 돈을 움직이는 화면이라 같은 선으로 막는다
+        "com.dunamu.exchange",       // 업비트
+        "com.btckorea.bithumb",      // 빗썸
+        "kr.co.coinone.android"      // 코인원
     )
 
     /**

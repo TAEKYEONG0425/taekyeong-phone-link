@@ -288,6 +288,14 @@ class MainActivity : AppCompatActivity() {
         val typedKey = etOfficeKey.text?.toString().orEmpty().trim()
         if (typedKey.isNotEmpty()) {
             val parsed = OfficeKey.parse(typedKey)
+            if (parsed.startsWith("ams_")) {
+                Toast.makeText(
+                    this,
+                    "공간 관리 열쇠(ams_)가 아닌 태경비서 방 참여자 열쇠(amk_...)를 넣어 주세요.",
+                    Toast.LENGTH_LONG
+                ).show()
+                return
+            }
             if (!OfficeKey.looksValid(parsed)) {
                 Toast.makeText(
                     this,

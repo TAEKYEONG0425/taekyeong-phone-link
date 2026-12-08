@@ -84,6 +84,9 @@ class OverlayController(private val svc: AccessibilityService) {
     /** Views hidden for the instant of a screenshot, with the state to put back. */
     private val captureHidden = LinkedHashMap<View, Int>()
 
+    /** Window flags saved for the instant of a gesture, keyed by view. */
+    private val touchHidden = LinkedHashMap<View, Int>()
+
     private fun dp(v: Int): Int = (v * ctx.resources.displayMetrics.density).toInt()
 
     private val COLOR_BG = "#F20B1220"
@@ -212,6 +215,91 @@ class OverlayController(private val svc: AccessibilityService) {
         onMainNow {
             for ((v, vis) in captureHidden) v.visibility = vis
             captureHidden.clear()
+        }
+    }
+
+    // -------------------------------------------------------- gesture hiding
+
+    /**
+     * Makes our windows not-touchable for the instant of a tap, swipe or drag.
+     *
+     * The panel floats above the app, so a gesture whose point lands on it is
+     * delivered to the panel and never reaches the app underneath — the AI
+     * presses and nothing happens. For the length of the gesture the badge, the
+     * bubble and the panel are flagged `FLAG_NOT_TOUCHABLE`; touches then fall
+     * straight through to whatever is below. Nothing is hidden visually and
+     * nothing is removed, so the owner sees no flicker.
+     */
+    fun hideForTouch() {
+        onMainNow {
+            touchHidden.clear()
+            for (v in listOfNotNull(badge, bubble, panel)) {
+                try {
+                    val lp = v.layoutParams as? WindowManager.LayoutParams ?: continue
+                    touchHidden[v] = lp.flags
+                    lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                    wm.updateViewLayout(v, lp)
+                } catch (e: Throwable) {
+                    // the view may be gone; the gesture still goes out
+                }
+            }
+        }
+    }
+
+    /** Gives each window its own touchability back, exactly as it was. */
+    fun showAfterTouch() {
+        if (touchHidden.isEmpty()) return
+        onMainNow {
+            val notTouchable = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            for ((v, saved) in touchHidden) {
+                try {
+                    val lp = v.layoutParams as? WindowManager.LayoutParams ?: continue
+                    lp.flags = (lp.flags and notTouchable.inv()) or (saved and notTouchable)
+                    wm.updateViewLayout(v, lp)
+                } catch (e: Throwable) {
+                    // already gone
+                }
+            }
+            touchHidden.clear()
+        }
+    }
+
+    // ---------------------------------------------------------- input focus
+
+    /**
+     * Hands the keyboard and the input focus back to the app underneath, and
+     * then stops the panel from taking them again by itself: the window stays on
+     * screen and stays touchable, but is `FLAG_NOT_FOCUSABLE` until the owner
+     * taps the box again. Without this the panel keeps the focus after a send,
+     * and the app being worked on is reported behind our own window.
+     */
+    fun releasePanelFocus() {
+        onMainNow {
+            val f = inputView
+            if (f != null) {
+                if (f.hasFocus()) f.clearFocus()
+                hideKeyboard(f)
+            }
+            setPanelFocusable(false)
+        }
+    }
+
+    /** Lets the panel's window take the focus again, so the box can be typed in. */
+    fun acquirePanelFocus() {
+        onMainNow { setPanelFocusable(true) }
+    }
+
+    private fun setPanelFocusable(on: Boolean) {
+        val root = panel ?: return
+        try {
+            val lp = root.layoutParams as? WindowManager.LayoutParams ?: return
+            val notFocusable = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            val next = if (on) lp.flags and notFocusable.inv() else lp.flags or notFocusable
+            if (next == lp.flags) return
+            lp.flags = next
+            wm.updateViewLayout(root, lp)
+        } catch (e: Throwable) {
+            // the panel is closing; nothing to restore
         }
     }
 
@@ -638,6 +726,12 @@ class OverlayController(private val svc: AccessibilityService) {
                 setOnFocusChangeListener { _, hasFocus ->
                     AgentEngine.ownerTyping = hasFocus
                 }
+                // The panel gives up its focus after every send; a touch on the
+                // box takes it back before the caret is placed.
+                setOnTouchListener { _, event ->
+                    if (event.action == MotionEvent.ACTION_DOWN) acquirePanelFocus()
+                    false
+                }
             }
             inputView = input
 
@@ -854,6 +948,7 @@ class OverlayController(private val svc: AccessibilityService) {
                     micBtn?.setTextColor(Color.parseColor(COLOR_TEAL))
                     field.setText(text)
                     field.setSelection(text.length)
+                    acquirePanelFocus()
                     field.requestFocus()
                     toast(if (mode == "office") "음성 인식 완료 · 보내기를 누르면 방에 전송" else "음성 인식 완료 · 보내기를 누르면 시작")
                 }
@@ -885,11 +980,10 @@ class OverlayController(private val svc: AccessibilityService) {
             AgentEngine.ownerTyping = false
             addLine("🗣 $text")
             AgentEngine.submit(text)
-            // The keyboard goes down while the AI works, so the progress lines
-            // are visible and the panel does not hold the input focus of the
-            // screen the AI is about to read.
-            field.clearFocus()
-            hideKeyboard(field)
+            // The keyboard goes down and the focus goes back to the app being
+            // worked on while the AI works, so the progress lines are visible
+            // and the panel never stands in front as the focused window.
+            releasePanelFocus()
         }
     }
 
@@ -913,6 +1007,7 @@ class OverlayController(private val svc: AccessibilityService) {
             return
         }
         field.setText("")
+        releasePanelFocus()
         officeNote = "⏳ 방에 보내는 중…"
         renderLog()
         Thread {

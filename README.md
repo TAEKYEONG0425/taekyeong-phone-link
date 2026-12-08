@@ -20,6 +20,17 @@ AI는 **Gemini API 직결**(`generativelanguage.googleapis.com`)로 동작하며
 - **비밀번호·OTP 보호**: 비밀번호/OTP/보안키패드 화면은 입력값을 `[PROTECTED]`로 가리고 스크린샷을 원천 차단
 - 시스템 프롬프트: `app/src/main/assets/ai_guide.txt`
 
+## v3.1.0 변경
+- **오버레이가 떠 있어도 밑의 앱을 그대로 조작**: `PhoneLinkAccessibilityService.frontApp()`이 `rootInActiveWindow`가 이 앱(패널·배지·버블)일 때 `windows`에서 `TYPE_APPLICATION`이면서 다른 패키지인 **보이는** 창을 찾아 그 `root`/패키지로 읽고 누른다. 설정 화면만 떠 있어 밑에 앱이 없을 때만 "지금 앞에 금콩 링크 창이 있습니다" 안내. 보내기 직후에는 `inputView.clearFocus()` + 패널 윈도우에 `FLAG_NOT_FOCUSABLE`을 다시 걸어 키보드와 포커스가 밑 앱으로 즉시 돌아가고, 입력칸을 누르면 포커스를 다시 가져온다
+- **제스처가 패널에 먹히지 않음**: `tap`·`swipe`·`drag`(그리고 `click_node`의 좌표 폴백)를 보내는 동안 배지·버블·패널을 `FLAG_NOT_TOUCHABLE`로 잠깐 내려 터치가 밑 앱으로 통과하게 하고, 끝나면 각 창의 원래 플래그로 복구한다(깜빡임 없음)
+- **비밀번호 화면 오인 수정**: `ScreenReader.isSensitive`는 ① `isPassword` ② 클래스명에 `password` ③ **편집 가능한 입력칸**의 텍스트/설명/힌트에 비밀번호·OTP·카드·CVC ④ 화면 어딘가에 보안키패드가 있을 때만 참. 카톡방·쇼핑몰의 "비밀번호 찾기" 같은 안내 문구로 스크린샷이 막히지 않는다
+- **토큰·속도**: 오래된 `get_screen_state` 응답은 최근 2개만 노드 목록을 유지하고 나머지는 `nodes_omitted` 스텁으로 경량화(`AgentEngine.pruneOldScreenReads`). 화면 JSON에서 빈 레이아웃 노드·2px 미만 조각·같은 사각형의 중복 라벨을 생략. 스크린샷 긴 변 640px·JPEG 50%
+- **thinking**: `gemini-4-*`/`gemini-3*`는 `thinkingLevel=low` 유지, `gemini-2.5` 계열은 `thinkingBudget=128`(2.5-pro의 최소값)로 묶어 무제한 thinking으로 느려지는 것을 막는다. 모델이 `thinkingConfig`를 거부(400)하면 그 요청만 없이 재시도하고 기억
+- **세로 스크롤**: 화면 높이 30% 이상을 덮는 스크롤 뷰만 골라(가장 큰 것) 스크롤하고, 없으면 화면 중앙 스와이프로 폴백 — 상단 배너·카테고리 칩에서 헛도는 문제 해결. 좌우는 너비 기준 같은 규칙
+- **웹뷰 글자 입력**: `ACTION_SET_TEXT`가 실패하면 클립보드에 넣고 `ACTION_PASTE`로 폴백(비밀번호·OTP 입력칸은 제외, 주인 클립보드는 잠시 뒤 복구)
+- **금융 가드 보강**: `com.kakaobank`·`com.samsung.android.monimo`·`com.bccard.paybooc`·`com.nhn.android.pay`·`com.dunamu.exchange`(업비트)·`com.btckorea.bithumb`(빗썸)·`kr.co.coinone.android`(코인원) 추가
+- **방 열쇠 안내**: `ams_`(공간 관리 열쇠)를 넣으면 "공간 관리 열쇠(ams_)가 아닌 태경비서 방 참여자 열쇠(amk_...)를 넣어 주세요"로 안내, `amt_`(보내기 확인값)도 구분. `amk_…`가 든 초대링크 전체를 붙여넣어도 키만 추출(기존 `OfficeKey.parse` 유지)
+
 ## v3.0.0 변경
 - **미니미 캐릭터**: 시계 사진에서 SD 메카 로봇만 추출해 배경 투명 PNG(`res/drawable-nodpi/minimi_robot.png`, 256×256)로 만들고, 기존 동그란 "금" 글자 버블을 68dp 미니미로 교체. 상태 점만 모서리에 유지
 - **🎤 음성 입력**: `RECORD_AUDIO` 권한 + `SpeechRecognizer`(ko-KR). 인식 결과는 입력칸에 채워 주인이 확인 후 보낸다. 앱 설정에 마이크 권한 버튼과 상태 표시

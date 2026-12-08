@@ -28,7 +28,7 @@ import java.net.URLEncoder
  */
 object OfficeClient {
 
-    private const val UA = "GeumkongLink/3.0.0 (Android)"
+    private const val UA = "GeumkongLink/3.1.0 (Android)"
     private const val CONNECT_TIMEOUT_MS = 8_000
     private const val READ_TIMEOUT_MS = 15_000
     private const val MAX_BYTES = 512 * 1024
@@ -552,6 +552,14 @@ object OfficeClient {
         base.isEmpty() -> "비서실 주소가 비어 있습니다. 앱 설정 > 태경비서방 연동에서 주소를 넣어 주세요."
         !base.startsWith("https://") -> "비서실 주소는 https:// 로 시작해야 합니다."
         room.isEmpty() -> "방 코드가 비어 있습니다. 앱 설정 > 태경비서방 연동에서 방 코드를 넣어 주세요."
+        // A space key belongs to the office dashboard, not to a room: it opens
+        // no message list, so the owner is told which one to paste instead of
+        // getting a bare 401 later.
+        key.startsWith("ams_") ->
+            "공간 관리 열쇠(ams_)가 아닌 태경비서 방 참여자 열쇠(amk_...)를 넣어 주세요."
+        // The send confirmation is a one-message ticket from a read reply, not a key.
+        key.startsWith("amt_") ->
+            "보내기 확인값(amt_…)이 들어갔습니다. 태경비서 방 참여자 열쇠(amk_...)를 넣어 주세요."
         key.isEmpty() ->
             "방 열쇠가 없습니다. 앱 설정 > 태경비서방 연동에 amk_ 열쇠나 초대링크(#k=…)를 " +
                 "붙여넣으면 이 폰에만 저장됩니다."

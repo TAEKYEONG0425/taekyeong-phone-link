@@ -2,6 +2,9 @@ package com.taekyeong.phonelink
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.Path
 import android.graphics.Rect
@@ -25,22 +28,13 @@ class PhoneLinkAccessibilityService : AccessibilityService() {
         var instance: PhoneLinkAccessibilityService? = null
             private set
 
-        fun currentPackage(): String? {
-            val s = instance ?: return null
-            val rootPkg = try {
-                s.rootInActiveWindow?.packageName?.toString()
-            } catch (e: Throwable) {
-                null
-            }
-            if (!rootPkg.isNullOrBlank()) return rootPkg
-            return try {
-                s.windows
-                    .firstOrNull { it.isActive && it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
-                    ?.root?.packageName?.toString()
-            } catch (e: Throwable) {
-                null
-            }
-        }
+        /**
+         * The package of the app the owner is actually on. Our own floating
+         * panel is skipped: while it holds the focus, this still answers with
+         * the app underneath it, so a read or a press is never refused just
+         * because the chat is open.
+         */
+        fun currentPackage(): String? = instance?.frontApp()?.pkg
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -82,21 +76,79 @@ class PhoneLinkAccessibilityService : AccessibilityService() {
 
     fun overlayController(): OverlayController? = overlay
 
-    // ---------------------------------------------------------------- reading
+    // ------------------------------------------------------- what is in front
 
-    fun readScreen(): Pair<String, List<NodeRef>> {
+    /** A screen worth reading: the root it hangs from and the package that owns it. */
+    class Front(val root: AccessibilityNodeInfo?, val pkg: String?)
+
+    private fun ownPackage(): String = applicationContext.packageName
+
+    /**
+     * The app window under our own overlay.
+     *
+     * The badge, the bubble and the chat panel float over the screen, and
+     * whichever of them holds the focus is what the service reports as
+     * `rootInActiveWindow`. That is not what the owner is looking at, and it is
+     * not what the AI must press. So when the root belongs to this app, the
+     * window list is searched for a visible application window of another
+     * package — the app the panel was opened over — and its root is used
+     * instead. Only when no other app is visible (the settings screen alone in
+     * front) does the answer stay our own window.
+     */
+    private fun appWindowBelow(): Front? {
+        val ws = try {
+            windows
+        } catch (e: Throwable) {
+            null
+        } ?: return null
+        var fallback: Front? = null
+        for (w in ws) {
+            try {
+                if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+                val p = w.root?.packageName?.toString().orEmpty()
+                if (p.isEmpty() || p == ownPackage()) continue
+                if (!w.isVisibleToUser) continue
+                val front = Front(w.root, p)
+                if (w.isActive) return front
+                if (fallback == null) fallback = front
+            } catch (e: Throwable) {
+                // A window can vanish between being listed and being read.
+            }
+        }
+        return fallback
+    }
+
+    /**
+     * The screen the owner is on, with our own window used only as the last
+     * resort.
+     */
+    fun frontApp(): Front {
         val root = try {
             rootInActiveWindow
         } catch (e: Throwable) {
             null
         }
-        val pkg = root?.packageName?.toString() ?: currentPackage()
+        val pkg = try {
+            root?.packageName?.toString()
+        } catch (e: Throwable) {
+            null
+        }
+        if (!pkg.isNullOrBlank() && pkg != ownPackage()) return Front(root, pkg)
+        appWindowBelow()?.let { return it }
+        return Front(root, pkg)
+    }
+
+    // ---------------------------------------------------------------- reading
+
+    fun readScreen(): Pair<String, List<NodeRef>> {
+        val front = frontApp()
+        val pkg = front.pkg
         if (FinanceGuard.gate(this, pkg)) {
             lastRefs = emptyList()
             return Pair("""{"ok":false,"error":"금융 앱이라 열 수 없습니다"}""", emptyList())
         }
         val dm = resources.displayMetrics
-        val result = ScreenReader.collect(root, pkg, dm.widthPixels, dm.heightPixels)
+        val result = ScreenReader.collect(front.root, pkg, dm.widthPixels, dm.heightPixels)
         lastRefs = result.second
         return result
     }
@@ -171,21 +223,41 @@ class PhoneLinkAccessibilityService : AccessibilityService() {
         return done
     }
 
-    fun tap(x: Int, y: Int): Boolean {
+    fun tap(x: Int, y: Int): Boolean = withOverlayOutOfTheWay {
         val path = Path()
         path.moveTo(x.toFloat(), y.toFloat())
-        return gesture(path, 60L)
+        gesture(path, 60L)
     }
 
-    fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long): Boolean {
-        val path = Path()
-        path.moveTo(x1.toFloat(), y1.toFloat())
-        path.lineTo(x2.toFloat(), y2.toFloat())
-        return gesture(path, durationMs)
-    }
+    fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long): Boolean =
+        withOverlayOutOfTheWay {
+            val path = Path()
+            path.moveTo(x1.toFloat(), y1.toFloat())
+            path.lineTo(x2.toFloat(), y2.toFloat())
+            gesture(path, durationMs)
+        }
 
     fun drag(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long): Boolean =
         swipe(x1, y1, x2, y2, durationMs)
+
+    /**
+     * Runs a touch gesture with our own windows out of its way.
+     *
+     * The panel floats over the app, and a tap or swipe whose point lands on it
+     * is taken by the panel — the app underneath never sees it, so the AI's
+     * press does nothing at all. For the length of the gesture the badge, the
+     * bubble and the panel are made not-touchable, and each is put back with
+     * the flags it had before.
+     */
+    private fun <T> withOverlayOutOfTheWay(block: () -> T): T {
+        val ov = overlay ?: return block()
+        ov.hideForTouch()
+        return try {
+            block()
+        } finally {
+            ov.showAfterTouch()
+        }
+    }
 
     fun clickNode(ref: NodeRef): Boolean {
         var node: AccessibilityNodeInfo? = ref.node
@@ -221,7 +293,52 @@ class PhoneLinkAccessibilityService : AccessibilityService() {
             AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
             text
         )
-        return target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        try {
+            if (target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return true
+        } catch (e: Throwable) {
+            // the node went away; the clipboard path cannot do worse
+        }
+        // Web views and some custom boxes answer false to ACTION_SET_TEXT. The
+        // platform's own paste then does the same job. A password or OTP field
+        // never goes through the clipboard.
+        if (ScreenReader.isSecretField(target)) return false
+        return pasteInto(target, text)
+    }
+
+    /**
+     * Types by pasting: the text is put on the clipboard, the field is told to
+     * paste, and the owner's own clipboard is put back a moment later — only if
+     * the app left it as it was.
+     */
+    private fun pasteInto(target: AccessibilityNodeInfo, text: String): Boolean {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+        val previous = try {
+            cm.primaryClip
+        } catch (e: Throwable) {
+            null
+        }
+        try {
+            cm.setPrimaryClip(ClipData.newPlainText("금콩 입력", text))
+        } catch (e: Throwable) {
+            return false
+        }
+        val pasted = try {
+            target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+        } catch (e: Throwable) {
+            false
+        }
+        if (previous != null) {
+            main.postDelayed({
+                try {
+                    val now = cm.primaryClip?.takeIf { it.itemCount > 0 }
+                        ?.getItemAt(0)?.text?.toString()
+                    if (now == text) cm.setPrimaryClip(previous)
+                } catch (e: Throwable) {
+                    // the clipboard already changed or is gone; leave it alone
+                }
+            }, 1200L)
+        }
+        return pasted
     }
 
     private fun findEditableIn(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
@@ -244,24 +361,62 @@ class PhoneLinkAccessibilityService : AccessibilityService() {
         return null
     }
 
+    /**
+     * Scrolls the screen the way a finger would.
+     *
+     * A page often keeps several scrollable views, and the tree offers the one
+     * nearest the top first — a banner strip or a category chip row. Scrolling
+     * that one does nothing the owner can see, which is why a page used to sit
+     * still while the AI reported it had scrolled. So for up/down only a
+     * scrollable that covers a real part of the screen (30% of its height) is
+     * used, the tallest first; when there is none, the screen is swiped. Left
+     * and right are the same rule on width.
+     */
     fun scrollBy(direction: String): Boolean {
         val dm = resources.displayMetrics
-        val cx = dm.widthPixels / 2
-        val cy = dm.heightPixels / 2
-        val dx = (dm.widthPixels * 0.35f).toInt()
-        val dy = (dm.heightPixels * 0.35f).toInt()
+        val screenW = dm.widthPixels
+        val screenH = dm.heightPixels
+        val cx = screenW / 2
+        val cy = screenH / 2
+        val dx = (screenW * 0.35f).toInt()
+        val dy = (screenH * 0.35f).toInt()
+        val vertical = direction == "up" || direction == "down"
 
-        val scrollable = try {
-            findScrollable(rootInActiveWindow)
+        val root = try {
+            rootInActiveWindow
         } catch (e: Throwable) {
             null
         }
-        if (scrollable != null) {
+        val candidates = ArrayList<Pair<AccessibilityNodeInfo, Rect>>()
+        collectScrollables(root, Rect(0, 0, screenW, screenH), candidates, 0)
+
+        val target = if (vertical) {
+            candidates
+                .filter { it.second.height() >= screenH * 0.30f }
+                .maxByOrNull { it.second.height() }
+        } else {
+            candidates
+                .filter { it.second.width() >= screenW * 0.30f }
+                .maxByOrNull { it.second.width() }
+        }
+
+        if (target != null) {
             val action = when (direction) {
                 "up", "left" -> AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
                 else -> AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
             }
-            if (scrollable.performAction(action)) return true
+            try {
+                if (target.first.performAction(action)) return true
+                // Some lists only advertise the other direction.
+                val other = if (action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) {
+                    AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                } else {
+                    AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                }
+                if (target.first.performAction(other)) return true
+            } catch (e: Throwable) {
+                // the view went away; the gesture below still works
+            }
         }
 
         return when (direction) {
@@ -271,6 +426,33 @@ class PhoneLinkAccessibilityService : AccessibilityService() {
             "left" -> swipe(cx + dx, cy, cx - dx, cy, 300L)
             "right" -> swipe(cx - dx, cy, cx + dx, cy, 300L)
             else -> false
+        }
+    }
+
+    /** Every scrollable view on screen, with the box it covers. */
+    private fun collectScrollables(
+        node: AccessibilityNodeInfo?,
+        screen: Rect,
+        out: MutableList<Pair<AccessibilityNodeInfo, Rect>>,
+        depth: Int
+    ) {
+        if (node == null || depth > 60 || out.size >= 40) return
+        try {
+            if (node.isScrollable) {
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                if (!r.isEmpty && Rect.intersects(r, screen)) out.add(node to r)
+            }
+        } catch (e: Throwable) {
+            return
+        }
+        val count = try {
+            node.childCount
+        } catch (e: Throwable) {
+            0
+        }
+        for (i in 0 until count) {
+            collectScrollables(node.getChild(i), screen, out, depth + 1)
         }
     }
 

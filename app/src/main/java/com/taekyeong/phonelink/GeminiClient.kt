@@ -55,15 +55,15 @@ object GeminiClient {
         var lastError: String? = null
         var lastCode = 0
         for (model in chain) {
-            var withThinking = Prefs.thinkingOk(ctx) && fastThinkingModel(model)
-            var call = callModel(key, model, systemText, history, withThinking)
+            var thinking = if (Prefs.thinkingOk(ctx)) thinkingModeFor(model) else THINK_NONE
+            var call = callModel(key, model, systemText, history, thinking)
             // A model that refuses thinkingConfig answers 400; the same request
             // without it is retried once and the refusal is remembered.
-            if (call.code == 400 && withThinking) {
-                val plain = callModel(key, model, systemText, history, false)
+            if (call.code == 400 && thinking != THINK_NONE) {
+                val plain = callModel(key, model, systemText, history, THINK_NONE)
                 if (plain.error == null) {
                     Prefs.setThinkingOk(ctx, false)
-                    withThinking = false
+                    thinking = THINK_NONE
                     call = plain
                 }
             }
@@ -86,14 +86,34 @@ object GeminiClient {
         return Response(null, lastError, null, lastCode)
     }
 
+    /** No `thinkingConfig` at all: the plainest, fastest request. */
+    private const val THINK_NONE = 0
+
+    /** `thinkingConfig.thinkingLevel = "low"` — the 3/4 line's own knob. */
+    private const val THINK_LEVEL_LOW = 1
+
+    /** `thinkingConfig.thinkingBudget = 128` — the 2.5 line's smallest budget. */
+    private const val THINK_BUDGET_SMALL = 2
+
+    /** The 2.5 line's own floor; anything smaller is refused with a 400. */
+    private const val SMALL_BUDGET = 128
+
     /**
+     * What to ask of this model's thinking, if anything.
+     *
      * The thinking budget is what makes a several-step 신청 flow land, but the
-     * top of it costs seconds on every turn. Low thinking keeps the planning and
-     * gives the owner an answer in a fraction of the time.
+     * top of it costs seconds on every turn. The 3/4 line takes
+     * `thinkingLevel = "low"`; the 2.5 line has no level knob and thinks without
+     * a budget until it decides to stop, so it is pinned to its own floor of
+     * 128 — enough to plan, and an answer in a fraction of the time.
      */
-    private fun fastThinkingModel(model: String): Boolean {
+    private fun thinkingModeFor(model: String): Int {
         val m = model.lowercase()
-        return m.startsWith("gemini-4-") || m.startsWith("gemini-3")
+        return when {
+            m.startsWith("gemini-4-") || m.startsWith("gemini-3") -> THINK_LEVEL_LOW
+            m.startsWith("gemini-2.5") || m.startsWith("gemini-2.0") -> THINK_BUDGET_SMALL
+            else -> THINK_NONE
+        }
     }
 
     private fun callModel(
@@ -101,7 +121,7 @@ object GeminiClient {
         model: String,
         systemText: String,
         history: List<JSONObject>,
-        withThinking: Boolean
+        thinking: Int
     ): Call {
         val url = "$BASE/models/" + Uri.encode(model) + ":generateContent?key=" + Uri.encode(key)
 
@@ -113,8 +133,11 @@ object GeminiClient {
         )
         body.put("tools", JSONArray().put(JSONObject().put("functionDeclarations", Tools.declarations())))
         val generation = JSONObject().put("temperature", 0.2).put("maxOutputTokens", 4096)
-        if (withThinking) {
-            generation.put("thinkingConfig", JSONObject().put("thinkingLevel", "low"))
+        when (thinking) {
+            THINK_LEVEL_LOW ->
+                generation.put("thinkingConfig", JSONObject().put("thinkingLevel", "low"))
+            THINK_BUDGET_SMALL ->
+                generation.put("thinkingConfig", JSONObject().put("thinkingBudget", SMALL_BUDGET))
         }
         body.put("generationConfig", generation)
 
