@@ -16,8 +16,17 @@ object GeminiClient {
 
     private const val BASE = "https://generativelanguage.googleapis.com/v1beta"
 
-    /** [notice] is a line the owner should see even though the call worked. */
-    class Response(val parts: JSONArray?, val error: String?, val notice: String? = null)
+    /**
+     * [notice] is a line the owner should see even though the call worked.
+     * [code] is the HTTP status, so the caller can tell a broken history (400)
+     * from a missing model (404) or a network problem (-1).
+     */
+    class Response(
+        val parts: JSONArray?,
+        val error: String?,
+        val notice: String? = null,
+        val code: Int = 0
+    )
 
     class ModelList(val names: List<String>, val error: String?)
 
@@ -34,7 +43,7 @@ object GeminiClient {
         val model = Prefs.model(ctx)
 
         val first = callModel(key, model, systemText, history)
-        if (first.error == null) return Response(first.parts, null)
+        if (first.error == null) return Response(first.parts, null, null, first.code)
 
         if (first.code == 404 && !model.equals(Prefs.DEFAULT_MODEL, ignoreCase = true)) {
             val second = callModel(key, Prefs.DEFAULT_MODEL, systemText, history)
@@ -43,11 +52,12 @@ object GeminiClient {
                 return Response(
                     second.parts,
                     null,
-                    "$model 은(는) 지금 쓸 수 없어 ${Prefs.DEFAULT_MODEL} 로 바꿔 진행했습니다."
+                    "$model 은(는) 지금 쓸 수 없어 ${Prefs.DEFAULT_MODEL} 로 바꿔 진행했습니다.",
+                    second.code
                 )
             }
         }
-        return Response(null, first.error)
+        return Response(null, first.error, null, first.code)
     }
 
     private fun callModel(

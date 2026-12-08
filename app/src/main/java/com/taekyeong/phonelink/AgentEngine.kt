@@ -14,10 +14,20 @@ import org.json.JSONObject
 /**
  * The Gemini loop: owner command in, tool calls out, progress lines back to the
  * overlay chat. It stops on the first guard refusal and cannot restart itself.
+ *
+ * Turn order matters to the API. Every request carries a history where a
+ * `model` turn with `functionCall` parts is followed immediately by a `user`
+ * turn with exactly one `functionResponse` per call, and nothing else. Any
+ * turn that breaks that pairing (a call nobody answered, an answer to a call
+ * that is no longer in the history) makes every later request fail with
+ * "function response turn comes immediately after a function call turn".
+ * [sanitize] enforces the shape before each request and after each run.
  */
 object AgentEngine {
     private const val MAX_STEPS = 30
-    private const val MAX_TURNS = 16
+
+    /** Turns kept between commands. A step is 2 turns, so this is ~20 steps. */
+    private const val MAX_TURNS = 40
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var service: PhoneLinkAccessibilityService? = null
@@ -125,51 +135,171 @@ object AgentEngine {
         return true
     }
 
-    /** Drops a half-finished exchange so the next request stays valid. */
-    private fun sanitize(conv: MutableList<JSONObject>) {
-        while (conv.isNotEmpty()) {
-            val last = conv[conv.size - 1]
-            val role = last.optString("role", "")
-            val parts = last.optJSONArray("parts") ?: JSONArray()
-            var hasCall = false
-            var hasResponse = false
-            for (i in 0 until parts.length()) {
-                val p = parts.optJSONObject(i) ?: continue
-                if (p.has("functionCall")) hasCall = true
-                if (p.has("functionResponse")) hasResponse = true
-            }
-            if ((role == "model" && hasCall) || (role == "user" && hasResponse)) {
-                conv.removeAt(conv.size - 1)
-            } else {
-                break
-            }
+    // ------------------------------------------------------------ turn order
+
+    private fun partsOf(turn: JSONObject?): JSONArray? = turn?.optJSONArray("parts")
+
+    private fun countParts(parts: JSONArray?, key: String): Int {
+        if (parts == null) return 0
+        var n = 0
+        for (i in 0 until parts.length()) {
+            val p = parts.optJSONObject(i) ?: continue
+            if (p.has(key)) n++
         }
-        while (conv.isNotEmpty() && conv[0].optString("role", "") != "user") {
-            conv.removeAt(0)
+        return n
+    }
+
+    private fun hasText(parts: JSONArray?): Boolean {
+        if (parts == null) return false
+        for (i in 0 until parts.length()) {
+            val p = parts.optJSONObject(i) ?: continue
+            if (p.has("text") && p.optString("text", "").isNotEmpty()) return true
+        }
+        return false
+    }
+
+    private fun roleOf(turn: JSONObject?): String = turn?.optString("role", "") ?: ""
+
+    private fun isCallTurn(turn: JSONObject?): Boolean =
+        roleOf(turn) == "model" && countParts(partsOf(turn), "functionCall") > 0
+
+    private fun isResponseTurn(turn: JSONObject?): Boolean =
+        countParts(partsOf(turn), "functionResponse") > 0
+
+    /** The owner's plain text turn: the only valid place for a history to start. */
+    private fun isPlainUserTurn(turn: JSONObject?): Boolean =
+        roleOf(turn) == "user" &&
+            countParts(partsOf(turn), "functionResponse") == 0 &&
+            hasText(partsOf(turn))
+
+    /** One response per call, same count, no text mixed in. */
+    private fun pairOk(call: JSONObject, resp: JSONObject?): Boolean {
+        if (resp == null) return false
+        if (!isResponseTurn(resp) || hasText(partsOf(resp))) return false
+        return countParts(partsOf(resp), "functionResponse") ==
+            countParts(partsOf(call), "functionCall")
+    }
+
+    /** Keeps both lines instead of leaving two turns of the same role. */
+    private fun mergeInto(last: JSONObject, turn: JSONObject) {
+        val target = last.optJSONArray("parts") ?: JSONArray().also { last.put("parts", it) }
+        val extra = turn.optJSONArray("parts") ?: return
+        for (k in 0 until extra.length()) {
+            val p = extra.optJSONObject(k) ?: continue
+            target.put(clone(p))
         }
     }
 
-    private fun commit(conv: MutableList<JSONObject>) {
-        sanitize(conv)
-        committed.clear()
-        committed.addAll(conv)
-        while (committed.size > MAX_TURNS) {
-            committed.removeAt(0)
+    /**
+     * Rebuilds the history into the exact shape the API accepts: a plain `user`
+     * turn first, then strictly alternating turns, every call turn answered by
+     * one response turn carrying the same number of responses. Anything that
+     * does not fit is dropped or merged — a dropped pair costs one step of
+     * context, a broken pair costs every later request.
+     */
+    private fun sanitize(conv: MutableList<JSONObject>) {
+        conv.removeAll { t ->
+            val p = t.optJSONArray("parts")
+            p == null || p.length() == 0
         }
-        sanitize(committed)
+
+        val out = ArrayList<JSONObject>(conv.size)
+        var i = 0
+        while (i < conv.size) {
+            val turn = conv[i]
+            val last = out.lastOrNull()
+            val lastRole = if (last == null) "" else roleOf(last)
+            if (isCallTurn(turn)) {
+                val next = if (i + 1 < conv.size) conv[i + 1] else null
+                if (next != null && lastRole == "user" && pairOk(turn, next)) {
+                    out.add(turn)
+                    out.add(next)
+                    i += 2
+                } else {
+                    i += 1 // unanswered call, or a model turn right after a model turn
+                }
+            } else if (isResponseTurn(turn)) {
+                i += 1 // a response only enters the history together with its call
+            } else if (roleOf(turn) == "model") {
+                if (last == null) {
+                    i += 1 // a history starts with the owner's turn
+                } else {
+                    if (lastRole == "model") mergeInto(last, turn) else out.add(turn)
+                    i += 1
+                }
+            } else {
+                if (last == null) {
+                    out.add(turn)
+                    i += 1
+                } else if (lastRole == "user" && !isResponseTurn(last)) {
+                    mergeInto(last, turn)
+                    i += 1
+                } else if (lastRole == "user" && isResponseTurn(last)) {
+                    // A finished call/response pair sits right before this
+                    // turn. Drop the pair rather than the owner's newest line.
+                    out.removeAt(out.size - 1)
+                    if (out.isNotEmpty() && isCallTurn(out.last())) out.removeAt(out.size - 1)
+                    // the same turn is examined again against the new tail
+                } else {
+                    out.add(turn)
+                    i += 1
+                }
+            }
+        }
+
+        while (out.isNotEmpty() && !isPlainUserTurn(out[0])) {
+            out.removeAt(0)
+        }
+
+        conv.clear()
+        conv.addAll(out)
     }
+
+    /** Cuts old turns off at a step boundary so pairs never split. */
+    private fun trim(conv: MutableList<JSONObject>) {
+        while (conv.size > MAX_TURNS) {
+            val nextUser = (1 until conv.size).firstOrNull { isPlainUserTurn(conv[it]) }
+            if (nextUser == null) break
+            repeat(nextUser) { conv.removeAt(0) }
+        }
+    }
+
+    private fun sanitizeAndTrim(conv: MutableList<JSONObject>) {
+        sanitize(conv)
+        trim(conv)
+        sanitize(conv)
+    }
+
+    private fun commit(conv: MutableList<JSONObject>) {
+        val copy = ArrayList<JSONObject>(conv.size)
+        for (t in conv) copy.add(clone(t))
+        sanitizeAndTrim(copy)
+        committed.clear()
+        committed.addAll(copy)
+    }
+
+    /** Everything this run added except the owner's own command line. */
+    private fun resetTo(conv: MutableList<JSONObject>, command: String) {
+        conv.clear()
+        conv.add(content("user", JSONArray().put(JSONObject().put("text", command))))
+    }
+
+    // ------------------------------------------------------------------ loop
 
     private suspend fun runLoop(
         ctx: Context,
         command: String,
         svc: PhoneLinkAccessibilityService
     ) {
-        val conv = ArrayList<JSONObject>(committed)
+        val conv = ArrayList<JSONObject>(committed.size)
+        for (t in committed) conv.add(clone(t))
+        sanitizeAndTrim(conv)
+
+        var repairs = 0
+        var steps = 0
         try {
             val guide = loadGuide(ctx)
             conv.add(content("user", JSONArray().put(JSONObject().put("text", command))))
-
-            var steps = 0
 
             while (steps < MAX_STEPS) {
                 if (!stepAllowed(ctx)) {
@@ -181,9 +311,24 @@ object AgentEngine {
                     break
                 }
 
+                sanitizeAndTrim(conv)
                 val resp = GeminiClient.generate(ctx, guide, conv)
                 if (resp.notice != null) ui("ℹ️ ${resp.notice}")
                 if (resp.error != null) {
+                    // 400 almost always means the history shape is broken. Fix it
+                    // and replay; if that is not enough, start the conversation
+                    // over with only the owner's current command.
+                    if (resp.code == 400 && repairs < 2) {
+                        repairs++
+                        if (repairs == 1) {
+                            sanitizeAndTrim(conv)
+                            ui("ℹ️ 대화 순서를 정리하고 다시 시도합니다.")
+                        } else {
+                            resetTo(conv, command)
+                            ui("ℹ️ 이전 대화 기록을 비우고 새로 시작합니다.")
+                        }
+                        continue
+                    }
                     ui("⚠️ ${resp.error}")
                     break
                 }
@@ -214,56 +359,68 @@ object AgentEngine {
                 val said = textBuf.toString().trim()
                 if (said.isNotEmpty()) ui("💬 $said")
 
-                if (calls.isEmpty()) {
-                    break
-                }
+                if (calls.isEmpty()) break
 
+                // Every call in this turn gets an answer, even when the run stops
+                // halfway: a turn with fewer responses than calls poisons the
+                // whole history.
                 val responses = JSONArray()
+                var stopped = false
                 for (call in calls) {
-                    if (!stepAllowed(ctx)) break
-                    if (!waitWhileOwnerTyping(ctx)) break
                     val name = call.optString("name", "")
                     val args = call.optJSONObject("args") ?: JSONObject()
-                    ui("▶ " + describe(name, args))
-                    val out = ToolExecutor.execute(svc, name, args)
-                    ui("   ↳ " + out.short)
-                    responses.put(
-                        JSONObject().put(
-                            "functionResponse",
-                            JSONObject()
-                                .put("name", name)
-                                .put("response", JSONObject().put("result", out.json))
-                        )
-                    )
-                    if (out.fatal) {
-                        halt = true
-                        break
+                    val out: ToolExecutor.Out = when {
+                        stopped || halt || !stepAllowed(ctx) -> {
+                            stopped = true
+                            ToolExecutor.refused("중단되어 실행하지 않았습니다.")
+                        }
+                        !waitWhileOwnerTyping(ctx) -> {
+                            stopped = true
+                            ToolExecutor.refused("주인 입력 중이라 실행하지 않았습니다.")
+                        }
+                        else -> {
+                            ui("▶ " + describe(name, args))
+                            val result = try {
+                                ToolExecutor.execute(svc, name, args)
+                            } catch (e: Throwable) {
+                                ToolExecutor.refused("도구 실행 오류: ${e.message}")
+                            }
+                            ui("   ↳ " + result.short)
+                            if (result.fatal) stopped = true
+                            result
+                        }
                     }
+                    responses.put(functionResponse(call, name, out))
                 }
-                if (responses.length() == 0) {
+                conv.add(content("user", responses))
+
+                if (stopped || halt) {
                     halt = true
-                } else {
-                    conv.add(content("user", responses))
-                }
-                if (halt) {
                     ui("⏹ 멈췄습니다. 필요한 것이 있으면 말씀해 주세요.")
                     break
                 }
                 steps++
             }
 
-            if (steps >= MAX_STEPS) {
+            if (steps >= MAX_STEPS && !halt) {
                 ui("…단계가 길어져 여기서 멈췄습니다. 이어서 말씀해 주세요.")
             }
-            commit(conv)
         } catch (e: CancellationException) {
-            commit(conv)
             throw e
         } catch (e: Throwable) {
-            commit(conv)
             ui("⚠️ 오류: ${e.message}")
         } finally {
+            commit(conv)
             running = false
         }
+    }
+
+    private fun functionResponse(call: JSONObject, name: String, out: ToolExecutor.Out): JSONObject {
+        val body = JSONObject()
+            .put("name", name)
+            .put("response", JSONObject().put("result", out.json))
+        val id = call.optString("id", "")
+        if (id.isNotEmpty()) body.put("id", id)
+        return JSONObject().put("functionResponse", body)
     }
 }

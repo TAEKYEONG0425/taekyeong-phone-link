@@ -226,7 +226,7 @@
             android:layout_marginTop="22dp"
             android:background="@color/card"
             android:padding="14dp"
-            android:text="사용법\n1) Gemini API 키를 넣고 저장\n2) 접근성 설정에서 '금콩 링크'를 켜기\n3) '다른 앱 위에 표시' 권한 허용\n4) 생체 해제 → 눈/제어 켜기\n5) 노란 버블을 눌러 명령 입력\n\n정지 버튼을 누르면 AI는 스스로 풀 수 없습니다. 재개는 폰 주인(생체 해제)만 가능합니다. 금융·결제 앱은 앱 코드가 차단합니다."
+            android:text="사용법\n1) Gemini API 키를 넣고 저장\n2) 접근성 설정에서 '금콩 링크'를 켜기\n3) '다른 앱 위에 표시' 권한 허용\n4) 생체 해제 → 눈/제어 켜기\n5) 노란 버블을 눌러 명령 입력\n\n정지 버튼을 누르면 AI는 스스로 풀 수 없습니다. 재개는 폰 주인(생체 해제)만 가능합니다. 앱 코드가 막는 것은 은행·증권·페이 앱 같은 금융 앱입니다. 무료 체험단·이벤트·리뷰 작성은 막지 않고, 실제 돈이 나가는 유료 결제만 하지 않습니다."
             android:textColor="@color/text_dim"
             android:textSize="12sp" />
 
@@ -234,7 +234,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="18dp"
-            android:text="v1.1.0 · taekyeong-phone-link"
+            android:text="v1.1.1 · taekyeong-phone-link"
             android:textColor="@color/text_dim"
             android:textSize="11sp" />
     </LinearLayout>

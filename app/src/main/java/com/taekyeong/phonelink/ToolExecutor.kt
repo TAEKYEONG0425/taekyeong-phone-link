@@ -14,6 +14,9 @@ object ToolExecutor {
     private fun err(msg: String, fatal: Boolean = false): Out =
         Out(JSONObject().put("ok", false).put("error", msg).toString(), msg, fatal)
 
+    /** An answer for a call that was never run, so the turn still gets its response. */
+    fun refused(msg: String): Out = err(msg, true)
+
     fun execute(svc: PhoneLinkAccessibilityService, name: String, args: JSONObject): Out {
         val ctx: Context = svc.applicationContext
 

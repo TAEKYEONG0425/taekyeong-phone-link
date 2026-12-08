@@ -1,7 +1,7 @@
 <resources>
     <string name="app_name">금콩 링크</string>
     <string name="service_label">금콩 링크 (폰 조작)</string>
-    <string name="service_description">금콩이 이 폰의 화면을 읽고 버튼을 누를 수 있게 합니다. 생체 해제로 연 시간 동안만 동작하고, 금융·결제 앱은 앱 코드가 차단합니다.</string>
+    <string name="service_description">금콩이 이 폰의 화면을 읽고 버튼을 누를 수 있게 합니다. 생체 해제로 연 시간 동안만 동작하고, 은행·증권·페 앱은 앱 코드가 차단합니다. 무료 체험단·이벤트·리뷰는 차단하지 않습니다.</string>
 
     <string name="status_locked">잠김</string>
     <string name="hint_api_key">Gemini API 키 (AIza…)</string>
