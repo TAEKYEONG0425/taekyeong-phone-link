@@ -348,7 +348,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
-                android:text="방 링크를 넣으면 앱을 열 때 그 방이 바로 뜹니다. 방 열쇠는 이 폰에만 저장되고 앱 코드·공개 저장소에는 들어가지 않습니다."
+                android:text="방 주소·방 코드·방 주인 열쇠를 넣으면 앱이 그 방을 오라클 방 JSON API로 읽고 씁니다. 열쇠는 이 폰에만 저장되고 앱 코드·공개 저장소에는 들어가지 않습니다."
                 android:textColor="#64748B"
                 android:textSize="11sp" />
 
@@ -358,7 +358,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
                 android:background="@drawable/bg_input"
-                android:hint="비서실 주소 또는 방 링크 (붙이면 방 코드·열쇠 자동)"
+                android:hint="@string/office_link_hint"
                 android:inputType="textUri"
                 android:minHeight="46dp"
                 android:paddingStart="12dp"
@@ -388,7 +388,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
                 android:background="@drawable/bg_input"
-                android:hint="방 열쇠 amk_… 또는 초대링크(#k=…)"
+                android:hint="@string/office_key_hint"
                 android:inputType="textPassword"
                 android:minHeight="46dp"
                 android:paddingStart="12dp"
@@ -421,6 +421,17 @@
                     android:layout_weight="1"
                     android:backgroundTint="#F1F5F9"
                     android:text="연결 확인"
+                    android:textColor="#0F172A"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/btnOfficeRooms"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:backgroundTint="#F1F5F9"
+                    android:text="@string/office_rooms"
                     android:textColor="#0F172A"
                     android:textSize="12sp" />
             </LinearLayout>

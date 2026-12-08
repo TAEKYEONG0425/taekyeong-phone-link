@@ -29,11 +29,12 @@ import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 
 /**
- * 링콩 v4.0.3 — the app is the 태경 비서실 first: a full WebView of the office
+ * 링콩 v4.1.0 — the app is the 태경 비서실 first: a full WebView of the office
  * under a thin white header (active dot, today's API cost, ⏸/▶, ⚙️). Settings
  * open over it with the accessibility state, the Gemini key and model, the
  * office address and room key, the pet's stroll and 3D switch, the usage card,
@@ -98,6 +99,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etOfficeRoom: EditText
     private lateinit var etOfficeKey: EditText
     private lateinit var btnOfficeTest: Button
+    private lateinit var btnOfficeRooms: Button
     private lateinit var btnOfficeWeb: Button
 
     private lateinit var modelAdapter: ArrayAdapter<String>
@@ -191,6 +193,7 @@ class MainActivity : AppCompatActivity() {
         etOfficeRoom = findViewById(R.id.etOfficeRoom)
         etOfficeKey = findViewById(R.id.etOfficeKey)
         btnOfficeTest = findViewById(R.id.btnOfficeTest)
+        btnOfficeRooms = findViewById(R.id.btnOfficeRooms)
         btnOfficeWeb = findViewById(R.id.btnOfficeWeb)
     }
 
@@ -522,6 +525,7 @@ class MainActivity : AppCompatActivity() {
         btnModels.setOnClickListener { fetchModels() }
         findViewById<Button>(R.id.btnOfficeSave).setOnClickListener { saveOffice() }
         btnOfficeTest.setOnClickListener { testOffice() }
+        btnOfficeRooms.setOnClickListener { pickRoom() }
         btnOfficeWeb.setOnClickListener { toggleOfficeWeb() }
 
         btnBubble.setOnClickListener {
@@ -672,7 +676,7 @@ class MainActivity : AppCompatActivity() {
             // and says a key is already on this phone, until the owner pastes one.
             val savedKey = Prefs.officeKey(this)
             etOfficeKey.hint = if (savedKey.isEmpty()) {
-                "방 열쇠 amk_… 또는 초대링크(#k=…)"
+                "방 주인 열쇠 48자(hex) · amk_… · 초대링크(#k=…)"
             } else {
                 "저장됨 (${OfficeKey.tail(savedKey)}) · 바꿀 때만 새로 붙여넣기"
             }
@@ -684,29 +688,34 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Stores the office address, room code, link and key. A pasted invite link
-     * is reduced to the key alone; an empty key field keeps the key already on
-     * this phone.
+     * 저장 버튼: 입력칸을 저장하고 화면을 다시 연다.
      */
     private fun saveOffice() {
+        if (!saveOfficeInputs()) return
+        refresh()
+        loadedUrl = ""
+        loadOffice()
+        Toast.makeText(
+            this,
+            if (Prefs.officeKey(this).isEmpty()) "저장했습니다 · 방 열쇠는 아직 없습니다"
+            else "태경비서실 연동을 저장했습니다",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    /**
+     * Stores the office address, room code, link and key. A pasted invite link
+     * is reduced to the key alone; an empty key field keeps the key already on
+     * this phone. Returns false (with a toast) when the key cannot be used.
+     */
+    private fun saveOfficeInputs(): Boolean {
         val typedKey = etOfficeKey.text?.toString().orEmpty().trim()
         if (typedKey.isNotEmpty()) {
             val parsed = OfficeKey.parse(typedKey)
-            if (parsed.startsWith("ams_")) {
-                Toast.makeText(
-                    this,
-                    "공간 관리 열쇠(ams_)가 아닌 태경비서 방 참여자 열쇠(amk_...)를 넣어 주세요.",
-                    Toast.LENGTH_LONG
-                ).show()
-                return
-            }
-            if (!OfficeKey.looksValid(parsed)) {
-                Toast.makeText(
-                    this,
-                    "열쇠 형식이 아닙니다. amk_… 열쇠나 #k=… 가 들어간 초대링크를 붙여넣어 주세요",
-                    Toast.LENGTH_LONG
-                ).show()
-                return
+            val problem = OfficeKey.problem(parsed)
+            if (problem != null) {
+                Toast.makeText(this, problem, Toast.LENGTH_LONG).show()
+                return false
             }
             Prefs.setOfficeKey(this, parsed)
             etOfficeKey.setText("")
@@ -722,21 +731,75 @@ class MainActivity : AppCompatActivity() {
             }
             if (typedKey.isEmpty()) {
                 val fromLink = OfficeKey.parse(link)
-                if (OfficeKey.looksValid(fromLink)) Prefs.setOfficeKey(this, fromLink)
+                if (OfficeKey.problem(fromLink) == null) Prefs.setOfficeKey(this, fromLink)
             }
         }
         Prefs.setOfficeLink(this, link)
         Prefs.setOfficeRoom(this, etOfficeRoom.text?.toString().orEmpty())
         loadPrefs()
-        refresh()
-        loadedUrl = ""
-        loadOffice()
-        Toast.makeText(
-            this,
-            if (Prefs.officeKey(this).isEmpty()) "저장했습니다 · 방 열쇠는 아직 없습니다"
-            else "태경비서실 연동을 저장했습니다",
-            Toast.LENGTH_SHORT
-        ).show()
+        return true
+    }
+
+    /**
+     * 「방 고르기」 — 방 주인 열쇠로 `GET /api/rooms`를 불러, 방 이름과 코드 중에서
+     * 고르게 한다. 고른 방은 방 코드 칸에 들어가고 그대로 저장된다.
+     */
+    private fun pickRoom() {
+        if (!saveOfficeInputs()) return
+        if (Prefs.officeKey(this).isEmpty()) {
+            Toast.makeText(this, "먼저 방 주인 열쇠를 넣고 저장해 주세요", Toast.LENGTH_LONG).show()
+            return
+        }
+        btnOfficeRooms.isEnabled = false
+        btnOfficeRooms.text = "불러오는 중…"
+        Bg.start("office-rooms") {
+            val rooms = try {
+                OfficeClient.listRooms(applicationContext)
+            } catch (t: Throwable) {
+                CrashCatcher.note(applicationContext, "방 목록", t)
+                null
+            }
+            runOnUiThread {
+                btnOfficeRooms.isEnabled = true
+                btnOfficeRooms.text = getString(R.string.office_rooms)
+                when {
+                    rooms == null -> toastLong("방 목록을 받지 못했습니다")
+                    !rooms.ok -> toastLong(rooms.error ?: "방 목록을 받지 못했습니다")
+                    rooms.list.isEmpty() -> toastLong("이 열쇠로 볼 수 있는 방이 없습니다")
+                    else -> showRoomChooser(rooms.list)
+                }
+            }
+        }
+    }
+
+    private fun showRoomChooser(rooms: List<RoomInfo>) {
+        try {
+            val labels = rooms.map { r -> r.label + "  ·  " + r.id }.toTypedArray()
+            AlertDialog.Builder(this)
+                .setTitle("방 고르기")
+                .setItems(labels) { _, index ->
+                    val room = rooms.getOrNull(index) ?: return@setItems
+                    etOfficeRoom.setText(room.id)
+                    if (!saveOfficeInputs()) return@setItems
+                    refresh()
+                    loadedUrl = ""
+                    loadOffice()
+                    toastLong("방을 골랐습니다: " + room.label + " (" + room.id + ")")
+                }
+                .setNegativeButton("취소", null)
+                .show()
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "방 고르기", t)
+            toastLong("방 목록을 보여 주지 못했습니다")
+        }
+    }
+
+    private fun toastLong(message: String) {
+        try {
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+        } catch (t: Throwable) {
+            // 화면이 이미 닫혔을 수 있다.
+        }
     }
 
     /** Asks the room for its own name, without reading or consuming any message. */

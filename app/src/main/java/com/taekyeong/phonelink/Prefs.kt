@@ -68,6 +68,25 @@ object Prefs {
     fun migrate(c: Context) {
         migrateModels(c)
         migrateUnlock(c)
+        migrateOffice(c)
+    }
+
+    /**
+     * v4.1.0은 방을 워커의 텍스트 프로토콜(`/r/{room}/read`)에서 오라클 방 JSON
+     * API로 옮겼다. 예전 커서는 텍스트 응답의 글 번호라 JSON 커서와 단위가 다르고,
+     * 예전 캐시는 JSON이 아니라 줄 목록이다. 한 번만 지워 첫 읽기가 방의 최근
+     * 글에서 시작하게 한다 — 지금 보던 커서로 JSON을 물으면 어긋난 값이 온다.
+     */
+    private fun migrateOffice(c: Context) {
+        val s = sp(c)
+        if (s.getBoolean("office_json_v2", false)) return
+        s.edit()
+            .remove("office_since")
+            .remove("office_peek_since")
+            .remove("office_cache")
+            .remove("office_cache_at")
+            .putBoolean("office_json_v2", true)
+            .apply()
     }
 
     private fun migrateModels(c: Context) {
@@ -209,13 +228,20 @@ object Prefs {
     fun setOfficeLink(c: Context, v: String) =
         sp(c).edit().putString("office_link", v.trim()).apply()
 
-    /** Only the parsed `amk_…` key is stored, never the pasted link around it. */
+    /** Only the room key is stored (48자 hex or `amk_…`), never the pasted link around it. */
     fun officeKey(c: Context): String = sp(c).getString("office_key", "") ?: ""
 
     fun setOfficeKey(c: Context, v: String) =
         sp(c).edit().putString("office_key", OfficeKey.parse(v)).apply()
 
     fun clearOfficeKey(c: Context) = sp(c).edit().remove("office_key").apply()
+
+    /** 방 이름 — 방 JSON의 `room_name`. 패널 상태줕·연결 확인에 보여 준다. */
+    fun officeRoomName(c: Context): String =
+        sp(c).getString("office_room_name", "") ?: ""
+
+    fun setOfficeRoomName(c: Context, v: String) =
+        sp(c).edit().putString("office_room_name", v.trim()).apply()
 
     /** Where this phone stopped reading the room; 0 means it never read it. */
     fun officeSince(c: Context): Long = sp(c).getLong("office_since", 0L)
@@ -224,6 +250,15 @@ object Prefs {
     /** The pet's own cursor for new room posts; it never moves the AI's one. */
     fun officePeekSince(c: Context): Long = sp(c).getLong("office_peek_since", 0L)
     fun setOfficePeekSince(c: Context, v: Long) = sp(c).edit().putLong("office_peek_since", v).apply()
+
+    /**
+     * The panel's own cursor. It is separate from the AI's on purpose: the panel
+     * shows the conversation on the owner's screen, and the AI's reading place
+     * must not decide what the owner has already seen.
+     */
+    fun officePanelSince(c: Context): Long = sp(c).getLong("office_panel_since", 0L)
+    fun setOfficePanelSince(c: Context, v: Long) =
+        sp(c).edit().putLong("office_panel_since", v).apply()
 
     /** This participant's own name in the room, so the panel can mark its lines. */
     fun officeMe(c: Context): String = sp(c).getString("office_me", "") ?: ""
@@ -234,12 +269,15 @@ object Prefs {
     fun setOfficeWeb(c: Context, v: Boolean) =
         sp(c).edit().putBoolean("office_web", v).commit()
 
-    /** The last message list this phone read, so a repeated ask still has it. */
-    fun officeCache(c: Context): String = sp(c).getString("office_cache", "") ?: ""
-    fun setOfficeCache(c: Context, v: String) = sp(c).edit().putString("office_cache", v).apply()
+    /**
+     * The last message list this phone read, as the room JSON API gives it. The
+     * `_v2` key keeps what the old text protocol cached out of the JSON parser.
+     */
+    fun officeCache(c: Context): String = sp(c).getString("office_cache_v2", "") ?: ""
+    fun setOfficeCache(c: Context, v: String) = sp(c).edit().putString("office_cache_v2", v).apply()
 
-    fun officeCacheAt(c: Context): Long = sp(c).getLong("office_cache_at", 0L)
-    fun setOfficeCacheAt(c: Context, v: Long) = sp(c).edit().putLong("office_cache_at", v).apply()
+    fun officeCacheAt(c: Context): Long = sp(c).getLong("office_cache_v2_at", 0L)
+    fun setOfficeCacheAt(c: Context, v: Long) = sp(c).edit().putLong("office_cache_v2_at", v).apply()
 
     /**
      * Whether the model accepts `thinkingConfig.thinkingLevel`. Learned from the
