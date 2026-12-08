@@ -101,6 +101,33 @@ class PhoneLinkAccessibilityService : AccessibilityService() {
         return result
     }
 
+    /**
+     * A frame of what the owner sees right now, for the model's eyes.
+     *
+     * Nothing is captured unless every gate is open: the owner unlocked with
+     * biometrics, the eye switch is on, no stop is in force, and the app in
+     * front is not a finance app — the guard comes before the lens, so a bank
+     * screen is never turned into an image. Our own overlay is hidden for the
+     * instant of the capture so the panel cannot cover the thing being read,
+     * and it comes back exactly as it was.
+     */
+    fun captureForVision(): ScreenShot? {
+        if (!Gate.canRead(this)) return null
+        if (FinanceGuard.isBlocked(currentPackage())) return null
+        val ov = overlay
+        ov?.hideForCapture()
+        return try {
+            // One frame is enough for the INVISIBLE windows to finish drawing
+            // out of the composition before the display is captured.
+            Thread.sleep(120L)
+            ScreenShotter.capture(this)
+        } catch (e: Throwable) {
+            null
+        } finally {
+            ov?.showAfterCapture()
+        }
+    }
+
     fun nodeById(id: Int): NodeRef? = lastRefs.firstOrNull { it.id == id }
 
     fun findRefsByText(text: String, exact: Boolean): List<NodeRef> {

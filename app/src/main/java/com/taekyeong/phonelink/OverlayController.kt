@@ -16,10 +16,13 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * Everything the owner sees floating over other apps:
@@ -44,7 +47,24 @@ class OverlayController(private val svc: AccessibilityService) {
     private var inputView: EditText? = null
     private val lines = ArrayList<String>()
 
+    /** Views hidden for the instant of a screenshot, with the state to put back. */
+    private val captureHidden = LinkedHashMap<View, Int>()
+
     private fun dp(v: Int): Int = (v * ctx.resources.displayMetrics.density).toInt()
+
+    /**
+     * The owner's everyday work, one press away. Each chip sends its sentence
+     * straight to the AI; a long press only fills the input box so it can be
+     * edited before sending.
+     */
+    private val presetChips: List<Pair<String, String>> = listOf(
+        "🎁 카톡 체험단" to
+            "지금 화면에서 아직 신청 안 한 체험단 상품 하나 눌러서 들어가. 옵션 첫 번째 거 고르고 기본 배송지로 신청 완료까지 진행해. 0원이 아니면 멈춰. 끝나면 다음 상품도 이어서 해.",
+        "👕 무신사 체험단" to
+            "지금 화면에서 신청 가능한 무신사 체험단 상품 눌러서 옵션(상의 110/2XL 또는 가장 큰 사이즈, 하의 34/XL, 신발 285/280, 화장품 21호, 기타 첫 옵션) 고르고 기본 배송지로 신청 완료해. 끝나면 다음 상품 이어서 해.",
+        "✅ 이 상품 신청" to
+            "지금 보이는 상품 화면에서 신청하기 누르고 옵션 선택 후 기본 배송지로 신청 완료해. 돈 나가는 결제면 멈춰."
+    )
 
     private fun screenWidth(): Int = ctx.resources.displayMetrics.widthPixels
 
@@ -85,6 +105,53 @@ class OverlayController(private val svc: AccessibilityService) {
             wm.removeViewImmediate(v)
         } catch (e: Throwable) {
             // already detached
+        }
+    }
+
+    // ------------------------------------------------------- capture hiding
+
+    /** Runs [block] on the main thread and does not return until it has run. */
+    private fun onMainNow(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+            return
+        }
+        val latch = CountDownLatch(1)
+        main.post {
+            try {
+                block()
+            } finally {
+                latch.countDown()
+            }
+        }
+        try {
+            latch.await(1500, TimeUnit.MILLISECONDS)
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+    }
+
+    /**
+     * Takes the badge, the bubble and the chat panel out of the picture just
+     * before the screen is captured, so the AI reads the app underneath and not
+     * our own window. Each view's own visibility is remembered.
+     */
+    fun hideForCapture() {
+        onMainNow {
+            captureHidden.clear()
+            for (v in listOfNotNull(badge, bubble, panel)) {
+                captureHidden[v] = v.visibility
+                v.visibility = View.INVISIBLE
+            }
+        }
+    }
+
+    /** Puts every hidden view back the way the owner left it. */
+    fun showAfterCapture() {
+        if (captureHidden.isEmpty()) return
+        onMainNow {
+            for ((v, vis) in captureHidden) v.visibility = vis
+            captureHidden.clear()
         }
     }
 
@@ -384,6 +451,60 @@ class OverlayController(private val svc: AccessibilityService) {
             }
             inputView = input
 
+            // One-press presets, on their own scrollable row above the input.
+            val chipScroll = HorizontalScrollView(ctx).apply {
+                isHorizontalScrollBarEnabled = false
+                setPadding(0, dp(7), 0, 0)
+            }
+            val chipRow = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            for ((label, prompt) in presetChips) {
+                val chip = TextView(ctx).apply {
+                    text = label
+                    setTextColor(Color.parseColor("#FFD54A"))
+                    textSize = 11.5f
+                    maxLines = 1
+                    setPadding(dp(9), dp(5), dp(9), dp(5))
+                    background = GradientDrawable().apply {
+                        cornerRadii = floatArrayOf(
+                            dp(11).toFloat(), dp(11).toFloat(),
+                            dp(11).toFloat(), dp(11).toFloat(),
+                            dp(11).toFloat(), dp(11).toFloat(),
+                            dp(11).toFloat(), dp(11).toFloat()
+                        )
+                        setColor(Color.parseColor("#1AFFD54A"))
+                        setStroke(dp(1), Color.parseColor("#66FFD54A"))
+                    }
+                    isClickable = true
+                    isLongClickable = true
+                    setOnClickListener {
+                        AgentEngine.ownerTyping = false
+                        input.setText("")
+                        addLine("🗣 " + prompt.take(26) + "…")
+                        AgentEngine.submit(prompt)
+                    }
+                    setOnLongClickListener {
+                        input.setText(prompt)
+                        input.setSelection(prompt.length)
+                        toast("입력칸에 넣었습니다 · 보내기를 누르면 시작")
+                        true
+                    }
+                }
+                val chipParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+                chipParams.rightMargin = dp(6)
+                chipRow.addView(chip, chipParams)
+            }
+            chipScroll.addView(chipRow)
+            root.addView(chipScroll, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ))
+
             val send = headerButton("보내기", "#2DD4BF")
             send.setTextColor(Color.parseColor("#0B1220"))
             send.setOnClickListener {
@@ -446,7 +567,7 @@ class OverlayController(private val svc: AccessibilityService) {
                     if (params != null) {
                         val wanted = if (imeBottom > 0) {
                             val visibleAboveKeyboard = screenH - imeBottom
-                            val chrome = dp(150) // header + input row + paddings
+                            val chrome = dp(196) // header + chips + input row + paddings
                             (visibleAboveKeyboard - lp.y - chrome)
                                 .coerceAtLeast(dp(54))
                                 .coerceAtMost(baseLogHeight)

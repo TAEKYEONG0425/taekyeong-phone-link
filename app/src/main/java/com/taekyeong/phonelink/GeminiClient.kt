@@ -33,31 +33,46 @@ object GeminiClient {
     private class Call(val parts: JSONArray?, val error: String?, val code: Int)
 
     /**
-     * Sends the conversation with the saved model. When the API says the model
-     * is gone (404), the call is replayed once with [Prefs.DEFAULT_MODEL] and
-     * that model is saved, so an old saved name never blocks the owner.
+     * Sends the conversation. The saved model goes first; when the API says
+     * that name is gone or not allowed for this key (404 or 403), each name in
+     * [Prefs.FALLBACK_MODELS] is tried in turn and the first one that answers is
+     * saved, so an old name or a restricted key never blocks the owner.
+     *
+     * Only a 404/403 moves to the next name: a 400 or a network error is about
+     * this request, and replaying it under another model would not fix it.
      */
     fun generate(ctx: Context, systemText: String, history: List<JSONObject>): Response {
         val key = Prefs.apiKey(ctx)
         if (key.isBlank()) return Response(null, "API 키가 없습니다. 설정에서 입력해 주세요.")
-        val model = Prefs.model(ctx)
 
-        val first = callModel(key, model, systemText, history)
-        if (first.error == null) return Response(first.parts, null, null, first.code)
-
-        if (first.code == 404 && !model.equals(Prefs.DEFAULT_MODEL, ignoreCase = true)) {
-            val second = callModel(key, Prefs.DEFAULT_MODEL, systemText, history)
-            if (second.error == null) {
-                Prefs.setModel(ctx, Prefs.DEFAULT_MODEL)
-                return Response(
-                    second.parts,
-                    null,
-                    "$model 은(는) 지금 쓸 수 없어 ${Prefs.DEFAULT_MODEL} 로 바꿔 진행했습니다.",
-                    second.code
-                )
-            }
+        val saved = Prefs.model(ctx)
+        val chain = ArrayList<String>(Prefs.FALLBACK_MODELS.size + 1)
+        chain.add(saved)
+        for (m in Prefs.FALLBACK_MODELS) {
+            if (chain.none { it.equals(m, ignoreCase = true) }) chain.add(m)
         }
-        return Response(null, first.error, null, first.code)
+
+        var lastError: String? = null
+        var lastCode = 0
+        for (model in chain) {
+            val call = callModel(key, model, systemText, history)
+            if (call.error == null) {
+                if (!model.equals(saved, ignoreCase = true)) {
+                    Prefs.setModel(ctx, model)
+                    return Response(
+                        call.parts,
+                        null,
+                        "$saved 은(는) 지금 쓸 수 없어 $model 로 바꿔 진행했습니다.",
+                        call.code
+                    )
+                }
+                return Response(call.parts, null, null, call.code)
+            }
+            lastError = call.error
+            lastCode = call.code
+            if (call.code != 404 && call.code != 403) break
+        }
+        return Response(null, lastError, null, lastCode)
     }
 
     private fun callModel(
@@ -160,10 +175,12 @@ object GeminiClient {
             }
             if (names.isEmpty()) return ModelList(emptyList(), "쓸 수 있는 모델을 찾지 못했습니다.")
 
-            // Newest families first, then the current default at the very top.
+            // Newest families first, then the app's own best-first choices at the very top.
             names.sortWith(compareByDescending<String> { it })
-            names.remove(Prefs.DEFAULT_MODEL)
-            names.add(0, Prefs.DEFAULT_MODEL)
+            for (m in Prefs.MODEL_CHOICES.reversed()) {
+                names.remove(m)
+                names.add(0, m)
+            }
             return ModelList(names, null)
         } catch (e: Exception) {
             return ModelList(emptyList(), "연결 오류: ${e.message}")

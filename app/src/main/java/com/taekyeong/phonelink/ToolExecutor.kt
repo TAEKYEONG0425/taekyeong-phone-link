@@ -9,13 +9,29 @@ import org.json.JSONObject
  */
 object ToolExecutor {
 
-    class Out(val json: String, val short: String, val fatal: Boolean = false)
+    /**
+     * [shot] is the frame taken together with a screen read. The engine decides
+     * how it travels to the model; nothing else in the app sees the bytes.
+     */
+    class Out(
+        val json: String,
+        val short: String,
+        val fatal: Boolean = false,
+        val shot: ScreenShot? = null
+    )
 
     private fun err(msg: String, fatal: Boolean = false): Out =
         Out(JSONObject().put("ok", false).put("error", msg).toString(), msg, fatal)
 
     /** An answer for a call that was never run, so the turn still gets its response. */
     fun refused(msg: String): Out = err(msg, true)
+
+    /** A soft "do it differently" answer: the run keeps going. */
+    fun hint(msg: String): Out = Out(
+        JSONObject().put("ok", false).put("error", msg).put("retry", "different").toString(),
+        msg,
+        false
+    )
 
     fun execute(svc: PhoneLinkAccessibilityService, name: String, args: JSONObject): Out {
         val ctx: Context = svc.applicationContext
@@ -27,7 +43,10 @@ object ToolExecutor {
         val pkg = PhoneLinkAccessibilityService.currentPackage()
         if (FinanceGuard.isBlocked(pkg)) return err(FinanceGuard.message(), true)
 
-        if (name != "get_screen_state" && !Prefs.controlOn(ctx)) {
+        // Waiting and reading move nothing on screen, so they are allowed in
+        // view-only mode. Everything that touches the screen is not.
+        val viewOnlyAllowed = name == "get_screen_state" || name == "wait_seconds"
+        if (!viewOnlyAllowed && !Prefs.controlOn(ctx)) {
             return err("보기 전용 모드입니다. 제어를 켜야 누르거나 입력할 수 있습니다.", true)
         }
 
@@ -42,8 +61,28 @@ object ToolExecutor {
                 } catch (e: Exception) {
                     false
                 }
-                if (!okFlag) err("화면을 읽지 못했습니다. 잠금·권한을 확인해 주세요.", true)
-                else Out(json, "화면 읽기 · 항목 ${result.second.size}개")
+                if (!okFlag) {
+                    err("화면을 읽지 못했습니다. 잠금·권한을 확인해 주세요.", true)
+                } else {
+                    val shot = svc.captureForVision()
+                    val merged = if (shot == null) json else withVision(json, shot, svc)
+                    val short = "화면 읽기 · 항목 ${result.second.size}개" +
+                        (if (shot != null) " + 사진" else "")
+                    Out(merged, short, false, shot)
+                }
+            }
+
+            "wait_seconds" -> {
+                val seconds = args.optInt("seconds", 1).coerceIn(1, 5)
+                try {
+                    Thread.sleep(seconds * 1000L)
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+                Out(
+                    JSONObject().put("ok", true).put("waited", seconds).toString(),
+                    "${seconds}초 기다림 — 이제 화면을 다시 읽으세요"
+                )
             }
 
             "click_node" -> {
@@ -156,6 +195,32 @@ object ToolExecutor {
             }
 
             else -> err("허용되지 않은 도구입니다: $name", true)
+        }
+    }
+
+    /**
+     * Tells the model, inside the tool result it reads, that a picture of this
+     * same screen is attached and how the picture's pixels map onto the real
+     * screen, so a tap it measures on the image lands where it aimed.
+     */
+    private fun withVision(json: String, shot: ScreenShot, svc: PhoneLinkAccessibilityService): String {
+        return try {
+            val o = JSONObject(json)
+            val dm = svc.resources.displayMetrics
+            val v = JSONObject()
+            v.put("image", true)
+            v.put("mimeType", "image/jpeg")
+            v.put("imageW", shot.width)
+            v.put("imageH", shot.height)
+            v.put("screenW", dm.widthPixels)
+            v.put("screenH", dm.heightPixels)
+            v.put("scaleX", ScreenShotter.fmt(shot.scaleX(dm.widthPixels)))
+            v.put("scaleY", ScreenShotter.fmt(shot.scaleY(dm.heightPixels)))
+            v.put("note", ScreenShotter.mapNote(shot, dm.widthPixels, dm.heightPixels))
+            o.put("vision", v)
+            o.toString()
+        } catch (e: Exception) {
+            json
         }
     }
 }

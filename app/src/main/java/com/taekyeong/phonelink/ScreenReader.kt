@@ -18,9 +18,15 @@ data class NodeRef(
  * Turns the accessibility node tree into a compact, addressable listing.
  * Only what is visibly on screen is reported, so the AI cannot act on
  * something the owner cannot see.
+ *
+ * Every entry carries both its centre `xy` and its full `b` =
+ * [left, top, right, bottom] in real screen pixels, plus the screen size at the
+ * root. A button drawn as an image with no name still gets a rectangle, so the
+ * model can tap it either by `click_node` or by `tap_xy` at a point that is
+ * certainly inside it.
  */
 object ScreenReader {
-    private const val MAX_NODES = 140
+    private const val MAX_NODES = 350
 
     fun collect(
         root: AccessibilityNodeInfo?,
@@ -39,6 +45,7 @@ object ScreenReader {
         }
 
         val rect = Rect()
+        val screen = Rect(0, 0, screenW, screenH)
         var id = 0
 
         fun consider(node: AccessibilityNodeInfo) {
@@ -49,8 +56,11 @@ object ScreenReader {
             val interesting = text.isNotEmpty() || desc.isNotEmpty() ||
                 node.isClickable || node.isEditable || node.isScrollable || node.isCheckable
             if (!interesting) return
-            id += 1
             node.getBoundsInScreen(rect)
+            // A node whose rectangle lies entirely outside the screen is not
+            // something the owner is looking at.
+            if (rect.isEmpty || !Rect.intersects(rect, screen)) return
+            id += 1
             val label = if (text.isNotEmpty()) text else desc
             val o = JSONObject()
             o.put("id", id)
@@ -60,6 +70,7 @@ object ScreenReader {
             if (node.isEditable) o.put("editable", true)
             if (node.isScrollable) o.put("scrollable", true)
             if (node.isCheckable) o.put("checked", node.isChecked)
+            o.put("b", JSONArray().put(rect.left).put(rect.top).put(rect.right).put(rect.bottom))
             o.put("xy", JSONArray().put(rect.centerX()).put(rect.centerY()))
             nodes.put(o)
             refs.add(NodeRef(id, label, node.isClickable, node.isEditable, node))
@@ -82,6 +93,7 @@ object ScreenReader {
         out.put("package", pkg ?: "")
         out.put("screen", JSONArray().put(screenW).put(screenH))
         out.put("count", refs.size)
+        if (refs.size >= MAX_NODES) out.put("truncated", true)
         out.put("nodes", nodes)
         return Pair(out.toString(), refs)
     }

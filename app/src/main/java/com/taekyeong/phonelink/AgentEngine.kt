@@ -17,22 +17,38 @@ import org.json.JSONObject
  *
  * Turn order matters to the API. Every request carries a history where a
  * `model` turn with `functionCall` parts is followed immediately by a `user`
- * turn with exactly one `functionResponse` per call, and nothing else. Any
- * turn that breaks that pairing (a call nobody answered, an answer to a call
- * that is no longer in the history) makes every later request fail with
- * "function response turn comes immediately after a function call turn".
- * [sanitize] enforces the shape before each request and after each run.
+ * turn with exactly one `functionResponse` per call. Any turn that breaks that
+ * pairing (a call nobody answered, an answer to a call that is no longer in the
+ * history) makes every later request fail with "function response turn comes
+ * immediately after a function call turn". [sanitize] enforces the shape before
+ * each request and after each run.
+ *
+ * The model also sees pixels. A screen read carries a JPEG of the same screen,
+ * placed where the API accepts it: inside `functionResponse.parts` first
+ * (documented for Gemini 3 and later), then beside the response in the same
+ * user turn, and only if the API rejects both, not at all. The first refused
+ * shape is never tried again — the choice is saved in [Prefs.visionMode].
  */
 object AgentEngine {
-    private const val MAX_STEPS = 30
+    /** One request/answer turn is a step; a 체험단 flow needs many. */
+    private const val MAX_STEPS = 60
 
-    /** Turns kept between commands. A step is 2 turns, so this is ~20 steps. */
-    private const val MAX_TURNS = 40
+    /** Turns kept between commands. A step is 2 turns, so this is ~45 steps. */
+    private const val MAX_TURNS = 90
+
+    /** Where the screenshot rides in a request, best first. */
+    private const val VISION_IN_RESPONSE = 0
+    private const val VISION_SIBLING = 1
+    private const val VISION_TEXT = 2
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var service: PhoneLinkAccessibilityService? = null
     private val committed = ArrayList<JSONObject>()
     private var job: Job? = null
+
+    /** Last action and how many times in a row it was asked for. */
+    private var lastActionSig = ""
+    private var lastActionCount = 0
 
     @Volatile private var running = false
     @Volatile private var halt = false
@@ -112,6 +128,7 @@ object AgentEngine {
 
     private fun describe(name: String, args: JSONObject): String = when (name) {
         "get_screen_state" -> "화면 읽기"
+        "wait_seconds" -> "${args.optInt("seconds", 1)}초 기다리기"
         "click_node" -> "항목 ${args.optInt("node_id", -1)} 누르기"
         "click_by_text" -> "'${args.optString("text", "")}' 누르기"
         "tap_xy" -> "(${args.optInt("x", 0)}, ${args.optInt("y", 0)}) 누르기"
@@ -172,7 +189,7 @@ object AgentEngine {
             countParts(partsOf(turn), "functionResponse") == 0 &&
             hasText(partsOf(turn))
 
-    /** One response per call, same count, no text mixed in. */
+    /** One response per call, same count, and no loose text beside it. */
     private fun pairOk(call: JSONObject, resp: JSONObject?): Boolean {
         if (resp == null) return false
         if (!isResponseTurn(resp) || hasText(partsOf(resp))) return false
@@ -284,6 +301,88 @@ object AgentEngine {
         conv.add(content("user", JSONArray().put(JSONObject().put("text", command))))
     }
 
+    // ----------------------------------------------------------------- images
+
+    private fun imagePart(shot: ScreenShot): JSONObject =
+        JSONObject().put(
+            "inlineData",
+            JSONObject().put("mimeType", "image/jpeg").put("data", shot.base64)
+        )
+
+    private fun turnHasImage(turn: JSONObject?): Boolean {
+        val parts = partsOf(turn) ?: return false
+        for (i in 0 until parts.length()) {
+            val p = parts.optJSONObject(i) ?: continue
+            if (p.has("inlineData")) return true
+            val fr = p.optJSONObject("functionResponse") ?: continue
+            val inner = fr.optJSONArray("parts") ?: continue
+            for (j in 0 until inner.length()) {
+                if (inner.optJSONObject(j)?.has("inlineData") == true) return true
+            }
+        }
+        return false
+    }
+
+    private fun hasImages(conv: List<JSONObject>): Boolean = conv.any { turnHasImage(it) }
+
+    /** Removes every image from one turn, leaving its calls and responses intact. */
+    private fun stripImagesFrom(turn: JSONObject) {
+        val parts = turn.optJSONArray("parts") ?: return
+        val kept = JSONArray()
+        for (i in 0 until parts.length()) {
+            val p = parts.optJSONObject(i) ?: continue
+            if (p.has("inlineData")) continue
+            val fr = p.optJSONObject("functionResponse")
+            if (fr != null && fr.has("parts")) {
+                val inner = fr.optJSONArray("parts") ?: JSONArray()
+                val keptInner = JSONArray()
+                for (j in 0 until inner.length()) {
+                    val q = inner.optJSONObject(j) ?: continue
+                    if (q.has("inlineData")) continue
+                    keptInner.put(q)
+                }
+                if (keptInner.length() == 0) fr.remove("parts") else fr.put("parts", keptInner)
+            }
+            kept.put(p)
+        }
+        turn.put("parts", kept)
+    }
+
+    private fun stripImages(conv: MutableList<JSONObject>) {
+        for (t in conv) stripImagesFrom(t)
+        conv.removeAll { t -> (t.optJSONArray("parts")?.length() ?: 0) == 0 }
+    }
+
+    /**
+     * Keeps pixels only in the newest turn that has them. Older frames are what
+     * the step was about, and the node listing already carries their result;
+     * holding them all would spend context and latency for nothing.
+     */
+    private fun pruneImages(conv: MutableList<JSONObject>) {
+        var newest = -1
+        for (i in conv.indices) if (turnHasImage(conv[i])) newest = i
+        if (newest < 0) return
+        for (i in 0 until newest) {
+            if (turnHasImage(conv[i])) stripImagesFrom(conv[i])
+        }
+    }
+
+    /**
+     * The first request of a command goes out with a picture of the screen the
+     * owner is looking at, so the plan starts from what is actually there and
+     * not from a guess about the app that happens to be open.
+     */
+    private fun openingParts(svc: PhoneLinkAccessibilityService, command: String): JSONArray {
+        val parts = JSONArray().put(JSONObject().put("text", command))
+        val mode = Prefs.visionMode(svc)
+        if (mode == VISION_TEXT) return parts
+        val shot = svc.captureForVision() ?: return parts
+        val dm = svc.resources.displayMetrics
+        parts.put(imagePart(shot))
+        parts.put(JSONObject().put("text", "[지금 화면 사진] " + ScreenShotter.mapNote(shot, dm.widthPixels, dm.heightPixels)))
+        return parts
+    }
+
     // ------------------------------------------------------------------ loop
 
     private suspend fun runLoop(
@@ -295,11 +394,13 @@ object AgentEngine {
         for (t in committed) conv.add(clone(t))
         sanitizeAndTrim(conv)
 
+        var mode = Prefs.visionMode(ctx)
+        if (mode == Prefs.VISION_UNSET) mode = VISION_IN_RESPONSE
         var repairs = 0
         var steps = 0
         try {
             val guide = loadGuide(ctx)
-            conv.add(content("user", JSONArray().put(JSONObject().put("text", command))))
+            conv.add(content("user", openingParts(svc, command)))
 
             while (steps < MAX_STEPS) {
                 if (!stepAllowed(ctx)) {
@@ -312,9 +413,26 @@ object AgentEngine {
                 }
 
                 sanitizeAndTrim(conv)
+                pruneImages(conv)
                 val resp = GeminiClient.generate(ctx, guide, conv)
                 if (resp.notice != null) ui("ℹ️ ${resp.notice}")
                 if (resp.error != null) {
+                    // A 400 that comes with pictures is almost always the shape
+                    // of the image part. Step down to the next shape once, learn
+                    // it, and only then treat 400 as broken history.
+                    if (resp.code == 400 && mode != VISION_TEXT && hasImages(conv)) {
+                        mode = if (mode == VISION_IN_RESPONSE) VISION_SIBLING else VISION_TEXT
+                        Prefs.setVisionMode(ctx, mode)
+                        stripImages(conv)
+                        ui(
+                            if (mode == VISION_SIBLING) {
+                                "ℹ️ 이 모델은 사진을 응답 안에 못 넣어서 옆에 붙여 다시 보냅니다."
+                            } else {
+                                "ℹ️ 이 모델이 사진을 받지 못해 화면 글자만으로 계속합니다."
+                            }
+                        )
+                        continue
+                    }
                     // 400 almost always means the history shape is broken. Fix it
                     // and replay; if that is not enough, start the conversation
                     // over with only the owner's current command.
@@ -379,18 +497,27 @@ object AgentEngine {
                             ToolExecutor.refused("주인 입력 중이라 실행하지 않았습니다.")
                         }
                         else -> {
-                            ui("▶ " + describe(name, args))
-                            val result = try {
-                                ToolExecutor.execute(svc, name, args)
-                            } catch (e: Throwable) {
-                                ToolExecutor.refused("도구 실행 오류: ${e.message}")
+                            val repeat = noticeRepeat(name, args)
+                            if (repeat != null) {
+                                ui("   ↳ $repeat")
+                                ToolExecutor.hint(repeat)
+                            } else {
+                                ui("▶ " + describe(name, args))
+                                val result = try {
+                                    ToolExecutor.execute(svc, name, args)
+                                } catch (e: Throwable) {
+                                    ToolExecutor.refused("도구 실행 오류: ${e.message}")
+                                }
+                                ui("   ↳ " + result.short)
+                                if (result.fatal) stopped = true
+                                result
                             }
-                            ui("   ↳ " + result.short)
-                            if (result.fatal) stopped = true
-                            result
                         }
                     }
-                    responses.put(functionResponse(call, name, out))
+                    responses.put(functionResponse(call, name, out, mode))
+                    if (out.shot != null && !stopped) {
+                        if (mode == VISION_SIBLING) responses.put(imagePart(out.shot))
+                    }
                 }
                 conv.add(content("user", responses))
 
@@ -415,12 +542,40 @@ object AgentEngine {
         }
     }
 
-    private fun functionResponse(call: JSONObject, name: String, out: ToolExecutor.Out): JSONObject {
+    /**
+     * A screen tap repeated for the third time in a row is not going to work
+     * the third time either. The call is answered without being run, and the
+     * model is told to change course instead of hammering the same button.
+     */
+    private fun noticeRepeat(name: String, args: JSONObject): String? {
+        val guarded = name == "click_node" || name == "click_by_text" || name == "tap_xy"
+        if (!guarded) return null
+        val sig = name + "|" + args.toString()
+        if (sig == lastActionSig) {
+            lastActionCount++
+        } else {
+            lastActionSig = sig
+            lastActionCount = 1
+        }
+        if (lastActionCount < 3) return null
+        return "같은 동작을 이미 두 번 반복했는데 화면이 그대로입니다. 같은 버튼을 또 누르지 말고 " +
+            "다른 버튼을 찾거나 scroll·go_back·wait_seconds로 경로를 바꾸세요."
+    }
+
+    private fun functionResponse(
+        call: JSONObject,
+        name: String,
+        out: ToolExecutor.Out,
+        mode: Int
+    ): JSONObject {
         val body = JSONObject()
             .put("name", name)
             .put("response", JSONObject().put("result", out.json))
         val id = call.optString("id", "")
         if (id.isNotEmpty()) body.put("id", id)
+        if (out.shot != null && mode == VISION_IN_RESPONSE) {
+            body.put("parts", JSONArray().put(imagePart(out.shot)))
+        }
         return JSONObject().put("functionResponse", body)
     }
 }

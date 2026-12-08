@@ -26,12 +26,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Offered first; the owner can also fetch the live list or type a name. */
-    private val modelPresets = mutableListOf(
-        Prefs.DEFAULT_MODEL,
-        "gemini-2.5-pro",
-        "gemini-2.5-flash",
-        "gemini-2.0-flash"
-    )
+    private val modelPresets = Prefs.MODEL_CHOICES.toMutableList()
     private val models: MutableList<String> = ArrayList(modelPresets)
     private val minutes = listOf(5, 10, 15)
 

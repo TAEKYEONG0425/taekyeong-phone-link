@@ -117,6 +117,15 @@ object Tools {
             )
         )
 
+        arr.put(
+            fn(
+                "wait_seconds",
+                "화면이 로딩 중이거나 팝업·페이지가 바뀌는 중이면 잠칼 기다린다. 1~5초. 기다린 뒤에는 다시 get_screen_state로 화면을 읽는다.",
+                JSONObject().put("seconds", prop("INTEGER", "기다릴 초 (1~5)")),
+                listOf("seconds")
+            )
+        )
+
         arr.put(fn("go_back", "뒤로 가기.", null, emptyList()))
         arr.put(fn("go_home", "홈으로 가기.", null, emptyList()))
         return arr
