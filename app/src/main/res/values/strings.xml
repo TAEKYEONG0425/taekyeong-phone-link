@@ -1,20 +1,20 @@
 <resources>
-    <string name="app_name">금콩 링크</string>
-    <string name="service_label">금콩 링크 (폰 조작)</string>
-    <string name="service_description">금콩이 이 폰의 화면을 읽고 버튼을 누를 수 있게 합니다. 생체 해제로 연 시간 동안만 동작하고, 은행·증권·페 앱은 앱 코드가 차단합니다. 무료 체험단·이벤트·리뷰는 차단하지 않습니다.</string>
+    <string name="app_name">링콩</string>
+    <string name="service_label">링콩 (폰 조작)</string>
+    <string name="service_description">링콩이 이 폰의 화면을 읽고 버튼을 누를 수 있게 합니다. 접근성이 켜져 있는 동안 계속 동작하고, 헤더의 ⏸를 눌렀을 때만 쉽니다. 은행·증권·카드·페이 앱은 앱 코드가 차단하고, 무료 체험단·이벤트·리뷰는 차단하지 않습니다.</string>
 
-    <string name="status_locked">잠김</string>
+    <string name="status_locked">일시정지</string>
     <string name="hint_api_key">Gemini API 키 (AIza…)</string>
     <string name="save">저장</string>
     <string name="unlock">생체 해제 (지문)</string>
-    <string name="stop">즉시 정지</string>
+    <string name="stop">일시정지</string>
     <string name="open_accessibility">접근성 설정 열기</string>
     <string name="open_overlay">다른 앱 위 표시 권한</string>
-    <string name="bubble_on">버블 띄우기</string>
-    <string name="bubble_off">버블 끄기</string>
-    <string name="hint_model_custom">모델명 직접 입력 (예: gemini-3.5-flash-lite)</string>
+    <string name="bubble_on">루미 띄우기</string>
+    <string name="bubble_off">루미 숨기기</string>
+    <string name="hint_model_custom">모델명 직접 입력 (예: gemini-4-hydrogen)</string>
     <string name="load_models">사용 가능한 모델 불러오기</string>
-    <string name="model_hint">기본값 gemini-3.5-flash-lite · gemini-2.5-flash는 신규 사용자에게 제공이 끊겨 선택하면 자동으로 3.5-flash-lite로 바뀝니다.</string>
+    <string name="model_hint">기본값 gemini-4-hydrogen · gemini-2.5-flash는 신규 사용자에게 제공이 끊겨 선택하면 자동으로 바뀝니다.</string>
     <string name="eye_on">눈 (화면 보기)</string>
     <string name="control_on">제어 (누르기·입력)</string>
 </resources>

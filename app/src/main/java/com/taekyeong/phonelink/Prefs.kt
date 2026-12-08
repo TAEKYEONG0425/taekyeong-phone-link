@@ -6,6 +6,10 @@ import android.content.SharedPreferences
 /**
  * All local settings. The Gemini API key never leaves the device except in
  * requests to the Gemini endpoint the owner configured.
+ *
+ * v4.0.0 has no clocks and no fingerprints: the assistant stays awake as long
+ * as the accessibility service is on, and the only switch that stops it is the
+ * owner's own ⏸ 일시정지. The keys of the old unlock window are gone.
  */
 object Prefs {
     private const val FILE = "phone_link_prefs"
@@ -95,19 +99,22 @@ object Prefs {
     }
 
     /**
-     * A window of 5, 10, 15 or 60 minutes was the old set. A session that ends
-     * in the middle of an errand is the complaint this fixes, so every value
-     * under half an hour is raised once. 0 already means "keep until I lock"
-     * and is left alone.
+     * v4 dropped the unlock timer and the fingerprint gate entirely. A phone
+     * that was stopped or left locked by the old version starts awake, because
+     * the owner's everyday state is "always on"; the ⏸ button is the only way
+     * it sleeps now. The old timing keys are removed so nothing can read them.
      */
     private fun migrateUnlock(c: Context) {
         val s = sp(c)
-        if (s.getBoolean("unlock_migrated_v4", false)) return
-        val saved = s.getInt("unlock_minutes", DEFAULT_UNLOCK_MINUTES)
-        val target = if (saved in 1 until DEFAULT_UNLOCK_MINUTES) DEFAULT_UNLOCK_MINUTES else saved
+        if (s.getBoolean("paused_migrated_v5", false)) return
         s.edit()
-            .putInt("unlock_minutes", target)
-            .putBoolean("unlock_migrated_v4", true)
+            .putBoolean("paused", false)
+            .putBoolean("paused_migrated_v5", true)
+            .remove("unlock_minutes")
+            .remove("unlock_until")
+            .remove("stopped")
+            .remove("eye_on")
+            .remove("control_on")
             .apply()
     }
 
@@ -129,35 +136,28 @@ object Prefs {
 
     fun setVisionMode(c: Context, v: Int) = sp(c).edit().putInt("vision_mode", v).apply()
 
-    /** Half an hour by default; 0 means "keep until the owner locks". */
-    const val DEFAULT_UNLOCK_MINUTES = 30
+    // ------------------------------------------------------------- 일시정지
 
-    fun unlockMinutes(c: Context): Int = sp(c).getInt("unlock_minutes", DEFAULT_UNLOCK_MINUTES)
-    fun setUnlockMinutes(c: Context, v: Int) = sp(c).edit().putInt("unlock_minutes", v).apply()
+    /** True only while the owner pressed ⏸. There is no timer behind this. */
+    fun isPaused(c: Context): Boolean = sp(c).getBoolean("paused", false)
+    fun setPaused(c: Context, v: Boolean) = sp(c).edit().putBoolean("paused", v).apply()
 
-    fun unlockUntil(c: Context): Long = sp(c).getLong("unlock_until", 0L)
-    fun setUnlockUntil(c: Context, v: Long) = sp(c).edit().putLong("unlock_until", v).apply()
-
-    fun eyeOn(c: Context): Boolean = sp(c).getBoolean("eye_on", false)
-    fun setEyeOn(c: Context, v: Boolean) = sp(c).edit().putBoolean("eye_on", v).apply()
-
-    fun controlOn(c: Context): Boolean = sp(c).getBoolean("control_on", false)
-    fun setControlOn(c: Context, v: Boolean) = sp(c).edit().putBoolean("control_on", v).apply()
-
-    fun stopped(c: Context): Boolean = sp(c).getBoolean("stopped", false)
-    fun setStopped(c: Context, v: Boolean) = sp(c).edit().putBoolean("stopped", v).apply()
+    // ------------------------------------------------------------- 펫
 
     fun bubbleOn(c: Context): Boolean = sp(c).getBoolean("bubble_on", true)
     fun setBubbleOn(c: Context, v: Boolean) = sp(c).edit().putBoolean("bubble_on", v).apply()
 
-    // ------------------------------------------------------- 태경비서방 연동
+    /** Whether Lumi wanders to empty parts of the screen while idle. */
+    fun petWalk(c: Context): Boolean = sp(c).getBoolean("pet_walk", true)
+    fun setPetWalk(c: Context, v: Boolean) = sp(c).edit().putBoolean("pet_walk", v).apply()
+
+    // ------------------------------------------------------- 태경비서실 연동
 
     /**
-     * The 태경비서 room this app can read. Address and room code are ordinary
-     * coordinates and stay here as defaults; the room key is a credential and
-     * never appears in the source of this public repository — the owner pastes
-     * it into the settings screen, where it lands in SharedPreferences on this
-     * phone only.
+     * The office this app opens. The address is an ordinary coordinate and
+     * stays here as a default; the room key is a credential and never appears
+     * in the source of this public repository — the owner pastes it into the
+     * settings screen, where it lands in SharedPreferences on this phone only.
      */
     const val OFFICE_BASE_DEFAULT = "https://taekyeong-office.xorud8584000.workers.dev"
     const val OFFICE_ROOM_DEFAULT = "nzUwvAgFXRMC"
@@ -178,6 +178,12 @@ object Prefs {
         .putString("office_room", v.trim().ifEmpty { OFFICE_ROOM_DEFAULT })
         .apply()
 
+    /** A full link the owner typed in settings, opened as-is in the main WebView. */
+    fun officeLink(c: Context): String = sp(c).getString("office_link", "") ?: ""
+
+    fun setOfficeLink(c: Context, v: String) =
+        sp(c).edit().putString("office_link", v.trim()).apply()
+
     /** Only the parsed `amk_…` key is stored, never the pasted link around it. */
     fun officeKey(c: Context): String = sp(c).getString("office_key", "") ?: ""
 
@@ -189,6 +195,10 @@ object Prefs {
     /** Where this phone stopped reading the room; 0 means it never read it. */
     fun officeSince(c: Context): Long = sp(c).getLong("office_since", 0L)
     fun setOfficeSince(c: Context, v: Long) = sp(c).edit().putLong("office_since", v).apply()
+
+    /** The pet's own cursor for new room posts; it never moves the AI's one. */
+    fun officePeekSince(c: Context): Long = sp(c).getLong("office_peek_since", 0L)
+    fun setOfficePeekSince(c: Context, v: Long) = sp(c).edit().putLong("office_peek_since", v).apply()
 
     /** This participant's own name in the room, so the panel can mark its lines. */
     fun officeMe(c: Context): String = sp(c).getString("office_me", "") ?: ""
@@ -221,10 +231,10 @@ object Prefs {
 
     // --------------------------------------------------------- 패널 표시 설정
 
-    /** Chat panel opacity, 0.30–1.00, applied live and kept between opens. */
-    fun panelAlpha(c: Context): Float = sp(c).getFloat("panel_alpha", 1f).coerceIn(0.3f, 1f)
+    /** Chat panel opacity, 0.55–1.00, applied live and kept between opens. */
+    fun panelAlpha(c: Context): Float = sp(c).getFloat("panel_alpha", 1f).coerceIn(0.55f, 1f)
     fun setPanelAlpha(c: Context, v: Float) =
-        sp(c).edit().putFloat("panel_alpha", v.coerceIn(0.3f, 1f)).apply()
+        sp(c).edit().putFloat("panel_alpha", v.coerceIn(0.55f, 1f)).apply()
 
     /** Height of the message area in dp; 0 means "use the screen-ratio default". */
     fun panelLogDp(c: Context): Int = sp(c).getInt("panel_log_dp", 0).coerceIn(0, 900)

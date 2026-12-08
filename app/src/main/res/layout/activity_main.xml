@@ -1,371 +1,468 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/bg"
-    android:fillViewport="true">
+    android:background="#FFFFFF">
 
+    <!-- 메인: 얇은 헤더 + 태경 비서실 웹 -->
     <LinearLayout
+        android:id="@+id/mainRoot"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="vertical"
-        android:padding="20dp">
+        android:layout_height="match_parent"
+        android:orientation="vertical">
 
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="금콩 링크"
-            android:textColor="@color/text"
-            android:textSize="26sp"
-            android:textStyle="bold" />
-
-        <TextView
+        <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
-            android:text="폰을 직접 보고 누르는 AI 비서 · Gemini 직결"
-            android:textColor="@color/text_dim"
-            android:textSize="13sp" />
+            android:layout_height="54dp"
+            android:background="#FFFFFF"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="14dp"
+            android:paddingEnd="10dp">
 
-        <TextView
-            android:id="@+id/tvStatus"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
-            android:background="@color/card"
-            android:padding="14dp"
-            android:text="상태 확인 중…"
-            android:textColor="@color/primary"
-            android:textSize="15sp"
-            android:textStyle="bold" />
+            <View
+                android:id="@+id/headerDot"
+                android:layout_width="8dp"
+                android:layout_height="8dp"
+                android:layout_marginEnd="7dp"
+                android:background="@drawable/bg_dot_green" />
 
-        <TextView
-            android:id="@+id/tvGuard"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:background="@color/card"
-            android:padding="12dp"
-            android:text="금융 가드 확인 중…"
-            android:textColor="@color/danger"
-            android:textSize="13sp"
-            android:textStyle="bold" />
+            <TextView
+                android:id="@+id/tvTitle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="링콩 · 태경 비서실"
+                android:textColor="#0F172A"
+                android:textSize="15sp"
+                android:textStyle="bold" />
 
-        <TextView
-            android:id="@+id/tvGuardLog"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:background="@color/card"
-            android:padding="12dp"
-            android:text="아직 차단한 기록이 없습니다."
-            android:textColor="@color/text_dim"
-            android:textSize="11sp" />
+            <View
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
 
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="18dp"
-            android:text="1. AI 연결"
-            android:textColor="@color/text"
-            android:textSize="15sp"
-            android:textStyle="bold" />
+            <TextView
+                android:id="@+id/tvCost"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_pill_blue"
+                android:paddingStart="9dp"
+                android:paddingTop="4dp"
+                android:paddingEnd="9dp"
+                android:paddingBottom="4dp"
+                android:text="오늘 ₩0"
+                android:textColor="#3B82F6"
+                android:textSize="11sp" />
 
-        <EditText
-            android:id="@+id/etApiKey"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:background="@color/card"
-            android:hint="@string/hint_api_key"
-            android:inputType="text"
-            android:minHeight="48dp"
-            android:padding="12dp"
-            android:textColor="@color/text"
-            android:textColorHint="@color/text_dim"
-            android:textSize="14sp" />
+            <TextView
+                android:id="@+id/btnPause"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:layout_marginEnd="4dp"
+                android:background="@drawable/bg_pill_soft"
+                android:gravity="center"
+                android:text="⏸"
+                android:textColor="#0F172A"
+                android:textSize="14sp" />
 
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:text="모델"
-            android:textColor="@color/text_dim"
-            android:textSize="13sp" />
+            <TextView
+                android:id="@+id/btnSettings"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:background="@drawable/bg_pill_soft"
+                android:gravity="center"
+                android:text="⚙️"
+                android:textSize="14sp" />
+        </LinearLayout>
 
-        <Spinner
-            android:id="@+id/spModel"
+        <View
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:background="@color/card"
-            android:minHeight="48dp" />
+            android:layout_height="1dp"
+            android:background="#E2E8F0" />
 
-        <EditText
-            android:id="@+id/etModelCustom"
+        <WebView
+            android:id="@+id/webMain"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:background="@color/card"
-            android:hint="@string/hint_model_custom"
-            android:inputType="text"
-            android:minHeight="48dp"
-            android:padding="12dp"
-            android:textColor="@color/text"
-            android:textColorHint="@color/text_dim"
-            android:textSize="14sp"
-            android:visibility="gone" />
-
-        <Button
-            android:id="@+id/btnModels"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:backgroundTint="@color/card"
-            android:text="@string/load_models"
-            android:textColor="@color/text"
-            android:textSize="13sp" />
-
-        <TextView
-            android:id="@+id/tvModelHint"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:text="@string/model_hint"
-            android:textColor="@color/text_dim"
-            android:textSize="11sp" />
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
-            android:text="해제 시간 (생체 인증 후 이 시간만 조작 · 기본 30분)"
-            android:textColor="@color/text_dim"
-            android:textSize="13sp" />
-
-        <Spinner
-            android:id="@+id/spMinutes"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:background="@color/card"
-            android:minHeight="48dp" />
-
-        <Button
-            android:id="@+id/btnSave"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:backgroundTint="@color/primary"
-            android:text="@string/save"
-            android:textColor="@color/primary_dark" />
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="22dp"
-            android:text="2. 잠금 해제 · 권한"
-            android:textColor="@color/text"
-            android:textSize="15sp"
-            android:textStyle="bold" />
-
-        <Button
-            android:id="@+id/btnUnlock"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:backgroundTint="@color/accent"
-            android:text="@string/unlock"
-            android:textColor="@color/primary_dark" />
-
-        <Button
-            android:id="@+id/btnStop"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:backgroundTint="@color/danger"
-            android:text="@string/stop"
-            android:textColor="#FFFFFF" />
-
-        <Button
-            android:id="@+id/btnAccessibility"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:backgroundTint="@color/card"
-            android:text="@string/open_accessibility"
-            android:textColor="@color/text" />
-
-        <Button
-            android:id="@+id/btnOverlay"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:backgroundTint="@color/card"
-            android:text="@string/open_overlay"
-            android:textColor="@color/text" />
-
-        <Button
-            android:id="@+id/btnBubble"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:backgroundTint="@color/card"
-            android:text="@string/bubble_on"
-            android:textColor="@color/text" />
-
-        <Button
-            android:id="@+id/btnMic"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:backgroundTint="@color/card"
-            android:text="🎤 마이크 권한 (음성 입력)"
-            android:textColor="@color/text" />
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="22dp"
-            android:text="3. 눈(보기) / 제어"
-            android:textColor="@color/text"
-            android:textSize="15sp"
-            android:textStyle="bold" />
-
-        <Switch
-            android:id="@+id/swEye"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:padding="6dp"
-            android:text="@string/eye_on"
-            android:textColor="@color/text"
-            android:textSize="14sp" />
-
-        <Switch
-            android:id="@+id/swControl"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:padding="6dp"
-            android:text="@string/control_on"
-            android:textColor="@color/text"
-            android:textSize="14sp" />
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="22dp"
-            android:text="4. 태경비서방 연동"
-            android:textColor="@color/text"
-            android:textSize="15sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:text="방에 올린 미신청 목록을 AI가 읽어 옵니다. 방 열쇠는 이 폰에만 저장되고 앱 코드·공개 저장소에는 들어가지 않습니다. 열쇠가 없어도 폰 조작은 그대로 됩니다."
-            android:textColor="@color/text_dim"
-            android:textSize="12sp" />
-
-        <EditText
-            android:id="@+id/etOfficeBase"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:background="@color/card"
-            android:hint="비서실 주소"
-            android:inputType="textUri"
-            android:minHeight="48dp"
-            android:padding="12dp"
-            android:textColor="@color/text"
-            android:textColorHint="@color/text_dim"
-            android:textSize="13sp" />
-
-        <EditText
-            android:id="@+id/etOfficeRoom"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:background="@color/card"
-            android:hint="방 코드"
-            android:inputType="text"
-            android:minHeight="48dp"
-            android:padding="12dp"
-            android:textColor="@color/text"
-            android:textColorHint="@color/text_dim"
-            android:textSize="13sp" />
-
-        <EditText
-            android:id="@+id/etOfficeKey"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:background="@color/card"
-            android:hint="방 열쇠 amk_… 또는 초대링크(#k=…)"
-            android:inputType="textPassword"
-            android:minHeight="48dp"
-            android:padding="12dp"
-            android:textColor="@color/text"
-            android:textColorHint="@color/text_dim"
-            android:textSize="13sp" />
-
-        <Button
-            android:id="@+id/btnOfficeSave"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:backgroundTint="@color/accent"
-            android:text="연동 저장"
-            android:textColor="@color/primary_dark" />
-
-        <Button
-            android:id="@+id/btnOfficeTest"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:backgroundTint="@color/card"
-            android:text="연결 확인"
-            android:textColor="@color/text" />
-
-        <TextView
-            android:id="@+id/tvUsage"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="22dp"
-            android:background="@color/card"
-            android:padding="14dp"
-            android:text="📊 Gemini API 사용량 · 예상 금액"
-            android:textColor="@color/text"
-            android:textSize="12sp" />
-
-        <Button
-            android:id="@+id/btnUsageReset"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:backgroundTint="@color/card"
-            android:text="사용량 기록 초기화"
-            android:textColor="@color/text_dim"
-            android:textSize="12sp" />
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="22dp"
-            android:background="@color/card"
-            android:padding="14dp"
-            android:text="사용법\n1) Gemini API 키를 넣고 저장\n2) 접근성 설정에서 '금콩 링크'를 켜기\n3) '다른 앱 위에 표시' 권한 허용\n4) 생체 해제 → 눈/제어 켜기\n5) 노란 버블을 눌러 명령 입력\n\n정지 버튼을 누르면 AI는 스스로 풀 수 없습니다. 재개는 폰 주인(생체 해제)만 가능합니다. 앱 코드가 막는 것은 은행·증권·페이 앱 같은 금융 앱입니다. 무료 체험단·이벤트·리뷰 작성은 막지 않고, 실제 돈이 나가는 유료 결제만 하지 않습니다."
-            android:textColor="@color/text_dim"
-            android:textSize="12sp" />
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="18dp"
-            android:text="v3.2.0 · taekyeong-phone-link"
-            android:textColor="@color/text_dim"
-            android:textSize="11sp" />
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:background="#FFFFFF" />
     </LinearLayout>
-</ScrollView>
+
+    <!-- 설정 패널 -->
+    <ScrollView
+        android:id="@+id/settingsPanel"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#FFFFFF"
+        android:fillViewport="true"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingStart="18dp"
+            android:paddingTop="14dp"
+            android:paddingEnd="18dp"
+            android:paddingBottom="26dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="설정"
+                    android:textColor="#0F172A"
+                    android:textSize="20sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnSettingsClose"
+                    android:layout_width="38dp"
+                    android:layout_height="38dp"
+                    android:background="@drawable/bg_pill_soft"
+                    android:gravity="center"
+                    android:text="×"
+                    android:textColor="#0F172A"
+                    android:textSize="18sp" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/tvStatus"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:background="@drawable/bg_card"
+                android:padding="14dp"
+                android:text="상태 확인 중…"
+                android:textColor="#0F172A"
+                android:textSize="12.5sp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="20dp"
+                android:text="1. 접근성 · 권한"
+                android:textColor="#0F172A"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnAccessibility"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:backgroundTint="#F1F5F9"
+                    android:text="@string/open_accessibility"
+                    android:textColor="#0F172A"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/btnOverlay"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:backgroundTint="#F1F5F9"
+                    android:text="@string/open_overlay"
+                    android:textColor="#0F172A"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="20dp"
+                android:text="2. Gemini API"
+                android:textColor="#0F172A"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <EditText
+                android:id="@+id/etApiKey"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/bg_input"
+                android:hint="@string/hint_api_key"
+                android:inputType="text"
+                android:minHeight="46dp"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:textColor="#0F172A"
+                android:textColorHint="#94A3B8"
+                android:textSize="13sp" />
+
+            <Spinner
+                android:id="@+id/spModel"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:background="@drawable/bg_input"
+                android:minHeight="46dp" />
+
+            <EditText
+                android:id="@+id/etModelCustom"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:background="@drawable/bg_input"
+                android:hint="@string/hint_model_custom"
+                android:inputType="text"
+                android:minHeight="46dp"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:textColor="#0F172A"
+                android:textColorHint="#94A3B8"
+                android:textSize="13sp"
+                android:visibility="gone" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnModels"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:backgroundTint="#F1F5F9"
+                    android:text="@string/load_models"
+                    android:textColor="#0F172A"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/btnSave"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:backgroundTint="#3B82F6"
+                    android:text="@string/save"
+                    android:textColor="#FFFFFF"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="20dp"
+                android:text="3. 태경비서실"
+                android:textColor="#0F172A"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:text="방 링크를 넣으면 앱을 열 때 그 방이 바로 뜹니다. 방 열쇠는 이 폰에만 저장되고 앱 코드·공개 저장소에는 들어가지 않습니다."
+                android:textColor="#64748B"
+                android:textSize="11sp" />
+
+            <EditText
+                android:id="@+id/etOfficeLink"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/bg_input"
+                android:hint="비서실 주소 또는 방 링크 (비우면 기본 주소)"
+                android:inputType="textUri"
+                android:minHeight="46dp"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:textColor="#0F172A"
+                android:textColorHint="#94A3B8"
+                android:textSize="12.5sp" />
+
+            <EditText
+                android:id="@+id/etOfficeRoom"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:background="@drawable/bg_input"
+                android:hint="방 코드"
+                android:inputType="text"
+                android:minHeight="46dp"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:textColor="#0F172A"
+                android:textColorHint="#94A3B8"
+                android:textSize="12.5sp" />
+
+            <EditText
+                android:id="@+id/etOfficeKey"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:background="@drawable/bg_input"
+                android:hint="방 열쇠 amk_… 또는 초대링크(#k=…)"
+                android:inputType="textPassword"
+                android:minHeight="46dp"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:textColor="#0F172A"
+                android:textColorHint="#94A3B8"
+                android:textSize="12.5sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnOfficeSave"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:backgroundTint="#3B82F6"
+                    android:text="연동 저장"
+                    android:textColor="#FFFFFF"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/btnOfficeTest"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:backgroundTint="#F1F5F9"
+                    android:text="연결 확인"
+                    android:textColor="#0F172A"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="20dp"
+                android:text="4. 루미"
+                android:textColor="#0F172A"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <Switch
+                android:id="@+id/swPetWalk"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/bg_card"
+                android:padding="12dp"
+                android:text="펫 산책 (빈 곳으로 천천히 이동)"
+                android:textColor="#0F172A"
+                android:textSize="13sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnBubble"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:backgroundTint="#F1F5F9"
+                    android:text="@string/bubble_on"
+                    android:textColor="#0F172A"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/btnMic"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:backgroundTint="#F1F5F9"
+                    android:text="🎤 마이크 권한"
+                    android:textColor="#0F172A"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="20dp"
+                android:text="5. Gemini API 사용량 · 예상 금액"
+                android:textColor="#0F172A"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvUsage"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/bg_card"
+                android:padding="14dp"
+                android:text="📊 Gemini API 사용량 · 예상 금액"
+                android:textColor="#0F172A"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/btnUsageReset"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:backgroundTint="#F1F5F9"
+                android:text="사용량 기록 초기화"
+                android:textColor="#64748B"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/tvGuard"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="20dp"
+                android:background="@drawable/bg_card"
+                android:padding="12dp"
+                android:text="금융 가드 확인 중…"
+                android:textColor="#EF4444"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvGuardLog"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:background="@drawable/bg_card"
+                android:padding="12dp"
+                android:text="아직 차단한 기록이 없습니다."
+                android:textColor="#64748B"
+                android:textSize="11sp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="18dp"
+                android:text="링콩은 접근성이 켜져 있는 동안 항상 활성 상태입니다. 시간 제한과 지문 잠금은 없어졌고, 쉬게 하려면 헤더의 ⏸를 누르면 됩니다. 화면이 꺼지면 배터리를 아끼려고 루미의 움직임과 방 확인만 멈춥니다. 은행·증권·카드·페이 앱은 계속 차단합니다."
+                android:textColor="#64748B"
+                android:textSize="11sp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:text="v4.0.0 · taekyeong-phone-link"
+                android:textColor="#94A3B8"
+                android:textSize="10.5sp" />
+        </LinearLayout>
+    </ScrollView>
+</FrameLayout>

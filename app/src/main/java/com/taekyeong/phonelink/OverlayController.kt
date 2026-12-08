@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -12,80 +13,83 @@ import android.text.InputType
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
+import android.webkit.WebView
 import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import java.util.Random
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
- * Everything the owner sees floating over other apps:
- *  - the "금콩 보는 중 👀" badge while the screen is being read,
- *  - the minimi bubble (the SD robot) that opens the chat,
- *  - the chat panel itself: mode switch, progress, the room, the command input
- *    and the 🎤 voice button.
+ * Everything the owner sees floating over other apps, in the v4.0.0 look
+ * (후보 A · 모던 클린 미니멀):
  *
- * The bubble is also the quick-lock gesture: drag it to the bottom of the
- * screen and the app locks immediately. Its corner dot says at a glance what
- * the app is doing — green = eye on / unlocking, grey = idle, red = blocked.
+ *  - 루미(Lumi Orb): a transparent WebView drawn with WebGL2 — a glass marble
+ *    with an aurora core, two light rings and glowing eyes. It bobs when idle,
+ *    wanders to empty parts of the screen, spins up while the AI works, and
+ *    dims to a slow breath when the owner pauses.
+ *  - a white pet note above it when a new room post, a finished errand, an
+ *    error or a stop needs saying while the chat is closed.
+ *  - the chat panel: 🤖 AI | 🏢 비서실 segmented switch, ⏸ 일시정지, ×, and
+ *    clean message bubbles. No command chips.
  *
- * The panel speaks to one of two places:
- *  - 🤖 제미나이: the phone-controlling AI ([AgentEngine]), as before.
- *  - 🏢 태경비서방: the room, read through [OfficeClient]. A line is posted only
- *    when the owner types it and presses 보내기 — the room's send confirmation
- *    stays inside [OfficeClient]'s memory and no tool call can reach it.
+ * The panel talks to one of two places:
+ *  - 🤖 AI: [AgentEngine], the phone-controlling assistant.
+ *  - 🏢 비서실: the room, read through [OfficeClient]. A line is posted only
+ *    when the owner types it and presses 보내기.
  */
 class OverlayController(private val svc: AccessibilityService) {
 
     private val ctx: Context = svc.applicationContext
     private val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val main = Handler(Looper.getMainLooper())
+    private val random = Random()
+
+    // ------------------------------------------------------------------ views
 
     private var badge: TextView? = null
+
     private var bubble: FrameLayout? = null
-    private var bubbleDot: View? = null
+    private var petWeb: WebView? = null
+    private var petParams: WindowManager.LayoutParams? = null
+
+    private var toastView: LinearLayout? = null
+    private var toastParams: WindowManager.LayoutParams? = null
+
     private var panel: LinearLayout? = null
-    private var logView: TextView? = null
+    private var messagesBox: LinearLayout? = null
+    private var scrollRef: ScrollView? = null
     private var statusView: TextView? = null
     private var inputView: EditText? = null
-    private var scrollRef: ScrollView? = null
-    private var scrollParams: LinearLayout.LayoutParams? = null
-    private var chipsRow: HorizontalScrollView? = null
-    private var geminiChip: TextView? = null
-    private var officeChip: TextView? = null
-    private var eyeBtn: TextView? = null
-    private var micBtn: TextView? = null
-    private var alphaLabel: TextView? = null
-    private var seek: SeekBar? = null
-    private var sendBtn: TextView? = null
+    private var pauseBtn: TextView? = null
+    private var aiTab: TextView? = null
+    private var officeTab: TextView? = null
 
     /** AI conversation lines, kept across panel sessions. */
-    private val lines = ArrayList<String>()
+    private class Line(val kind: Int, val who: String, val text: String)
+
+    private val lines = ArrayList<Line>()
 
     /** Room lines as shown in 🏢 mode: message id → rendered bubble. */
-    private val officeItems = ArrayList<Pair<Long, String>>()
+    private val officeItems = ArrayList<Pair<Long, Line>>()
     private var officeNote: String = ""
     private var roomName: String = ""
     private var mode: String = "gemini"
 
     private var polling = false
-    private var expandedLogDp = 0
-    private var collapsed = false
+    private var screenOn = true
+    private var petState: String = "idle"
 
-    /**
-     * What the assistant is doing right now, shown in the status bar only. The
-     * chat is kept for the owner's words and the assistant's answers, so this
-     * line is where `화면 보는 중…` or `'체험단' 누르는 중…` appears and expires.
-     */
+    /** What the assistant is doing right now, shown in the status bar only. */
     @Volatile private var progressText: String? = null
 
     private val progressClear = Runnable {
@@ -99,33 +103,21 @@ class OverlayController(private val svc: AccessibilityService) {
     /** Window flags saved for the instant of a gesture, keyed by view. */
     private val touchHidden = LinkedHashMap<View, Int>()
 
+    // ------------------------------------------------------------- 후보 A 색
+
+    private val C_BG = "#FFFFFF"
+    private val C_SOFT = "#F8FAFC"
+    private val C_LINE = "#E2E8F0"
+    private val C_INK = "#0F172A"
+    private val C_MUTED = "#64748B"
+    private val C_BLUE = "#3B82F6"
+    private val C_BLUE_SOFT = "#EFF6FF"
+    private val C_PILL = "#F1F5F9"
+    private val C_GREEN = "#22C55E"
+    private val C_AMBER = "#F59E0B"
+    private val C_RED = "#EF4444"
+
     private fun dp(v: Int): Int = (v * ctx.resources.displayMetrics.density).toInt()
-
-    private val COLOR_BG = "#F20B1220"
-    private val COLOR_CARD = "#FF141F33"
-    private val COLOR_TEXT = "#E7EEF8"
-    private val COLOR_DIM = "#93A4BF"
-    private val COLOR_TEAL = "#2DD4BF"
-    private val COLOR_YELLOW = "#FFD54A"
-    private val COLOR_DANGER = "#FF6B6B"
-    private val COLOR_GREEN = "#3DDC84"
-    private val COLOR_GREY = "#8A97AD"
-
-    /**
-     * The owner's everyday work, one press away. Each chip sends its sentence
-     * straight to the AI; a long press only fills the input box so it can be
-     * edited before sending.
-     */
-    private val presetChips: List<Pair<String, String>> = listOf(
-        "📋 방 목록 신청" to
-            "먼저 fetch_office_messages로 태경비서방의 최근 미신청 목록을 읽어와. 거기 적힌 상품들(카카오 선물하기 또는 무신사)을 확인해서, 지금 열린 앱에서 그 목록에 있는 미신청 상품들만 골라 차례대로 신청해 줘. 유료 결제는 멈춰.",
-        "🎁 카톡 체험단" to
-            "지금 화면에서 아직 신청 안 한 체험단 상품 하나 눌러서 들어가. 옵션 첫 번째 거 고르고 기본 배송지로 신청 완료까지 진행해. 0원이 아니면 멈춰. 끝나면 다음 상품도 이어서 해.",
-        "👕 무신사 체험단" to
-            "지금 화면에서 신청 가능한 무신사 체험단 상품 눌러서 옵션(상의 110/2XL 또는 가장 큰 사이즈, 하의 34/XL, 신발 285/280, 화장품 21호, 기타 첫 옵션) 고르고 기본 배송지로 신청 완료해. 끝나면 다음 상품 이어서 해.",
-        "✅ 이 상품 신청" to
-            "지금 보이는 상품 화면에서 신청하기 누르고 옵션 선택 후 기본 배송지로 신청 완료해. 돈 나가는 결제면 멈춰."
-    )
 
     private fun screenWidth(): Int = ctx.resources.displayMetrics.widthPixels
 
@@ -136,6 +128,13 @@ class OverlayController(private val svc: AccessibilityService) {
         val id = ctx.resources.getIdentifier("status_bar_height", "dimen", "android")
         val h = if (id > 0) ctx.resources.getDimensionPixelSize(id) else 0
         return if (h > 0) h else dp(24)
+    }
+
+    /** Height of the navigation bar, so the pet never wanders under it. */
+    private fun navBarHeight(): Int {
+        val id = ctx.resources.getIdentifier("navigation_bar_height", "dimen", "android")
+        val h = if (id > 0) ctx.resources.getDimensionPixelSize(id) else 0
+        return if (h > 0) h else dp(20)
     }
 
     private fun toast(msg: String) {
@@ -151,26 +150,39 @@ class OverlayController(private val svc: AccessibilityService) {
         }
     }
 
+    private fun pill(fill: String, radiusDp: Int): GradientDrawable {
+        val r = dp(radiusDp).toFloat()
+        return GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(
+            Color.parseColor(fill), Color.parseColor(fill)
+        )).apply {
+            cornerRadii = floatArrayOf(r, r, r, r, r, r, r, r)
+        }
+    }
+
     // ------------------------------------------------------------------ setup
 
     fun attach() {
         if (!Settings.canDrawOverlays(ctx)) return
         if (Prefs.bubbleOn(ctx)) showBubble(true)
+        startRoomWatch()
     }
 
     fun detach() {
         main.post {
             stopPolling()
+            main.removeCallbacks(roomWatch)
+            main.removeCallbacks(roam)
             VoiceInput.stop()
             removeView(bubble).also { bubble = null }
             removeView(panel).also { panel = null }
             removeView(badge).also { badge = null }
-            logView = null
+            removeView(toastView).also { toastView = null }
+            petWeb = null
+            petParams = null
+            messagesBox = null
             statusView = null
             inputView = null
             scrollRef = null
-            scrollParams = null
-            main.removeCallbacks(dotTick)
         }
     }
 
@@ -206,22 +218,17 @@ class OverlayController(private val svc: AccessibilityService) {
         }
     }
 
-    /**
-     * Takes the badge, the bubble and the chat panel out of the picture just
-     * before the screen is captured, so the AI reads the app underneath and not
-     * our own window. Each view's own visibility is remembered.
-     */
+    /** Takes the pet, its note and the panel out of the picture for a capture. */
     fun hideForCapture() {
         onMainNow {
             captureHidden.clear()
-            for (v in listOfNotNull(badge, bubble, panel)) {
+            for (v in listOfNotNull(badge, bubble, panel, toastView)) {
                 captureHidden[v] = v.visibility
                 v.visibility = View.INVISIBLE
             }
         }
     }
 
-    /** Puts every hidden view back the way the owner left it. */
     fun showAfterCapture() {
         if (captureHidden.isEmpty()) return
         onMainNow {
@@ -233,19 +240,15 @@ class OverlayController(private val svc: AccessibilityService) {
     // -------------------------------------------------------- gesture hiding
 
     /**
-     * Makes our windows not-touchable for the instant of a tap, swipe or drag.
-     *
-     * The panel floats above the app, so a gesture whose point lands on it is
-     * delivered to the panel and never reaches the app underneath — the AI
-     * presses and nothing happens. For the length of the gesture the badge, the
-     * bubble and the panel are flagged `FLAG_NOT_TOUCHABLE`; touches then fall
-     * straight through to whatever is below. Nothing is hidden visually and
-     * nothing is removed, so the owner sees no flicker.
+     * Makes our windows not-touchable for the instant of a tap, swipe or drag,
+     * so the press reaches the app underneath instead of the floating pet.
+     * Each window is put back exactly as it was, and a safety restore is queued
+     * so an interrupted gesture can never leave them untouchable.
      */
     fun hideForTouch() {
         onMainNow {
             touchHidden.clear()
-            for (v in listOfNotNull(badge, bubble, panel)) {
+            for (v in listOfNotNull(badge, bubble, panel, toastView)) {
                 try {
                     val lp = v.layoutParams as? WindowManager.LayoutParams ?: continue
                     touchHidden[v] = lp.flags
@@ -255,26 +258,17 @@ class OverlayController(private val svc: AccessibilityService) {
                     // the view may be gone; the gesture still goes out
                 }
             }
-            // A restore that never arrives — an interrupted gesture, a main
-            // thread that was busy — must not leave the windows permanently
-            // untouchable, so the safety restore is always queued.
             main.removeCallbacks(touchSafety)
             main.postDelayed(touchSafety, 5_000L)
         }
     }
 
-    /** Gives each window its own touchability back, exactly as it was. */
     fun showAfterTouch() {
         onMainNow { restoreTouchNow() }
     }
 
     private val touchSafety = Runnable { restoreTouchNow() }
 
-    /**
-     * Puts the NOT_TOUCHABLE bit of every window back to what it was before
-     * [hideForTouch]. Only that bit is touched, so a focus change made in the
-     * meantime survives. Runs on the main thread and cannot fail out of itself.
-     */
     private fun restoreTouchNow() {
         main.removeCallbacks(touchSafety)
         if (touchHidden.isEmpty()) return
@@ -294,13 +288,6 @@ class OverlayController(private val svc: AccessibilityService) {
 
     // ---------------------------------------------------------- input focus
 
-    /**
-     * Hands the keyboard and the input focus back to the app underneath, and
-     * then stops the panel from taking them again by itself: the window stays on
-     * screen and stays touchable, but is `FLAG_NOT_FOCUSABLE` until the owner
-     * taps the box again. Without this the panel keeps the focus after a send,
-     * and the app being worked on is reported behind our own window.
-     */
     fun releasePanelFocus() {
         onMainNow {
             val f = inputView
@@ -312,7 +299,6 @@ class OverlayController(private val svc: AccessibilityService) {
         }
     }
 
-    /** Lets the panel's window take the focus again, so the box can be typed in. */
     fun acquirePanelFocus() {
         onMainNow { setPanelFocusable(true) }
     }
@@ -339,12 +325,12 @@ class OverlayController(private val svc: AccessibilityService) {
                 if (badge != null) return@post
                 if (!Settings.canDrawOverlays(ctx)) return@post
                 val tv = TextView(ctx).apply {
-                    text = "금콩 보는 중 👀"
+                    text = "링콩 보는 중 👀"
                     setTextColor(Color.WHITE)
                     textSize = 11.5f
                     gravity = Gravity.CENTER
                     setPadding(dp(12), dp(5), dp(12), dp(5))
-                    background = roundRect("#E6111827", dp(1), "#802DD4BF", 14)
+                    background = roundRect("#E60F172A", dp(1), "#803B82F6", 14)
                 }
                 val lp = WindowManager.LayoutParams(
                     WindowManager.LayoutParams.WRAP_CONTENT,
@@ -375,46 +361,20 @@ class OverlayController(private val svc: AccessibilityService) {
         main.postDelayed({ showBadge(false) }, 1400L)
     }
 
-    // ----------------------------------------------------------------- bubble
+    // ------------------------------------------------------------------- pet
 
-    /** Which colour the corner dot should be right now. */
-    private fun dotColor(): String = when {
-        Prefs.stopped(ctx) || FinanceGuard.recentlyBlocked() -> COLOR_DANGER
-        Prefs.eyeOn(ctx) && Gate.isUnlocked(ctx) -> COLOR_GREEN
-        else -> COLOR_GREY
-    }
-
-    private val dotTick = object : Runnable {
-        override fun run() {
-            updateBubbleDot()
-            if (bubble != null) main.postDelayed(this, 2_000L)
-        }
-    }
-
-    private fun updateBubbleDot() {
-        val dot = bubbleDot ?: return
-        val color = dotColor()
-        dot.background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(Color.parseColor(color))
-            setStroke(dp(2), Color.parseColor("#CC0B1220"))
-        }
-        val what = when {
-            Prefs.stopped(ctx) -> "차단됨 — 정지 상태"
-            FinanceGuard.recentlyBlocked() -> "차단됨 — 금융 가드가 막았습니다"
-            Prefs.eyeOn(ctx) && Gate.isUnlocked(ctx) -> "눈 켜짐 · 해제 중"
-            else -> "대기 — 눈 꺼짐 또는 잠김"
-        }
-        bubble?.contentDescription = "금콩 · $what"
-    }
+    private val petSize: Int get() = dp(132)
 
     fun showBubble(on: Boolean) {
         main.post {
             if (!on) {
+                main.removeCallbacks(roam)
+                removeView(toastView)
+                toastView = null
                 removeView(bubble)
                 bubble = null
-                bubbleDot = null
-                main.removeCallbacks(dotTick)
+                petWeb = null
+                petParams = null
                 Prefs.setBubbleOn(ctx, false)
                 return@post
             }
@@ -426,46 +386,76 @@ class OverlayController(private val svc: AccessibilityService) {
             Prefs.setBubbleOn(ctx, true)
 
             val host = FrameLayout(ctx)
-            val size = dp(76)
-            val img = ImageView(ctx).apply {
-                setImageResource(R.drawable.minimi_robot)
-                scaleType = ImageView.ScaleType.CENTER_INSIDE
-                contentDescription = "금콩"
-            }
-            host.addView(img, FrameLayout.LayoutParams(dp(68), dp(68), Gravity.CENTER))
-            val dot = View(ctx)
-            host.addView(dot, FrameLayout.LayoutParams(dp(13), dp(13), Gravity.TOP or Gravity.END).apply {
-                topMargin = dp(4)
-                rightMargin = dp(4)
-            })
-            bubbleDot = dot
+            host.contentDescription = "루미 · 링콩"
 
+            var webOk = false
+            try {
+                val web = WebView(ctx)
+                web.setBackgroundColor(Color.TRANSPARENT)
+                web.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                web.isVerticalScrollBarEnabled = false
+                web.isHorizontalScrollBarEnabled = false
+                web.isLongClickable = false
+                web.setOnLongClickListener { true }
+                val s = web.settings
+                s.javaScriptEnabled = true
+                s.domStorageEnabled = false
+                s.allowContentAccess = false
+                s.allowFileAccess = true
+                s.allowFileAccessFromFileURLs = false
+                s.allowUniversalAccessFromFileURLs = false
+                s.mediaPlaybackRequiresUserGesture = false
+                s.setSupportZoom(false)
+                s.builtInZoomControls = false
+                s.cacheMode = android.webkit.WebSettings.LOAD_NO_CACHE
+                host.addView(web, FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                ))
+                petWeb = web
+                web.loadUrl("file:///android_asset/lumi.html")
+                webOk = true
+            } catch (e: Throwable) {
+                webOk = false
+            }
+            if (!webOk) {
+                // A device without a usable WebView still keeps the chat
+                // usable; the pet falls back to the old portrait.
+                val dot = ImageView(ctx).apply {
+                    setImageResource(R.drawable.minimi_robot)
+                    scaleType = ImageView.ScaleType.CENTER_INSIDE
+                    alpha = 0.9f
+                }
+                host.addView(dot, FrameLayout.LayoutParams(dp(72), dp(72), Gravity.CENTER))
+            }
+
+            val size = petSize
             val lp = WindowManager.LayoutParams(
-                size,
-                size,
+                size, size,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
                 PixelFormat.TRANSLUCENT
             )
             lp.gravity = Gravity.TOP or Gravity.START
-            lp.x = dp(2)
-            lp.y = dp(240)
-            attachBubbleTouch(host, lp)
+            lp.x = dp(8)
+            lp.y = (screenHeight() * 0.62f).toInt()
+            petParams = lp
+            attachPetTouch(host, lp)
             try {
                 wm.addView(host, lp)
                 bubble = host
             } catch (e: Throwable) {
-                toast("버블을 띄울 수 없습니다: ${e.message}")
+                toast("루미를 띄울 수 없습니다: ${e.message}")
                 return@post
             }
-            updateBubbleDot()
-            main.removeCallbacks(dotTick)
-            main.postDelayed(dotTick, 2_000L)
+            applyPetState(petState)
+            scheduleRoam(1_200L)
         }
     }
 
-    private fun attachBubbleTouch(v: View, lp: WindowManager.LayoutParams) {
+    private fun attachPetTouch(v: View, lp: WindowManager.LayoutParams) {
         var downRawX = 0f
         var downRawY = 0f
         var startX = 0
@@ -480,7 +470,7 @@ class OverlayController(private val svc: AccessibilityService) {
                     startX = lp.x
                     startY = lp.y
                     moved = false
-                    v.alpha = 1f
+                    v.alpha = 0.94f
                     true
                 }
 
@@ -490,29 +480,28 @@ class OverlayController(private val svc: AccessibilityService) {
                     if (Math.abs(dx) > dp(6) || Math.abs(dy) > dp(6)) moved = true
                     lp.x = startX + dx.toInt()
                     lp.y = startY + dy.toInt()
-                    v.alpha = 0.8f
                     try {
                         wm.updateViewLayout(v, lp)
                     } catch (e: Throwable) {
                         // view may be gone
                     }
+                    // The eyes follow the finger.
+                    val cx = petSize / 2f
+                    val cy = petSize / 2f
+                    petLook(((event.rawX - lp.x) - cx) / cx, ((event.rawY - lp.y) - cy) / cy)
                     true
                 }
 
                 MotionEvent.ACTION_UP -> {
                     v.alpha = 1f
-                    val screenH = ctx.resources.displayMetrics.heightPixels
-                    if (lp.y > screenH - dp(180)) {
-                        // Dragging the bubble off the bottom = hang up and lock.
-                        Gate.stop(ctx)
-                        Gate.lock(ctx)
-                        AgentEngine.stop("버블을 꺼서 자동 잠금")
-                        showBubble(false)
-                        closePanel()
-                        toast("버블을 껐습니다 · 잠금")
-                    } else if (!moved) {
-                        openPanel()
-                    }
+                    petLook(0f, 0f)
+                    if (!moved) openPanel()
+                    else scheduleRoam(4_000L)
+                    true
+                }
+
+                MotionEvent.ACTION_CANCEL -> {
+                    v.alpha = 1f
                     true
                 }
 
@@ -521,11 +510,315 @@ class OverlayController(private val svc: AccessibilityService) {
         }
     }
 
+    private fun petLook(x: Float, y: Float) {
+        val w = petWeb ?: return
+        try {
+            w.evaluateJavascript(
+                "if(window.setPetLook)window.setPetLook(${x.coerceIn(-1f, 1f)},${y.coerceIn(-1f, 1f)});",
+                null
+            )
+        } catch (e: Throwable) {
+            // the page is not ready yet
+        }
+    }
+
+    /** idle | work | alert | paused — passed straight to the 3D scene. */
+    fun setPetState(state: String) {
+        petState = state
+        main.post { applyPetState(state) }
+        if (state == "idle") main.postDelayed({ scheduleRoam(5_000L) }, 3_000L)
+    }
+
+    private fun applyPetState(state: String) {
+        val w = petWeb ?: return
+        try {
+            w.evaluateJavascript("if(window.setPetState)window.setPetState('$state');", null)
+        } catch (e: Throwable) {
+            // page not ready; the next state call will land
+        }
+        val touchable = state != "work"
+        val lp = petParams ?: return
+        val host = bubble ?: return
+        try {
+            val notTouchable = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            if (!touchable) {
+                if (lp.flags and notTouchable == 0) {
+                    lp.flags = lp.flags or notTouchable
+                    wm.updateViewLayout(host, lp)
+                }
+            } else if (lp.flags and notTouchable != 0) {
+                lp.flags = lp.flags and notTouchable.inv()
+                wm.updateViewLayout(host, lp)
+            }
+        } catch (e: Throwable) {
+            // window is going away
+        }
+    }
+
+    /** While the AI works, Lumi rushes to the spot it is about to press. */
+    fun petWorkAt(x: Int, y: Int) {
+        main.post {
+            if (petWeb == null) return@post
+            if (panel == null && Prefs.petWalk(ctx)) {
+                val size = petSize
+                val left = (x - size * 0.78f).toInt().coerceIn(0, screenWidth() - size)
+                val top = (y - size * 0.9f).toInt().coerceIn(statusBarHeight(), screenHeight() - size - navBarHeight())
+                glideTo(left, top, 220L)
+            }
+            applyPetState("work")
+        }
+    }
+
+    // ------------------------------------------------------------- roaming
+
+    private val roam = object : Runnable {
+        override fun run() {
+            if (bubble == null) return
+            if (!screenOn || panel != null || !Prefs.petWalk(ctx) || petState != "idle") {
+                scheduleRoam(6_000L)
+                return
+            }
+            val size = petSize
+            val topMin = statusBarHeight() + dp(10)
+            val topMax = screenHeight() - size - navBarHeight() - dp(10)
+            val spot = pickSpot(size, topMin, topMax)
+            glideTo(spot.first, spot.second, 700L)
+            scheduleRoam(5_000L + random.nextInt(3_000))
+        }
+    }
+
+    /** A free spot that is not on top of the chat panel, when one is open. */
+    private fun pickSpot(size: Int, topMin: Int, topMax: Int): Pair<Int, Int> {
+        var x = 0
+        var y = 0
+        for (attempt in 0 until 6) {
+            x = random.nextInt((screenWidth() - size).coerceAtLeast(1))
+            y = if (topMax > topMin) topMin + random.nextInt(topMax - topMin) else topMin
+            if (!isNearPanel(x, y, size)) return Pair(x, y)
+            if (attempt == 5) return Pair(x, y)
+        }
+        return Pair(x, y)
+    }
+
+    private fun isNearPanel(x: Int, y: Int, size: Int): Boolean {
+        val p = panel ?: return false
+        val lp = p.layoutParams as? WindowManager.LayoutParams ?: return false
+        val px = lp.x
+        val py = lp.y
+        val pw = if (lp.width > 0) lp.width else screenWidth() - dp(24)
+        val ph = p.height
+        return x < px + pw + dp(8) && x + size > px - dp(8) &&
+            y < py + ph + dp(8) && y + size > py - dp(8)
+    }
+
+    private fun scheduleRoam(delayMs: Long) {
+        main.removeCallbacks(roam)
+        main.postDelayed(roam, delayMs)
+    }
+
+    /** Moves the pet window in small steps so it glides instead of jumping. */
+    private fun glideTo(targetX: Int, targetY: Int, durationMs: Long) {
+        val lp = petParams ?: return
+        val host = bubble ?: return
+        val fromX = lp.x
+        val fromY = lp.y
+        if (fromX == targetX && fromY == targetY) return
+        val steps = (durationMs / 16L).coerceAtLeast(1L)
+        var i = 0L
+        val tick = object : Runnable {
+            override fun run() {
+                i++
+                val k = i.toFloat() / steps
+                val e = 1f - (1f - k) * (1f - k)
+                lp.x = (fromX + (targetX - fromX) * e).toInt()
+                lp.y = (fromY + (targetY - fromY) * e).toInt()
+                try {
+                    wm.updateViewLayout(host, lp)
+                } catch (e2: Throwable) {
+                    return
+                }
+                if (i < steps) main.postDelayed(this, 16L)
+            }
+        }
+        main.post(tick)
+    }
+
+    // ------------------------------------------------------------ pet note
+
+    /**
+     * A message from Lumi while the chat is closed: a new room post, an errand
+     * that finished, an error or a stop. It sits above the pet, fades after six
+     * seconds, and opens the chat in [targetMode] when tapped.
+     */
+    fun petNote(text: String, targetMode: String = "gemini") {
+        main.post {
+            if (panel != null) return@post
+            if (bubble == null) return@post
+            dismissToast()
+
+            val box = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(11), dp(8), dp(8), dp(8))
+                background = roundRect(C_BG, dp(1), C_LINE, 14)
+            }
+            val label = TextView(ctx).apply {
+                text = text
+                setTextColor(Color.parseColor(C_INK))
+                textSize = 11.5f
+                maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setLineSpacing(dp(2).toFloat(), 1f)
+                maxWidth = dp(212)
+            }
+            val close = TextView(ctx).apply {
+                text = "×"
+                setTextColor(Color.parseColor(C_MUTED))
+                textSize = 15f
+                gravity = Gravity.CENTER
+                setPadding(dp(8), 0, dp(4), 0)
+                isClickable = true
+                setOnClickListener { dismissToast() }
+            }
+            box.addView(label, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
+            box.addView(close, LinearLayout.LayoutParams(dp(26), dp(26)))
+            box.isClickable = true
+            box.setOnClickListener {
+                dismissToast()
+                openPanel(targetMode)
+            }
+
+            val lp = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            )
+            lp.gravity = Gravity.TOP or Gravity.START
+            val pet = petParams
+            lp.x = ((pet?.x ?: dp(8)) + petSize / 2 - dp(90)).coerceAtLeast(dp(4))
+            lp.y = ((pet?.y ?: dp(400)) - dp(52)).coerceAtLeast(statusBarHeight())
+            lp.alpha = 0f
+            try {
+                wm.addView(box, lp)
+                toastView = box
+                toastParams = lp
+            } catch (e: Throwable) {
+                return@post
+            }
+            box.animate().alpha(1f).setDuration(180L).start()
+            box.post {
+                try {
+                    val petNow = petParams
+                    if (petNow != null) {
+                        lp.x = (petNow.x + petSize / 2 - box.width / 2)
+                            .coerceIn(dp(2), (screenWidth() - box.width - dp(2)).coerceAtLeast(dp(2)))
+                        lp.y = (petNow.y - box.height - dp(6)).coerceAtLeast(statusBarHeight())
+                        wm.updateViewLayout(box, lp)
+                    }
+                } catch (e: Throwable) {
+                    // the window is going away
+                }
+            }
+            main.removeCallbacks(toastFade)
+            main.postDelayed(toastFade, 6_000L)
+        }
+    }
+
+    private val toastFade = Runnable {
+        val v = toastView ?: return@run
+        v.animate().alpha(0f).setDuration(320L).withEndAction { dismissToast() }.start()
+    }
+
+    private fun dismissToast() {
+        main.removeCallbacks(toastFade)
+        val v = toastView ?: return
+        removeView(v)
+        toastView = null
+        toastParams = null
+    }
+
+    // ------------------------------------------------------ screen on / off
+
+    /**
+     * Screen off only rests the pet animation and the room watch — the control
+     * permission itself is never taken away in v4.
+     */
+    fun onScreenOff() {
+        main.post {
+            screenOn = false
+            main.removeCallbacks(roam)
+            dismissToast()
+            try {
+                petWeb?.onPause()
+                petWeb?.evaluateJavascript("if(window.setPetPaused)window.setPetPaused(true);", null)
+            } catch (e: Throwable) {
+                // page already gone
+            }
+        }
+    }
+
+    fun onScreenOn() {
+        main.post {
+            screenOn = true
+            try {
+                petWeb?.onResume()
+                petWeb?.evaluateJavascript("if(window.setPetPaused)window.setPetPaused(false);", null)
+            } catch (e: Throwable) {
+                // page already gone
+            }
+            applyPetState(petState)
+            scheduleRoam(1_500L)
+            if (mode == "office" && panel != null) startPolling()
+        }
+    }
+
+    // ---------------------------------------------------------- room watch
+
+    /**
+     * While the chat is closed and the screen is on, the room is checked every
+     * fifteen seconds; a post from someone else raises Lumi's note. The owner's
+     * own lines never trigger a note.
+     */
+    private val roomWatch = object : Runnable {
+        override fun run() {
+            watchRoom()
+            main.postDelayed(this, 15_000L)
+        }
+    }
+
+    private fun startRoomWatch() {
+        main.removeCallbacks(roomWatch)
+        main.postDelayed(roomWatch, 15_000L)
+    }
+
+    private fun watchRoom() {
+        if (!screenOn || panel != null || bubble == null) return
+        if (Prefs.officeKey(ctx).isEmpty()) return
+        if (Prefs.isPaused(ctx)) return
+        Thread {
+            val posts = OfficeClient.newPosts(ctx)
+            if (posts != null && posts.count > 0) {
+                val where = posts.room.ifEmpty { "비서실" }
+                val preview = posts.preview.take(48)
+                main.post {
+                    if (panel == null) petNote("🏢 $where · 새 글 ${posts.count}건\n$preview", "office")
+                }
+            }
+        }.start()
+    }
+
     // ------------------------------------------------------------------ panel
 
-    fun openPanel() {
+    fun openPanel(targetMode: String? = null) {
         main.post {
             if (panel != null) {
+                if (targetMode != null && targetMode != mode) setMode(targetMode)
                 refreshStatus()
                 return@post
             }
@@ -534,228 +827,105 @@ class OverlayController(private val svc: AccessibilityService) {
                 return@post
             }
 
-            mode = Prefs.chatMode(ctx)
+            mode = targetMode ?: Prefs.chatMode(ctx)
             officeNote = ""
-            expandedLogDp = Prefs.panelLogDp(ctx)
+            dismissToast()
 
+            val pw = screenWidth() - dp(24)
             val root = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(12), dp(10), dp(12), dp(8))
-                background = roundRect(COLOR_BG, dp(1), "#662DD4BF", 16)
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                background = roundRect(C_BG, dp(1), C_LINE, 20)
             }
 
-            val screenH = screenHeight()
-            val sideMargin = dp(8)
-            val baseLogHeight = (screenH * 0.26f).toInt().coerceIn(dp(110), dp(230))
-            val startLogHeight = when {
-                expandedLogDp > 0 -> dp(expandedLogDp).coerceIn(dp(54), (screenH * 0.55f).toInt())
-                else -> baseLogHeight
-            }
-            if (expandedLogDp <= 0) expandedLogDp = (startLogHeight / ctx.resources.displayMetrics.density).toInt()
-
-            // ---------------------------------------------------------- header
+            // ------------------------------------------------------- header
             val header = LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
-            val icon = ImageView(ctx).apply {
-                setImageResource(R.drawable.minimi_robot)
-                scaleType = ImageView.ScaleType.CENTER_INSIDE
+            val seg = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                background = roundRect(C_PILL, 0, null, 12)
+                setPadding(dp(3), dp(3), dp(3), dp(3))
             }
-            val title = TextView(ctx).apply {
-                text = "금콩"
-                setTextColor(Color.parseColor(COLOR_TEAL))
-                textSize = 15f
-                setTypeface(typeface, android.graphics.Typeface.BOLD)
-                setPadding(dp(6), 0, 0, 0)
-            }
-            val st = TextView(ctx).apply {
-                setTextColor(Color.parseColor(COLOR_DIM))
-                textSize = 11f
-                setPadding(dp(8), 0, 0, 0)
-                maxLines = 1
-            }
-            statusView = st
-            val closeBtn = headerButton("닫기", COLOR_DIM)
-            closeBtn.setOnClickListener { closePanel() }
-
-            header.addView(icon, LinearLayout.LayoutParams(dp(24), dp(24)))
-            header.addView(title, LinearLayout.LayoutParams(
+            val ai = segTab("🤖 AI", "gemini")
+            val office = segTab("🏢 비서실", "office")
+            aiTab = ai
+            officeTab = office
+            seg.addView(ai, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ))
-            header.addView(st, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            header.addView(closeBtn)
+            seg.addView(office, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(2) })
+
+            val spacer = View(ctx)
+            val pause = roundIconButton("⏸")
+            pauseBtn = pause
+            pause.setOnClickListener { togglePause() }
+            val close = roundIconButton("×")
+            close.setOnClickListener { closePanel() }
+
+            header.addView(seg)
+            header.addView(spacer, LinearLayout.LayoutParams(0, dp(1), 1f))
+            header.addView(pause, LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginEnd = dp(6) })
+            header.addView(close, LinearLayout.LayoutParams(dp(30), dp(30)))
             root.addView(header, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ))
 
-            // ---------------------------------------------- mode + eye toggle
-            val modeRow = LinearLayout(ctx).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(7), 0, 0)
+            // ------------------------------------------------------- status
+            val st = TextView(ctx).apply {
+                setTextColor(Color.parseColor(C_MUTED))
+                textSize = 10.5f
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setPadding(dp(4), dp(8), dp(4), dp(6))
             }
-            val gc = modeChip("🤖 제미나이") { setMode("gemini") }
-            val oc = modeChip("🏢 태경비서방") { setMode("office") }
-            geminiChip = gc
-            officeChip = oc
-            modeRow.addView(gc, modeChipParams())
-            modeRow.addView(oc, modeChipParams())
-            val eye = headerButton(if (Prefs.eyeOn(ctx)) "눈 끄기" else "눈 켜기", COLOR_YELLOW)
-            eyeBtn = eye
-            eye.setOnClickListener { toggleEye() }
-            val modeSpacer = View(ctx)
-            modeRow.addView(modeSpacer, LinearLayout.LayoutParams(0, dp(1), 1f))
-            modeRow.addView(eye)
-            root.addView(modeRow, LinearLayout.LayoutParams(
+            statusView = st
+            root.addView(st, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ))
 
-            // ---------------------------------------------------- transparency
-            val alphaRow = LinearLayout(ctx).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(2), 0, 0)
+            // ----------------------------------------------------- messages
+            val box = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(10), dp(10), dp(10), dp(10))
             }
-            val alphaTitle = TextView(ctx).apply {
-                text = "투명도"
-                setTextColor(Color.parseColor(COLOR_DIM))
-                textSize = 10.5f
-            }
-            val bar = SeekBar(ctx).apply {
-                max = 70
-                progress = ((Prefs.panelAlpha(ctx) - 0.30f) * 100f).toInt().coerceIn(0, 70)
-                progressTintList = android.content.res.ColorStateList.valueOf(Color.parseColor(COLOR_TEAL))
-                thumbTintList = android.content.res.ColorStateList.valueOf(Color.parseColor(COLOR_TEAL))
-            }
-            val alphaNow = TextView(ctx).apply {
-                setTextColor(Color.parseColor(COLOR_DIM))
-                textSize = 10.5f
-                setPadding(dp(4), 0, 0, 0)
-                text = "${100 - bar.progress}%"
-            }
-            seek = bar
-            alphaLabel = alphaNow
-            bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                    if (!fromUser) return
-                    val a = 1f - progress / 100f
-                    root.alpha = a
-                    alphaNow.text = "${100 - progress}%"
-                }
-
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-
-                override fun onStopTrackingTouch(sb: SeekBar?) {
-                    val p = sb?.progress ?: return
-                    Prefs.setPanelAlpha(ctx, 1f - p / 100f)
-                }
-            })
-            alphaRow.addView(alphaTitle, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ))
-            alphaRow.addView(bar, LinearLayout.LayoutParams(0, dp(30), 1f))
-            alphaRow.addView(alphaNow, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ))
-            root.addView(alphaRow, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ))
-
-            // ------------------------------------------------------------ log
-            val log = TextView(ctx).apply {
-                setTextColor(Color.parseColor(COLOR_TEXT))
-                textSize = 12f
-                setLineSpacing(dp(2).toFloat(), 1f)
-                setPadding(dp(8), dp(6), dp(8), dp(6))
-            }
-            logView = log
+            messagesBox = box
             val scroll = ScrollView(ctx).apply {
                 isFillViewport = false
-                addView(log)
-                background = roundRect("#66111827", 0, null, 10)
+                addView(box)
+                background = roundRect(C_SOFT, dp(1), C_LINE, 16)
+                clipToPadding = false
             }
             scrollRef = scroll
-            val lp = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                startLogHeight
-            )
-            scrollParams = lp
-            root.addView(scroll, lp)
+            val logHeight = (screenHeight() * 0.40f).toInt().coerceIn(dp(150), dp(430))
+            root.addView(scroll, LinearLayout.LayoutParams(pw - dp(28), logHeight))
 
-            // --------------------------------------------------------- presets
-            val chipScroll = HorizontalScrollView(ctx).apply {
-                isHorizontalScrollBarEnabled = false
-                setPadding(0, dp(6), 0, 0)
-            }
-            val chipRow = LinearLayout(ctx).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            for ((label, prompt) in presetChips) {
-                val chip = TextView(ctx).apply {
-                    text = label
-                    setTextColor(Color.parseColor(COLOR_YELLOW))
-                    textSize = 11.5f
-                    maxLines = 1
-                    setPadding(dp(9), dp(5), dp(9), dp(5))
-                    background = roundRect("#1AFFD54A", dp(1), "#66FFD54A", 11)
-                    isClickable = true
-                    isLongClickable = true
-                    setOnClickListener {
-                        AgentEngine.ownerTyping = false
-                        inputView?.setText("")
-                        addLine("🗣 " + prompt.take(26) + "…")
-                        AgentEngine.submit(prompt)
-                    }
-                    setOnLongClickListener {
-                        inputView?.setText(prompt)
-                        inputView?.setSelection(prompt.length)
-                        toast("입력칸에 넣었습니다 · 보내기를 누르면 시작")
-                        true
-                    }
-                }
-                val chipParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                )
-                chipParams.rightMargin = dp(6)
-                chipRow.addView(chip, chipParams)
-            }
-            chipScroll.addView(chipRow)
-            chipsRow = chipScroll
-            root.addView(chipScroll, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ))
-
-            // ----------------------------------------------------------- input
+            // -------------------------------------------------------- input
             val inputRow = LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(7), 0, 0)
+                setPadding(0, dp(10), 0, 0)
             }
             val input = EditText(ctx).apply {
-                hint = "금콩에게 시킬 일"
-                setHintTextColor(Color.parseColor("#667F93B3"))
-                setTextColor(Color.parseColor(COLOR_TEXT))
-                textSize = 13f
-                minHeight = dp(40)
+                hint = "링콩에게 시킬 일"
+                setHintTextColor(Color.parseColor("#94A3B8"))
+                setTextColor(Color.parseColor(C_INK))
+                textSize = 13.5f
+                minHeight = dp(44)
                 maxLines = 3
                 inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-                setPadding(dp(10), dp(8), dp(10), dp(8))
-                background = roundRect(COLOR_CARD, 0, null, 12)
+                setPadding(dp(14), dp(10), dp(14), dp(10))
+                background = roundRect(C_SOFT, dp(1), C_LINE, 16)
                 setOnFocusChangeListener { _, hasFocus ->
                     AgentEngine.ownerTyping = hasFocus
                 }
-                // The panel gives up its focus after every send; a touch on the
-                // box takes it back before the caret is placed.
                 setOnTouchListener { _, event ->
                     if (event.action == MotionEvent.ACTION_DOWN) acquirePanelFocus()
                     false
@@ -763,20 +933,23 @@ class OverlayController(private val svc: AccessibilityService) {
             }
             inputView = input
 
-            val mic = headerButton("🎤", COLOR_TEAL)
-            micBtn = mic
+            val mic = roundIconButton("🎤")
+            mic.textSize = 14f
             mic.setOnClickListener { startVoice() }
 
-            val send = headerButton("보내기", COLOR_TEAL)
-            send.setTextColor(Color.parseColor("#0B1220"))
-            sendBtn = send
-            send.setOnClickListener { sendCurrent() }
+            val send = TextView(ctx).apply {
+                text = "보내기"
+                setTextColor(Color.WHITE)
+                textSize = 13f
+                gravity = Gravity.CENTER
+                setPadding(dp(14), dp(11), dp(14), dp(11))
+                background = roundRect(C_BLUE, 0, null, 12)
+                isClickable = true
+                setOnClickListener { sendCurrent() }
+            }
 
-            inputRow.addView(mic, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ))
-            inputRow.addView(input, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            inputRow.addView(input, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            inputRow.addView(mic, LinearLayout.LayoutParams(dp(38), dp(38)).apply {
                 marginStart = dp(6)
                 marginEnd = dp(6)
             })
@@ -789,36 +962,18 @@ class OverlayController(private val svc: AccessibilityService) {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ))
 
-            // ---------------------------------------------------- resize handle
-            val handleRow = LinearLayout(ctx).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.END or Gravity.CENTER_VERTICAL
-            }
-            val handle = TextView(ctx).apply {
-                text = "⤡ 크기"
-                setTextColor(Color.parseColor(COLOR_DIM))
-                textSize = 10.5f
-                setPadding(dp(8), dp(4), dp(6), dp(2))
-                isClickable = true
-            }
-            attachResizeTouch(handle, scroll, screenH)
-            handleRow.addView(handle)
-            root.addView(handleRow, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ))
-
             val wlp = WindowManager.LayoutParams(
-                (screenWidth() - sideMargin * 2).coerceAtLeast(dp(260)),
+                pw,
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
                 PixelFormat.TRANSLUCENT
             )
             wlp.gravity = Gravity.TOP or Gravity.START
-            wlp.x = sideMargin
-            wlp.y = statusBarHeight() + dp(6)
+            wlp.x = dp(12)
+            wlp.y = statusBarHeight() + dp(8)
             wlp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
                 WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED
 
@@ -831,33 +986,25 @@ class OverlayController(private val svc: AccessibilityService) {
                 return@post
             }
 
-            // The panel covers the bubble's spot while it is open.
-            removeView(bubble)
-            bubble = null
-            bubbleDot = null
-            main.removeCallbacks(dotTick)
+            styleTabs()
+            pauseBtn?.text = if (Prefs.isPaused(ctx)) "▶" else "⏸"
+            pauseBtn?.setTextColor(Color.parseColor(if (Prefs.isPaused(ctx)) C_BLUE else C_INK))
+            pauseBtn?.background = roundRect(if (Prefs.isPaused(ctx)) C_BLUE_SOFT else C_PILL, 0, null, 12)
 
-            // If the system reports the keyboard, squeeze the log so the input
-            // row and 보내기 stay above it on tall screens (Fold7 unfolded) too.
+            // The keyboard pushes the message area up rather than covering 보내기.
             root.setOnApplyWindowInsetsListener { _, insets ->
                 try {
                     val imeBottom = insets.getInsets(WindowInsets.Type.ime()).bottom
-                    val params = scrollParams
-                    if (params != null) {
-                        val full = if (expandedLogDp > 0) dp(expandedLogDp) else baseLogHeight
+                    val lp = scrollRef?.layoutParams
+                    if (lp != null) {
                         val wanted = if (imeBottom > 0) {
-                            val visibleAboveKeyboard = screenH - imeBottom
-                            val chrome = dp(268) // header + mode + slider + chips + input + handle
-                            (visibleAboveKeyboard - wlp.y - chrome)
-                                .coerceAtLeast(dp(48))
-                                .coerceAtMost(full)
-                        } else {
-                            full
-                        }
-                        if (params.height != wanted) {
-                            params.height = wanted
-                            scroll.layoutParams = params
-                            scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+                            (screenHeight() - imeBottom - wlp.y - dp(190))
+                                .coerceIn(dp(80), logHeight)
+                        } else logHeight
+                        if (lp.height != wanted) {
+                            lp.height = wanted
+                            scrollRef?.layoutParams = lp
+                            scrollRef?.post { scrollRef?.fullScroll(View.FOCUS_DOWN) }
                         }
                     }
                 } catch (e: Throwable) {
@@ -873,58 +1020,62 @@ class OverlayController(private val svc: AccessibilityService) {
             }
 
             applyMode()
-            renderLog()
+            renderMessages()
             scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
             refreshStatus()
+
+            // The chat sits at the top; the pet moves below it so it never
+            // covers a bubble or the input row.
+            root.post {
+                val ph = root.height
+                if (bubble != null) {
+                    val want = (wlp.y + ph + dp(10))
+                        .coerceAtMost(screenHeight() - petSize - navBarHeight() - dp(8))
+                    glideTo(dp(10), want, 260L)
+                }
+            }
         }
     }
 
-    private fun modeChip(label: String, onTap: () -> Unit): TextView =
+    private fun segTab(label: String, which: String): TextView =
         TextView(ctx).apply {
             text = label
-            textSize = 11.5f
-            maxLines = 1
-            setPadding(dp(9), dp(5), dp(9), dp(5))
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setPadding(dp(11), dp(7), dp(11), dp(7))
             isClickable = true
-            setOnClickListener { onTap() }
+            setOnClickListener { setMode(which) }
         }
 
-    private fun modeChipParams(): LinearLayout.LayoutParams =
-        LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { rightMargin = dp(6) }
-
-    private fun styleModeChips() {
-        val on = mode == "office"
-        geminiChip?.apply {
-            if (on) {
-                setTextColor(Color.parseColor(COLOR_DIM))
-                background = roundRect(COLOR_CARD, 0, null, 11)
-            } else {
-                setTextColor(Color.parseColor(COLOR_TEAL))
-                background = roundRect("#1A2DD4BF", dp(1), "#662DD4BF", 11)
-            }
+    private fun roundIconButton(label: String): TextView =
+        TextView(ctx).apply {
+            text = label
+            setTextColor(Color.parseColor(C_INK))
+            textSize = 13f
+            gravity = Gravity.CENTER
+            background = roundRect(C_PILL, 0, null, 12)
+            isClickable = true
         }
-        officeChip?.apply {
-            if (on) {
-                setTextColor(Color.parseColor(COLOR_TEAL))
-                background = roundRect("#1A2DD4BF", dp(1), "#662DD4BF", 11)
-            } else {
-                setTextColor(Color.parseColor(COLOR_DIM))
-                background = roundRect(COLOR_CARD, 0, null, 11)
-            }
+
+    private fun styleTabs() {
+        val aiOn = mode != "office"
+        aiTab?.apply {
+            setTextColor(Color.parseColor(if (aiOn) C_BLUE else C_MUTED))
+            background = if (aiOn) roundRect(C_BG, 0, null, 10) else roundRect("#00000000", 0, null, 10)
+            setTypeface(typeface, if (aiOn) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+        }
+        officeTab?.apply {
+            setTextColor(Color.parseColor(if (aiOn) C_MUTED else C_BLUE))
+            background = if (aiOn) roundRect("#00000000", 0, null, 10) else roundRect(C_BG, 0, null, 10)
+            setTypeface(typeface, if (aiOn) android.graphics.Typeface.NORMAL else android.graphics.Typeface.BOLD)
         }
     }
 
-    /** Everything that follows from the current mode, applied to the open panel. */
     private fun applyMode() {
         main.post {
-            styleModeChips()
-            inputView?.hint =
-                if (mode == "office") "태경비서방에 보낼 글 (보내기를 눌러야 전송)" else "금콩에게 시킬 일"
-            chipsRow?.visibility = if (mode == "office") View.GONE else View.VISIBLE
-            micBtn?.text = if (VoiceInput.listening) "●" else "🎤"
+            styleTabs()
+            inputView?.hint = if (mode == "office") "비서실에 보낼 글 (보내기를 눌러야 전송)"
+            else "링콩에게 시킬 일"
             if (mode == "office") {
                 officeNote = ""
                 refreshOffice()
@@ -932,6 +1083,7 @@ class OverlayController(private val svc: AccessibilityService) {
             } else {
                 stopPolling()
             }
+            renderMessages()
             refreshStatus()
         }
     }
@@ -941,24 +1093,26 @@ class OverlayController(private val svc: AccessibilityService) {
         mode = next
         Prefs.setChatMode(ctx, next)
         applyMode()
-        renderLog()
     }
 
-    private fun toggleEye() {
-        if (Prefs.eyeOn(ctx)) {
-            Prefs.setEyeOn(ctx, false)
-            Prefs.setControlOn(ctx, false)
-            toast("눈(보기)을 껐습니다")
-        } else {
-            if (!Gate.isUnlocked(ctx)) {
-                toast("먼저 생체 해제가 필요합니다 · 앱의 '생체 해제'를 눌러 주세요")
-                refreshStatus()
-                return
+    /** ⏸ / ▶ — the owner's one switch. The pet answers it at once too. */
+    fun togglePause() {
+        main.post {
+            val nowPaused = !Prefs.isPaused(ctx)
+            if (nowPaused) {
+                Gate.pause(ctx)
+                AgentEngine.stop("주인이 일시정지")
+                setPetState("paused")
+            } else {
+                Gate.resume(ctx)
+                setPetState("idle")
             }
-            Prefs.setEyeOn(ctx, true)
-            toast("눈(보기)을 켰습니다")
+            pauseBtn?.text = if (nowPaused) "▶" else "⏸"
+            pauseBtn?.setTextColor(Color.parseColor(if (nowPaused) C_BLUE else C_INK))
+            pauseBtn?.background = roundRect(if (nowPaused) C_BLUE_SOFT else C_PILL, 0, null, 12)
+            refreshStatus()
+            toast(if (nowPaused) "일시정지 — ▶를 누르면 바로 다시 해요" else "다시 시작합니다")
         }
-        refreshStatus()
     }
 
     // ------------------------------------------------------------- voice
@@ -966,14 +1120,10 @@ class OverlayController(private val svc: AccessibilityService) {
     private fun startVoice() {
         val field = inputView ?: return
         AgentEngine.ownerTyping = false
-        micBtn?.text = "●"
-        micBtn?.setTextColor(Color.parseColor(COLOR_DANGER))
         VoiceInput.listen(
             ctx,
             onText = { text ->
                 main.post {
-                    micBtn?.text = "🎤"
-                    micBtn?.setTextColor(Color.parseColor(COLOR_TEAL))
                     field.setText(text)
                     field.setSelection(text.length)
                     acquirePanelFocus()
@@ -983,8 +1133,6 @@ class OverlayController(private val svc: AccessibilityService) {
             },
             onError = { msg ->
                 main.post {
-                    micBtn?.text = "🎤"
-                    micBtn?.setTextColor(Color.parseColor(COLOR_TEAL))
                     toast(msg)
                     if (mode == "gemini") addLine("🎤 $msg")
                 }
@@ -1006,11 +1154,8 @@ class OverlayController(private val svc: AccessibilityService) {
         } else {
             field.setText("")
             AgentEngine.ownerTyping = false
-            addLine("🗣 $text")
+            addMine(text)
             AgentEngine.submit(text)
-            // The keyboard goes down and the focus goes back to the app being
-            // worked on while the AI works, so the progress lines are visible
-            // and the panel never stands in front as the focused window.
             releasePanelFocus()
         }
     }
@@ -1024,11 +1169,6 @@ class OverlayController(private val svc: AccessibilityService) {
         }
     }
 
-    /**
-     * The owner's own press, and the only path to the room. The text is posted
-     * with the confirmation [OfficeClient] kept from the last read; nothing the
-     * model can call reaches this.
-     */
     private fun officeSend(field: EditText, text: String) {
         if (AgentEngine.isRunning()) {
             toast("AI가 일하는 중입니다. 끝난 뒤에 보내 주세요")
@@ -1037,15 +1177,13 @@ class OverlayController(private val svc: AccessibilityService) {
         field.setText("")
         releasePanelFocus()
         officeNote = "⏳ 방에 보내는 중…"
-        renderLog()
+        renderMessages()
         Thread {
             val sent = OfficeClient.send(ctx, text)
             main.post {
                 officeNote = if (sent.ok) {
                     "✅ 방에 보냈습니다" + if (sent.id > 0) " (#${sent.id})" else ""
                 } else {
-                    // Nothing was posted, so the owner's words go back into the
-                    // box instead of being lost.
                     field.setText(text)
                     field.setSelection(text.length)
                     "⚠️ " + (sent.error ?: "보내지 못했습니다")
@@ -1056,11 +1194,6 @@ class OverlayController(private val svc: AccessibilityService) {
     }
 
     // -------------------------------------------------------------- office
-
-    private fun formatOfficeLine(line: OfficeClient.ChatLine): String {
-        val head = if (line.mine) "🗣 나(태경) · ${line.time}" else "💬 ${line.sender} · ${line.time}"
-        return head + "\n" + line.text
-    }
 
     private fun refreshOffice() {
         if (mode != "office") return
@@ -1073,22 +1206,25 @@ class OverlayController(private val svc: AccessibilityService) {
                 if (mode != "office") return@post
                 if (!result.ok) {
                     officeNote = "⚠️ " + result.short
-                    renderLog()
+                    renderMessages()
                     return@post
                 }
                 if (result.room.isNotEmpty()) roomName = result.room
                 var added = 0
                 for (line in result.lines) {
                     if (officeItems.any { it.first == line.id }) continue
-                    officeItems.add(line.id to formatOfficeLine(line))
+                    val head = if (line.mine) "나" else line.sender
+                    officeItems.add(
+                        line.id to Line(if (line.mine) 1 else 0, head, line.text)
+                    )
                     added++
                 }
                 while (officeItems.size > 80) officeItems.removeAt(0)
                 if (added > 0) {
-                    renderLog()
+                    renderMessages()
                     scrollRef?.post { scrollRef?.fullScroll(View.FOCUS_DOWN) }
                 } else {
-                    renderLog()
+                    renderMessages()
                 }
                 refreshStatus()
             }
@@ -1098,6 +1234,10 @@ class OverlayController(private val svc: AccessibilityService) {
     private val officePoll = object : Runnable {
         override fun run() {
             if (panel == null || mode != "office") return
+            if (!screenOn) {
+                main.postDelayed(this, 20_000L)
+                return
+            }
             refreshOffice()
             main.postDelayed(this, 20_000L)
         }
@@ -1112,84 +1252,71 @@ class OverlayController(private val svc: AccessibilityService) {
         main.removeCallbacks(officePoll)
     }
 
-    // -------------------------------------------------------------- resize
-
-    private fun attachResizeTouch(handle: TextView, scroll: ScrollView, screenH: Int) {
-        var downY = 0f
-        var startH = 0
-        var moved = false
-        handle.setOnTouchListener { _, event ->
-            when (event.action) {
-                MotionEvent.ACTION_DOWN -> {
-                    downY = event.rawY
-                    startH = scrollParams?.height ?: scroll.height
-                    moved = false
-                    true
-                }
-
-                MotionEvent.ACTION_MOVE -> {
-                    val dy = event.rawY - downY
-                    if (Math.abs(dy) > dp(4)) moved = true
-                    val params = scrollParams ?: return@setOnTouchListener true
-                    val wanted = (startH + dy).toInt()
-                        .coerceIn(dp(48), (screenH * 0.62f).toInt())
-                    params.height = wanted
-                    scroll.layoutParams = params
-                    true
-                }
-
-                MotionEvent.ACTION_UP -> {
-                    if (moved) {
-                        val h = scrollParams?.height ?: startH
-                        collapsed = h <= dp(56)
-                        if (!collapsed) expandedLogDp = (h / ctx.resources.displayMetrics.density).toInt()
-                        Prefs.setPanelLogDp(ctx, expandedLogDp)
-                    } else {
-                        // A tap collapses to one line, another tap opens it back.
-                        val params = scrollParams
-                        if (params != null) {
-                            collapsed = !collapsed
-                            val h = if (collapsed) dp(48)
-                            else dp(if (expandedLogDp > 0) expandedLogDp else 150)
-                                .coerceAtMost((screenH * 0.55f).toInt())
-                            params.height = h
-                            scroll.layoutParams = params
-                            scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
-                        }
-                    }
-                    true
-                }
-
-                else -> false
-            }
-        }
-    }
-
     // -------------------------------------------------------------- render
 
-    private fun renderLog() {
-        val tv = logView ?: return
+    /** Rebuilds the chat as clean bubbles: mine blue, the assistant's white. */
+    private fun renderMessages() {
+        val box = messagesBox ?: return
+        box.removeAllViews()
+
         if (mode == "office") {
-            val b = StringBuilder()
-            val room = roomName.ifEmpty { "태경비서방" }
-            b.append("🏢 ").append(room)
-            if (officeItems.isNotEmpty()) b.append(" · 글 ").append(officeItems.size).append("건")
-            b.append("\n\n")
             if (officeItems.isEmpty()) {
-                b.append("아직 불러온 글이 없습니다.\n")
-            } else {
-                for ((_, text) in officeItems) b.append(text).append("\n\n")
+                box.addView(noteView("아직 불러온 글이 없습니다."))
             }
-            if (officeNote.isNotEmpty()) b.append(officeNote).append('\n')
-            tv.text = b.toString().trimEnd()
+            for ((_, line) in officeItems) addBubble(box, line)
+            if (officeNote.isNotEmpty()) box.addView(noteView(officeNote))
         } else {
-            tv.text = if (lines.isEmpty()) "버블을 눌러 열었습니다. 시킬 일을 말하거나 🎤로 말해 주세요." else lines.joinToString("\n")
+            if (lines.isEmpty()) {
+                box.addView(noteView("루미를 눌러 열었습니다. 시킬 일을 말하거나 🎤로 말해 주세요."))
+            }
+            for (line in lines) addBubble(box, line)
         }
     }
 
-    private fun scrollToBottom() {
-        scrollRef?.post { scrollRef?.fullScroll(View.FOCUS_DOWN) }
+    private fun addBubble(box: LinearLayout, line: Line) {
+        if (line.kind == 2) {
+            box.addView(noteView(line.text))
+            return
+        }
+        val mine = line.kind == 1
+        val bubbleText = if (!mine && line.who.isNotEmpty()) line.who + " · " + line.text else line.text
+        val tv = TextView(ctx).apply {
+            text = bubbleText
+            textSize = 12.5f
+            setLineSpacing(dp(2).toFloat(), 1f)
+            setTextColor(if (mine) Color.WHITE else Color.parseColor(C_INK))
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            maxWidth = (screenWidth() * 0.66f).toInt()
+            background = if (mine) {
+                roundRect(C_BLUE, 0, null, 16)
+            } else {
+                roundRect(C_BG, dp(1), C_LINE, 16)
+            }
+        }
+        val row = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = if (mine) Gravity.END else Gravity.START
+        }
+        row.addView(tv, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+        box.addView(row, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(6) })
     }
+
+    private fun noteView(text: String): TextView =
+        TextView(ctx).apply {
+            this.text = text
+            textSize = 11.5f
+            setTextColor(Color.parseColor(C_MUTED))
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            setLineSpacing(dp(2).toFloat(), 1f)
+            maxLines = 6
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
 
     fun closePanel() {
         main.post {
@@ -1199,19 +1326,13 @@ class OverlayController(private val svc: AccessibilityService) {
             val field = inputView
             removeView(panel)
             panel = null
-            logView = null
+            messagesBox = null
             statusView = null
             inputView = null
             scrollRef = null
-            scrollParams = null
-            chipsRow = null
-            geminiChip = null
-            officeChip = null
-            eyeBtn = null
-            micBtn = null
-            alphaLabel = null
-            seek = null
-            sendBtn = null
+            aiTab = null
+            officeTab = null
+            pauseBtn = null
             try {
                 if (field != null) {
                     val imm = ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
@@ -1221,34 +1342,43 @@ class OverlayController(private val svc: AccessibilityService) {
                 // keyboard already gone
             }
             if (Prefs.bubbleOn(ctx) && bubble == null) showBubble(true)
+            scheduleRoam(1_500L)
         }
     }
 
     fun isPanelOpen(): Boolean = panel != null
 
-    private fun headerButton(label: String, colorHex: String): TextView {
-        val tv = TextView(ctx).apply {
-            text = label
-            setTextColor(Color.parseColor(colorHex))
-            textSize = 12f
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-            background = roundRect(COLOR_CARD, 0, null, 10)
-            isClickable = true
-        }
-        return tv
-    }
-
     // ------------------------------------------------------------------- text
 
+    /** Adds one line from the assistant loop, keeping its own prefix meaning. */
     fun addLine(text: String) {
+        when {
+            text.startsWith("🗣") -> addMine(text.removePrefix("🗣").trim())
+            text.startsWith("💬") -> addAi(text.removePrefix("💬").trim())
+            else -> addNote(text)
+        }
+    }
+
+    fun addMine(text: String) = append(Line(1, "", text))
+
+    fun addAi(text: String) = append(Line(0, "", text))
+
+    fun addNote(text: String) = append(Line(2, "", text))
+
+    private fun append(line: Line) {
         main.post {
             if (lines.size > 80) lines.removeAt(0)
-            lines.add(text)
+            lines.add(line)
             if (mode == "gemini") {
-                renderLog()
-                scrollToBottom()
+                renderMessages()
+                scrollRef?.post { scrollRef?.fullScroll(View.FOCUS_DOWN) }
             }
             refreshStatus()
+            // While the chat is closed the pet carries the last word instead.
+            if (panel == null && line.kind != 1 && line.text.isNotBlank()) {
+                val t = line.text.trim()
+                if (t.length > 4 && !t.startsWith("🗣")) petNote(t.take(90))
+            }
         }
     }
 
@@ -1256,29 +1386,23 @@ class OverlayController(private val svc: AccessibilityService) {
         main.post { refreshNow() }
     }
 
-    /** The status bar's one line: what it is doing, else the connection state. */
     private fun refreshNow() {
         val st = statusView
         if (st != null) {
-            st.text = if (mode == "office") {
-                when {
+            st.text = when {
+                Prefs.isPaused(ctx) -> "⏸ 일시정지 — ▶를 누르면 바로 동작"
+                mode == "office" -> when {
                     officeNote.startsWith("⏳") -> "방에 보내는 중…"
                     roomName.isNotEmpty() -> "$roomName · 20초마다 확인"
-                    Prefs.officeKey(ctx).isEmpty() -> "방 열쇠 없음 — 앱 설정 4번"
+                    Prefs.officeKey(ctx).isEmpty() -> "방 열쇠 없음 — 설정에서 넣어 주세요"
                     else -> "방 연결 중…"
                 }
-            } else {
-                progressText ?: shortStatus()
+                else -> progressText ?: if (AgentEngine.isRunning()) "일하는 중…" else "루미 대기 중"
             }
         }
-        eyeBtn?.text = if (Prefs.eyeOn(ctx)) "눈 끄기" else "눈 켜기"
-        updateBubbleDot()
     }
 
-    /**
-     * Shows one short line of what is being done, e.g. "화면 보는 중…". It
-     * clears itself so a finished step does not leave a stale label behind.
-     */
+    /** Shows one short line of what is being done, e.g. "화면 보는 중…". */
     fun progress(text: String) {
         main.post {
             progressText = text
@@ -1288,22 +1412,10 @@ class OverlayController(private val svc: AccessibilityService) {
         }
     }
 
-    /** The run ended: let the connection state come back in a moment. */
     fun progressDone() {
         main.post {
             main.removeCallbacks(progressClear)
             main.postDelayed(progressClear, 900L)
-        }
-    }
-
-    private fun shortStatus(): String = when {
-        Prefs.stopped(ctx) -> "차단됨 — 정지"
-        !Prefs.eyeOn(ctx) -> "눈 꺼짐"
-        !Gate.isUnlocked(ctx) -> "잠김 — 생체 해제"
-        Gate.isUnlimited(ctx) -> "연결됨 · 계속 유지"
-        else -> {
-            val sec = Gate.remainMs(ctx) / 1000
-            "연결됨 · " + String.format(java.util.Locale.KOREA, "%d:%02d 남음", sec / 60, sec % 60)
         }
     }
 }

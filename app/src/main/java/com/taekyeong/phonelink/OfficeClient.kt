@@ -264,6 +264,40 @@ object OfficeClient {
         }
     }
 
+    // ------------------------------------------------------------ new posts
+
+    /**
+     * One glance at the room for the pet. It reads from its own cursor, so the
+     * AI's place ([Prefs.officeSince]) is never moved, and it reports only the
+     * lines other people wrote. The very first glance only learns where "now"
+     * is, so a fresh install is not greeted with the whole backlog.
+     */
+    class NewPosts(val room: String, val count: Int, val preview: String)
+
+    fun newPosts(ctx: Context): NewPosts? {
+        val base = baseUrl(ctx)
+        val room = roomCode(ctx)
+        val key = Prefs.officeKey(ctx).trim()
+        if (credentialProblem(base, room, key) != null) return null
+        val first = Prefs.officePeekSince(ctx) <= 0L
+        val page = readPage(base, room, key, if (first) 0L else Prefs.officePeekSince(ctx))
+        if (page.error != null) return null
+        if (page.ticket.isNotEmpty()) {
+            sendTicket = page.ticket
+            sendTicketAt = System.currentTimeMillis()
+        }
+        if (page.messages.isEmpty()) return NewPosts(page.room.ifEmpty { room }, 0, "")
+        val high = page.messages.maxOf { it.id }
+        Prefs.setOfficePeekSince(ctx, high)
+        if (first) return NewPosts(page.room.ifEmpty { room }, 0, "")
+        if (page.me.isNotEmpty()) Prefs.setOfficeMe(ctx, page.me)
+        val me = page.me.ifEmpty { Prefs.officeMe(ctx) }
+        val others = page.messages.filter { it.sender.isNotEmpty() && it.sender != me }
+        val last = others.lastOrNull() ?: return NewPosts(page.room.ifEmpty { room }, 0, "")
+        val preview = last.text().replace('\n', ' ').take(60)
+        return NewPosts(page.room.ifEmpty { room }, others.size, preview)
+    }
+
     // ---------------------------------------------------------------- send
 
     /**

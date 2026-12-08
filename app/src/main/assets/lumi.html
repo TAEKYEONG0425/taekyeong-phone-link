@@ -1,0 +1,573 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Lumi Orb</title>
+<style>
+  html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent;}
+  canvas{display:block;width:100%;height:100%;background:transparent;}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+"use strict";
+/*
+ * 루미(Lumi Orb) — a glass marble with a glowing aurora core and two light
+ * rings. Everything is drawn here with WebGL2 and nothing is fetched from the
+ * network, so it appears instantly and works offline.
+ *
+ * Android calls window.setPetState('idle'|'work'|'alert'|'paused') and may call
+ * window.setPetLook(x, y) with -1..1 to make the eyes follow the finger.
+ */
+(function () {
+  var canvas = document.getElementById("c");
+  var gl = canvas.getContext("webgl2", {
+    alpha: true, premultipliedAlpha: true, antialias: true,
+    depth: true, powerPreference: "high-performance"
+  });
+
+  var state = "idle";
+  var lookX = 0, lookY = 0, lookTX = 0, lookTY = 0;
+  var alertAt = -10, blinkAt = 2.2, t0 = performance.now();
+  // ?state=work lets the desktop preview show a state without an app around it.
+  var qState = /[?&]state=(idle|work|alert|paused)/.exec(location.search);
+  if (qState) { state = qState[1]; if (state === "alert") alertAt = 0.25; }
+  var running = true;
+
+  window.setPetState = function (s) {
+    if (s !== "idle" && s !== "work" && s !== "alert" && s !== "paused") return;
+    if (s === "alert" && state !== "alert") alertAt = performance.now() / 1000;
+    state = s;
+  };
+  window.setPetLook = function (x, y) {
+    lookTX = Math.max(-1, Math.min(1, x || 0));
+    lookTY = Math.max(-1, Math.min(1, y || 0));
+  };
+  window.setPetPaused = function (p) {          // app went to the background
+    if (!p && running) return;
+    running = !p;
+    if (running) { last = performance.now(); requestAnimationFrame(frame); }
+  };
+  window.petReady = true;
+
+  if (!gl) { fallback2d(); return; }
+
+  // ------------------------------------------------------------- matrices
+  function mat4() { return new Float32Array(16); }
+  function ident(m) {
+    m[0]=1;m[1]=0;m[2]=0;m[3]=0; m[4]=0;m[5]=1;m[6]=0;m[7]=0;
+    m[8]=0;m[9]=0;m[10]=1;m[11]=0; m[12]=0;m[13]=0;m[14]=0;m[15]=1; return m;
+  }
+  function mul(a, b) {
+    var o = mat4();
+    for (var c = 0; c < 4; c++) {
+      for (var r = 0; r < 4; r++) {
+        o[c*4+r] = a[r]*b[c*4] + a[4+r]*b[c*4+1] + a[8+r]*b[c*4+2] + a[12+r]*b[c*4+3];
+      }
+    }
+    return o;
+  }
+  function perspective(fovy, aspect, near, far) {
+    var f = 1 / Math.tan(fovy / 2), m = mat4();
+    m[0] = f / aspect; m[5] = f;
+    m[10] = (far + near) / (near - far); m[11] = -1;
+    m[14] = (2 * far * near) / (near - far);
+    return m;
+  }
+  function translate(x, y, z) {
+    var m = ident(mat4()); m[12] = x; m[13] = y; m[14] = z; return m;
+  }
+  function scaleM(s) {
+    var m = ident(mat4()); m[0] = s; m[5] = s; m[10] = s; return m;
+  }
+  function rotX(a) {
+    var m = ident(mat4()), c = Math.cos(a), s = Math.sin(a);
+    m[5] = c; m[6] = s; m[9] = -s; m[10] = c; return m;
+  }
+  function rotY(a) {
+    var m = ident(mat4()), c = Math.cos(a), s = Math.sin(a);
+    m[0] = c; m[2] = -s; m[8] = s; m[10] = c; return m;
+  }
+  function rotZ(a) {
+    var m = ident(mat4()), c = Math.cos(a), s = Math.sin(a);
+    m[0] = c; m[1] = s; m[4] = -s; m[5] = c; return m;
+  }
+
+  // ------------------------------------------------------------- geometry
+  function sphere(radius, seg, rings) {
+    var pos = [], nor = [], idx = [], i, j;
+    for (j = 0; j <= rings; j++) {
+      var v = j / rings, phi = v * Math.PI;
+      for (i = 0; i <= seg; i++) {
+        var u = i / seg, th = u * Math.PI * 2;
+        var x = Math.sin(phi) * Math.cos(th), y = Math.cos(phi), z = Math.sin(phi) * Math.sin(th);
+        pos.push(x * radius, y * radius, z * radius);
+        nor.push(x, y, z);
+      }
+    }
+    for (j = 0; j < rings; j++) {
+      for (i = 0; i < seg; i++) {
+        var a = j * (seg + 1) + i, b = a + seg + 1;
+        idx.push(a, b, a + 1, a + 1, b, b + 1);
+      }
+    }
+    return { pos: new Float32Array(pos), nor: new Float32Array(nor), idx: new Uint16Array(idx) };
+  }
+
+  function torus(R, r, N, M) {
+    var pos = [], nor = [], idx = [], i, j;
+    for (j = 0; j <= M; j++) {
+      var v = j / M * Math.PI * 2;
+      for (i = 0; i <= N; i++) {
+        var u = i / N * Math.PI * 2;
+        var cx = R * Math.cos(u), cy = R * Math.sin(u);
+        var nx = Math.cos(v) * Math.cos(u), ny = Math.cos(v) * Math.sin(u), nz = Math.sin(v);
+        pos.push((R + r * Math.cos(v)) * Math.cos(u), (R + r * Math.cos(v)) * Math.sin(u), r * Math.sin(v));
+        nor.push(nx, ny, nz);
+        void cx; void cy;
+      }
+    }
+    for (j = 0; j < M; j++) {
+      for (i = 0; i < N; i++) {
+        var a = j * (N + 1) + i, b = a + N + 1;
+        idx.push(a, b, a + 1, a + 1, b, b + 1);
+      }
+    }
+    return { pos: new Float32Array(pos), nor: new Float32Array(nor), idx: new Uint16Array(idx) };
+  }
+
+  function quad() {
+    return {
+      pos: new Float32Array([-1,-1,0, 1,-1,0, -1,1,0, 1,1,0]),
+      nor: new Float32Array([0,0,1, 0,0,1, 0,0,1, 0,0,1]),
+      idx: new Uint16Array([0,1,2, 2,1,3]),
+      uv: new Float32Array([0,0, 1,0, 0,1, 1,1])
+    };
+  }
+
+  function mesh(g) {
+    var vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    function attr(loc, data, n) {
+      var b = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, b);
+      gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, n, gl.FLOAT, false, 0, 0);
+    }
+    attr(0, g.pos, 3);
+    attr(1, g.nor, 3);
+    if (g.uv) attr(2, g.uv, 2);
+    var ib = gl.createBuffer();
+    gl.bindBuffer(glElements, ib);
+    gl.bufferData(glElements, g.idx, gl.STATIC_DRAW);
+    gl.bindVertexArray(null);
+    return { vao: vao, count: g.idx.length };
+  }
+
+  var glElements = gl.ELEMENT_ARRAY_BUFFER;
+
+  // ------------------------------------------------------------- shaders
+  var VS = [
+    "#version 300 es",
+    "in vec3 aPos; in vec3 aNor; in vec2 aUV;",
+    "uniform mat4 uProj, uModel; uniform mat4 uView;",
+    "out vec3 vPos; out vec3 vNor; out vec2 vUV;",
+    "void main(){",
+    "  vec4 p = uModel * vec4(aPos, 1.0);",
+    "  vPos = p.xyz; vNor = mat3(uModel) * aNor; vUV = aUV;",
+    "  gl_Position = uProj * uView * p;",
+    "}"
+  ].join("\n");
+
+  var FS_SHELL = [
+    "#version 300 es",
+    "precision highp float;",
+    "in vec3 vPos; in vec3 vNor; in vec2 vUV;",
+    "uniform vec3 uCam; uniform float uBright;",
+    "out vec4 oColor;",
+    "void main(){",
+    "  vec3 n = normalize(vNor);",
+    "  vec3 v = normalize(uCam - vPos);",
+    "  float fres = pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 3.0);",
+    "  vec3 tint = mix(vec3(0.40, 0.82, 1.0), vec3(0.62, 0.52, 1.0), smoothstep(-0.7, 0.8, n.y));",
+    "  vec3 ldir = normalize(vec3(0.42, 0.78, 0.85));",
+    "  vec3 h = normalize(ldir + v);",
+    "  float spec = pow(max(dot(n, h), 0.0), 110.0);",
+    "  float spec2 = pow(max(dot(n, h), 0.0), 16.0) * 0.14;",
+    "  vec3 col = tint * fres * 0.62 + vec3(1.0) * spec * 1.35 + vec3(0.55, 0.78, 1.0) * spec2;",
+    "  float a = clamp(fres * 0.44 + spec * 0.9 + spec2 * 0.5 + smoothstep(0.90, 1.0, fres) * 0.30 + 0.025, 0.0, 0.86);",
+    "  oColor = vec4(col * uBright, a);",
+    "}"
+  ].join("\n");
+
+  var FS_CORE = [
+    "#version 300 es",
+    "precision highp float;",
+    "in vec3 vPos; in vec3 vNor; in vec2 vUV;",
+    "uniform vec3 uCam; uniform float uTime; uniform float uBright;",
+    "out vec4 oColor;",
+    "float hash(vec3 p){",
+    "  p = fract(p * 0.3183099 + vec3(0.11, 0.27, 0.41));",
+    "  p *= 17.0;",
+    "  return fract(p.x * p.y * p.z * (p.x + p.y + p.z));",
+    "}",
+    "float vnoise(vec3 x){",
+    "  vec3 i = floor(x); vec3 f = fract(x);",
+    "  f = f * f * (3.0 - 2.0 * f);",
+    "  return mix(mix(mix(hash(i + vec3(0,0,0)), hash(i + vec3(1,0,0)), f.x),",
+    "                 mix(hash(i + vec3(0,1,0)), hash(i + vec3(1,1,0)), f.x), f.y),",
+    "             mix(mix(hash(i + vec3(0,0,1)), hash(i + vec3(1,0,1)), f.x),",
+    "                 mix(hash(i + vec3(0,1,1)), hash(i + vec3(1,1,1)), f.x), f.y), f.z);",
+    "}",
+    "float fbm(vec3 p){",
+    "  float v = 0.0, a = 0.5;",
+    "  for (int i = 0; i < 4; i++){ v += a * vnoise(p); p *= 2.07; a *= 0.5; }",
+    "  return v;",
+    "}",
+    "void main(){",
+    "  vec3 n = normalize(vPos);",
+    "  float a = fbm(n * 3.1 + vec3(0.0, uTime * 0.30, uTime * 0.18));",
+    "  float b = fbm(n * 5.2 - vec3(uTime * 0.18, 0.0, uTime * 0.12) + 7.3);",
+    "  float swirl = smoothstep(0.30, 0.80, a * 0.66 + b * 0.46);",
+    "  vec3 deep = vec3(0.020, 0.095, 0.44);",
+    "  vec3 mid = vec3(0.035, 0.42, 0.95);",
+    "  vec3 cyan = vec3(0.14, 0.88, 1.0);",
+    "  vec3 violet = vec3(0.46, 0.26, 0.96);",
+    "  vec3 col = mix(deep, mid, smoothstep(0.15, 0.70, swirl));",
+    "  col = mix(col, cyan, smoothstep(0.62, 0.99, swirl) * 0.78);",
+    "  col = mix(col, violet, smoothstep(0.74, 1.0, b) * 0.30);",
+    "  float veins = pow(max(b - 0.68, 0.0) * 3.2, 2.0);",
+    "  col += vec3(0.35, 0.88, 1.0) * veins * 0.30;",
+    "  vec3 v = normalize(uCam - vPos);",
+    "  float rim = pow(1.0 - clamp(dot(normalize(vNor), v), 0.0, 1.0), 3.0);",
+    "  col += vec3(0.18, 0.48, 0.98) * rim * 0.45;",
+    "  float heart = pow(max(dot(normalize(vNor), normalize(uCam - vPos)), 0.0), 4.0);",
+    "  col += vec3(0.25, 0.80, 1.0) * heart * 0.28;",
+    "  col *= uBright * (0.56 + 0.52 * swirl);",
+    "  oColor = vec4(col, 1.0);",
+    "}"
+  ].join("\n");
+
+  var FS_RING = [
+    "#version 300 es",
+    "precision highp float;",
+    "in vec3 vPos; in vec3 vNor; in vec2 vUV;",
+    "uniform vec3 uColor; uniform float uAlpha; uniform vec3 uCam;",
+    "out vec4 oColor;",
+    "void main(){",
+    "  vec3 n = normalize(vNor);",
+    "  vec3 v = normalize(uCam - vPos);",
+    "  float edge = pow(1.0 - abs(dot(n, v)), 1.3);",
+    "  float a = uAlpha * (0.45 + 0.55 * edge);",
+    "  oColor = vec4(uColor * (0.85 + 0.7 * edge), a);",
+    "}"
+  ].join("\n");
+
+  var FS_EYE = [
+    "#version 300 es",
+    "precision highp float;",
+    "in vec2 vUV;",
+    "uniform float uOpen; uniform float uGlow; uniform vec3 uColor;",
+    "out vec4 oColor;",
+    "void main(){",
+    "  vec2 q = (vUV - 0.5) * 2.0;",
+    "  q.y /= max(uOpen, 0.06);",
+    "  float d = length(q * vec2(1.0, 1.05));",
+    "  float body = 1.0 - smoothstep(0.48, 0.70, d);",
+    "  float glow = exp(-d * d * 1.9) * 0.55;",
+    "  float spark = 1.0 - smoothstep(0.0, 0.30, length(q - vec2(-0.16, -0.18)));",
+    "  float a = clamp(body * 0.9 + glow * 0.55, 0.0, 1.0);",
+    "  vec3 col = uColor * (body * 0.88 + glow * 0.6) + vec3(1.0) * spark * 0.45;",
+    "  oColor = vec4(col * uGlow * uOpen, a * uGlow);",
+    "}"
+  ].join("\n");
+
+  var FS_HALO = [
+    "#version 300 es",
+    "precision highp float;",
+    "in vec2 vUV;",
+    "uniform vec3 uColor; uniform float uAlpha;",
+    "out vec4 oColor;",
+    "void main(){",
+    "  vec2 q = (vUV - 0.5) * 2.0;",
+    "  float d = length(q);",
+    "  float a = exp(-d * d * 3.2) * uAlpha;",
+    "  a += exp(-d * d * 12.0) * uAlpha * 0.6;",
+    "  oColor = vec4(uColor * a, a);",
+    "}"
+  ].join("\n");
+
+  var FS_WAVE = [
+    "#version 300 es",
+    "precision highp float;",
+    "in vec2 vUV;",
+    "uniform float uRadius; uniform float uAlpha; uniform vec3 uColor;",
+    "out vec4 oColor;",
+    "void main(){",
+    "  vec2 q = (vUV - 0.5) * 2.0;",
+    "  float d = length(q);",
+    "  float w = 0.055;",
+    "  float ring = 1.0 - smoothstep(0.0, w, abs(d - uRadius));",
+    "  float a = ring * uAlpha;",
+    "  oColor = vec4(uColor * a, a);",
+    "}"
+  ].join("\n");
+
+  function compile(fs) {
+    var p = gl.createProgram();
+    [[gl.VERTEX_SHADER, VS], [gl.FRAGMENT_SHADER, fs]].forEach(function (pair) {
+      var s = gl.createShader(pair[0]);
+      gl.shaderSource(s, pair[1]);
+      gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+        console.log("shader error", gl.getShaderInfoLog(s));
+      }
+      gl.attachShader(p, s);
+    });
+    gl.bindAttribLocation(p, 0, "aPos");
+    gl.bindAttribLocation(p, 1, "aNor");
+    gl.bindAttribLocation(p, 2, "aUV");
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+      console.log("link error", gl.getProgramInfoLog(p));
+    }
+    return p;
+  }
+
+  var progShell = compile(FS_SHELL);
+  var progCore = compile(FS_CORE);
+  var progRing = compile(FS_RING);
+  var progEye = compile(FS_EYE);
+  var progHalo = compile(FS_HALO);
+  var progWave = compile(FS_WAVE);
+
+  var mSphere = mesh(sphere(1.0, 56, 40));
+  var mCore = mesh(sphere(0.66, 44, 32));
+  var mRingThin = mesh(torus(1.32, 0.010, 180, 10));
+  var mRingGlow = mesh(torus(1.32, 0.035, 150, 10));
+  var mQuad = mesh(quad());
+
+  function u(prog, name) { return gl.getUniformLocation(prog, name); }
+
+  var U = {
+    shell: { proj: u(progShell, "uProj"), view: u(progShell, "uView"), model: u(progShell, "uModel"),
+             cam: u(progShell, "uCam"), bright: u(progShell, "uBright") },
+    core: { proj: u(progCore, "uProj"), view: u(progCore, "uView"), model: u(progCore, "uModel"),
+            cam: u(progCore, "uCam"), time: u(progCore, "uTime"), bright: u(progCore, "uBright") },
+    ring: { proj: u(progRing, "uProj"), view: u(progRing, "uView"), model: u(progRing, "uModel"),
+            cam: u(progRing, "uCam"), color: u(progRing, "uColor"), alpha: u(progRing, "uAlpha") },
+    eye: { proj: u(progEye, "uProj"), view: u(progEye, "uView"), model: u(progEye, "uModel"),
+           open: u(progEye, "uOpen"), glow: u(progEye, "uGlow"), color: u(progEye, "uColor") },
+    halo: { proj: u(progHalo, "uProj"), view: u(progHalo, "uView"), model: u(progHalo, "uModel"),
+            color: u(progHalo, "uColor"), alpha: u(progHalo, "uAlpha") },
+    wave: { proj: u(progWave, "uProj"), view: u(progWave, "uView"), model: u(progWave, "uModel"),
+            radius: u(progWave, "uRadius"), alpha: u(progWave, "uAlpha"), color: u(progWave, "uColor") }
+  };
+
+  var camZ = 3.9;
+  var proj = perspective(38 * Math.PI / 180, 1, 0.1, 40);
+  var view = translate(0, 0, -camZ);
+  var camPos = [0, 0, camZ];
+  var SCENE = 0.86;
+
+  function resize() {
+    var dpr = Math.min(window.devicePixelRatio || 1, 3);
+    var w = Math.max(1, Math.round(canvas.clientWidth * dpr));
+    var h = Math.max(1, Math.round(canvas.clientHeight * dpr));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w; canvas.height = h;
+    }
+    proj = perspective(38 * Math.PI / 180, w / h, 0.1, 40);
+    gl.viewport(0, 0, w, h);
+  }
+  window.addEventListener("resize", resize);
+  resize();
+
+  var last = performance.now();
+
+  function drawMesh(m, prog, uniforms, model, setup) {
+    gl.useProgram(prog);
+    gl.uniformMatrix4fv(uniforms.proj, false, proj);
+    gl.uniformMatrix4fv(uniforms.view, false, view);
+    gl.uniformMatrix4fv(uniforms.model, false, model);
+    if (uniforms.cam) gl.uniform3fv(uniforms.cam, camPos);
+    if (setup) setup(uniforms);
+    gl.bindVertexArray(m.vao);
+    gl.drawElements(gl.TRIANGLES, m.count, gl.UNSIGNED_SHORT, 0);
+  }
+
+  function frame(now) {
+    if (!running) return;
+    var dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    var t = (now - t0) / 1000;
+
+    lookX += (lookTX - lookX) * Math.min(1, dt * 6);
+    lookY += (lookTY - lookY) * Math.min(1, dt * 6);
+
+    var idle = state === "idle", work = state === "work",
+        alert = state === "alert", paused = state === "paused";
+
+    var ringSpeed = idle ? 0.42 : work ? 2.5 : alert ? 1.5 : 0.14;
+    var spin = ringSpeed * t;
+    var bob = idle ? Math.sin(t * 1.25) * 0.055
+            : work ? Math.sin(t * 5.0) * 0.025
+            : paused ? Math.sin(t * 0.6) * 0.02 : 0;
+    var jump = 0;
+    if (alert) {
+      var age = t - alertAt;
+      if (age >= 0 && age < 1.1) jump = Math.abs(Math.sin(age * 7.0)) * 0.16 * (1.0 - age / 1.1);
+    }
+
+    var baseBright = idle ? 0.95 : work ? 1.25 : alert ? 1.4 : 0.38;
+    var pulse = work ? 0.16 + 0.16 * Math.sin(t * 7.0)
+              : paused ? 0.06 * Math.sin(t * 0.9)
+              : 0.04 * Math.sin(t * 1.7);
+    var bright = baseBright + pulse;
+
+    var eyeOpen = 1.0;
+    var phase = (t - blinkAt) % 4.6;
+    if (phase < 0) phase += 4.6;
+    if (phase < 0.14) eyeOpen = 1.0 - Math.sin((phase / 0.14) * Math.PI) * 0.92;
+    var eyeGlow = idle ? 1.0 : work ? 1.25 : alert ? 1.5 : 0.5;
+
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+    var root = mul(scaleM(SCENE), translate(0, bob + jump, 0));
+
+    // soft halo behind everything
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE);
+    gl.disable(gl.DEPTH_TEST);
+    gl.depthMask(false);
+    var haloColor = alert ? [0.62, 0.45, 1.0] : work ? [0.15, 0.85, 1.0] : [0.16, 0.55, 1.0];
+    var haloAlpha = (idle ? 0.20 : work ? 0.32 : alert ? 0.46 : 0.09) + pulse * 0.20;
+    drawMesh(mQuad, progHalo, U.halo, mul(root, mul(translate(0, 0, -0.9), scaleM(1.9))), function (uni) {
+      gl.uniform3fv(uni.color, haloColor);
+      gl.uniform1f(uni.alpha, haloAlpha);
+    });
+
+    // glowing core
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthMask(true);
+    gl.enable(gl.CULL_FACE);
+    gl.cullFace(gl.BACK);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    drawMesh(mCore, progCore, U.core, mul(root, rotY(t * 0.12)), function (uni) {
+      gl.uniform1f(uni.time, t);
+      gl.uniform1f(uni.bright, bright);
+    });
+
+    // rings: a wide faint glow and a thin bright line, each with additive light
+    gl.depthMask(false);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+    var rings = [
+      { rot: mul(rotX(1.16), rotZ(0.22)), ang: spin, color: [0.16, 0.88, 1.0] },
+      { rot: mul(rotX(-0.62), rotY(0.95)), ang: -spin * 0.72 + 1.1, color: [0.62, 0.42, 1.0] }
+    ];
+    for (var r = 0; r < rings.length; r++) {
+      var R = rings[r];
+      var m = mul(root, mul(R.rot, rotY(R.ang)));
+      var ringAlpha = (idle ? 0.55 : work ? 0.85 : alert ? 0.95 : 0.22);
+      drawMesh(mRingGlow, progRing, U.ring, m, function (uni) {
+        gl.uniform3fv(uni.color, R.color);
+        gl.uniform1f(uni.alpha, ringAlpha * 0.32);
+      });
+      drawMesh(mRingThin, progRing, U.ring, mul(m, ident(mat4())), function (uni) {
+        gl.uniform3fv(uni.color, R.color);
+        gl.uniform1f(uni.alpha, ringAlpha);
+      });
+    }
+
+    // glass shell over the core
+    gl.cullFace(gl.FRONT);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthMask(false);
+    drawMesh(mSphere, progShell, U.shell, root, function (uni) {
+      gl.uniform1f(uni.bright, idle ? 1.0 : work ? 1.1 : alert ? 1.2 : 0.6);
+    });
+
+    // eyes sit on the core's face, drawn with light so they read through glass
+    gl.disable(gl.CULL_FACE);
+    gl.disable(gl.DEPTH_TEST);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+    var eyeY = 0.035 + lookY * 0.045;
+    var eyeX = 0.215;
+    var eyeZ = 0.615;
+    var eyeSize = 0.125;
+    for (var e = 0; e < 2; e++) {
+      var sx = (e === 0 ? -1 : 1);
+      var lookShift = lookX * 0.055;
+      var mEye = mul(root, translate(sx * eyeX + lookShift, eyeY, eyeZ));
+      var sq = ident(mat4()); sq[0] = eyeSize * 1.14; sq[5] = eyeSize * 0.94; sq[10] = eyeSize;
+      mEye = mul(mEye, sq);
+      drawMesh(mQuad, progEye, U.eye, mEye, function (uni) {
+        gl.uniform1f(uni.open, eyeOpen);
+        gl.uniform1f(uni.glow, eyeGlow);
+        gl.uniform3fv(uni.color, [0.72, 0.96, 1.0]);
+      });
+    }
+
+    // alert: one soft wave leaving the orb
+    if (alert) {
+      var age2 = t - alertAt;
+      if (age2 >= 0 && age2 < 0.9) {
+        var k = age2 / 0.9;
+        drawMesh(mQuad, progWave, U.wave, mul(root, scaleM(0.75 + k * 0.85)), function (uni) {
+          gl.uniform1f(uni.radius, 0.55);
+          gl.uniform1f(uni.alpha, (1.0 - k) * 0.85);
+          gl.uniform3fv(uni.color, [0.55, 0.90, 1.0]);
+        });
+      }
+    }
+
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
+    gl.bindVertexArray(null);
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  // ------------------------------------------------------------- fallback
+  function fallback2d() {
+    var ctx2 = canvas.getContext("2d");
+    function draw(now) {
+      var t = now / 1000, dpr = Math.min(window.devicePixelRatio || 1, 2);
+      var w = canvas.clientWidth * dpr, h = canvas.clientHeight * dpr;
+      if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+      ctx2.clearRect(0, 0, w, h);
+      var cx = w / 2, cy = h / 2, R = Math.min(w, h) * 0.30;
+      var g = ctx2.createRadialGradient(cx, cy, 0, cx, cy, R * 1.9);
+      g.addColorStop(0, "rgba(60,190,255,0.55)");
+      g.addColorStop(0.55, "rgba(40,90,255,0.18)");
+      g.addColorStop(1, "rgba(0,0,0,0)");
+      ctx2.fillStyle = g;
+      ctx2.fillRect(0, 0, w, h);
+      var core = ctx2.createRadialGradient(cx - R * 0.25, cy - R * 0.25, R * 0.1, cx, cy, R);
+      core.addColorStop(0, "#7df9ff");
+      core.addColorStop(0.45, "#1f7bff");
+      core.addColorStop(1, "#0a2a9c");
+      ctx2.fillStyle = core;
+      ctx2.beginPath(); ctx2.arc(cx, cy, R, 0, Math.PI * 2); ctx2.fill();
+      ctx2.fillStyle = "#eafcff";
+      ctx2.beginPath(); ctx2.ellipse(cx - R * 0.30, cy - R * 0.05, R * 0.10, R * 0.13, 0, 0, Math.PI * 2); ctx2.fill();
+      ctx2.beginPath(); ctx2.ellipse(cx + R * 0.30, cy - R * 0.05, R * 0.10, R * 0.13, 0, 0, Math.PI * 2); ctx2.fill();
+      ctx2.strokeStyle = "rgba(75,235,255,0.9)";
+      ctx2.lineWidth = Math.max(1, w * 0.008);
+      ctx2.beginPath(); ctx2.ellipse(cx, cy, R * 1.35, R * 0.45, -0.5 + Math.sin(t * 0.4) * 0.2, 0, Math.PI * 2); ctx2.stroke();
+      ctx2.strokeStyle = "rgba(160,110,255,0.85)";
+      ctx2.beginPath(); ctx2.ellipse(cx, cy, R * 1.30, R * 0.40, 0.8 + t * 0.3, 0, Math.PI * 2); ctx2.stroke();
+      ctx2.strokeStyle = "rgba(220,245,255,0.65)";
+      ctx2.beginPath(); ctx2.arc(cx, cy, R * 0.99, 0, Math.PI * 2); ctx2.stroke();
+      requestAnimationFrame(draw);
+    }
+    requestAnimationFrame(draw);
+  }
+})();
+</script>
+</body>
+</html>

@@ -38,20 +38,20 @@ class ScreenShot(val base64: String, val width: Int, val height: Int) {
  */
 object ScreenShotter {
     /**
-     * A 640px long side and 50% JPEG: another ~30% smaller than the 768/60 pair,
+     * A 512px long side and 45% JPEG: another ~30% smaller than the 640/50 pair,
      * so each frame uploads and is read by the model sooner. The node listing
      * still carries exact labels and boxes; the picture is for what has no
      * label, and a tap is placed from the picture's own scale note.
      */
-    private const val MAX_LONG_SIDE = 640
-    private const val QUALITY = 50
+    private const val MAX_LONG_SIDE = 512
+    private const val QUALITY = 45
 
     /**
-     * 340 ms, just past the platform's 333 ms floor: the shortest gap Android
-     * 11+ allows, so a read after a press gets its frame a third of a second
-     * after the last one instead of half a second.
+     * 280 ms: the platform still refuses anything under ~250 ms, and 280 is as
+     * close to that floor as stays reliable, so the frame after a press arrives
+     * sooner than a third of a second.
      */
-    private const val MIN_INTERVAL_MS = 340L
+    private const val MIN_INTERVAL_MS = 280L
     private const val ERROR_INTERVAL_SHORT = 3
     private const val WAIT_MS = 2500L
 

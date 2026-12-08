@@ -82,17 +82,17 @@ class PhoneLinkAccessibilityService : AccessibilityService() {
     // ------------------------------------------------------ screen going dark
 
     /**
-     * The screen turning off ends the unlock window at once. A phone in a
-     * pocket is dark with the service still running, and an open window there
-     * is exactly how the assistant would press things nobody asked it to.
-     * Locking needs no biometric: it only ever takes permission away.
+     * The screen going dark rests the pet animation and the room watch to save
+     * battery; the control permission itself stays as the owner left it. On the
+     * Fold's cover screen this is the usual state while the phone sits in a
+     * pocket, and v4 does not take the assistant away for it.
      */
-    private val screenOff = object : BroadcastReceiver() {
+    private val screenPower = object : BroadcastReceiver() {
         override fun onReceive(c: Context?, intent: Intent?) {
-            if (intent?.action != Intent.ACTION_SCREEN_OFF) return
-            AgentEngine.stop("화면이 꺼져서 자동 잠금")
-            Gate.lock(applicationContext)
-            overlay?.refreshStatus()
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> overlay?.onScreenOff()
+                Intent.ACTION_SCREEN_ON -> overlay?.onScreenOn()
+            }
         }
     }
 
@@ -101,7 +101,11 @@ class PhoneLinkAccessibilityService : AccessibilityService() {
     private fun registerScreenOff() {
         if (screenOffOn) return
         try {
-            registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF))
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+            }
+            registerReceiver(screenPower, filter)
             screenOffOn = true
         } catch (e: Throwable) {
             // the service is going away; nothing to watch
@@ -111,7 +115,7 @@ class PhoneLinkAccessibilityService : AccessibilityService() {
     private fun unregisterScreenOff() {
         if (!screenOffOn) return
         try {
-            unregisterReceiver(screenOff)
+            unregisterReceiver(screenPower)
         } catch (e: Throwable) {
             // already unregistered
         }
@@ -245,7 +249,7 @@ class PhoneLinkAccessibilityService : AccessibilityService() {
         return try {
             // One frame is enough for the INVISIBLE windows to finish drawing
             // out of the composition before the display is captured.
-            Thread.sleep(40L)
+            Thread.sleep(20L)
             ScreenShotter.capture(this)
         } catch (e: Throwable) {
             null
@@ -298,6 +302,7 @@ class PhoneLinkAccessibilityService : AccessibilityService() {
     }
 
     fun tap(x: Int, y: Int): Boolean = withOverlayOutOfTheWay {
+        overlay?.petWorkAt(x, y)
         val path = Path()
         path.moveTo(x.toFloat(), y.toFloat())
         gesture(path, 60L)
@@ -360,6 +365,7 @@ class PhoneLinkAccessibilityService : AccessibilityService() {
         val r = Rect()
         ref.node.getBoundsInScreen(r)
         if (r.width() <= 0 || r.height() <= 0) return false
+        overlay?.petWorkAt(r.centerX(), r.centerY())
         return tap(r.centerX(), r.centerY())
     }
 

@@ -123,14 +123,8 @@ object AgentEngine {
      * What to say to a status question while the gate is closed. No tool could
      * run anyway, and the owner asked about exactly this state.
      */
-    private fun lockedAnswer(ctx: Context): String = when {
-        Prefs.stopped(ctx) ->
-            "지금은 정지 상태예요. 생체 해제로 다시 열어 주시면 바로 이어서 할게요."
-        !Prefs.eyeOn(ctx) ->
-            "눈(보기)이 꺼져 있어서 잠깐 숨을 고른 상태예요. 설정에서 눈을 켜 주세요."
-        else ->
-            "해제 시간이 끝나서 잠겼어요(" + lastStopReason + "). 생체 해제하고 다시 불러 주시면 이어서 할게요."
-    }
+    private fun lockedAnswer(ctx: Context): String =
+        "지금은 일시정지 상태예요(" + lastStopReason + "). 위의 ▶를 누르면 바로 이어서 할게요."
 
     fun submit(command: String) {
         val svc = service
@@ -146,22 +140,9 @@ object AgentEngine {
         // A status question asked by a phone that is locked, stopped or with its
         // eyes off is answered here, in words: it needs no screen and no model,
         // and the reason is already known.
-        if ((Prefs.stopped(ctx) || !Gate.isUnlocked(ctx) || !Prefs.eyeOn(ctx)) &&
-            isTalkOnly(command)
-        ) {
-            ui("💬 " + lockedAnswer(ctx))
-            return
-        }
-        if (Prefs.stopped(ctx)) {
-            ui("⏹ 정지 상태입니다. 재개는 폰 주인(생체 해제)만 할 수 있어요.")
-            return
-        }
-        if (!Gate.isUnlocked(ctx)) {
-            ui("🔒 잠금 상태입니다. 생체 해제 후 다시 말해 주세요.")
-            return
-        }
-        if (!Prefs.eyeOn(ctx)) {
-            ui("👁 눈(보기)이 꺼져 있습니다. 설정에서 켜 주세요.")
+        if (Prefs.isPaused(ctx)) {
+            ui(if (isTalkOnly(command)) "💬 " + lockedAnswer(ctx)
+            else "⏸ 지금은 일시정지 상태예요. 위의 ▶를 누르면 바로 할게요.")
             return
         }
 
@@ -182,12 +163,13 @@ object AgentEngine {
             ui("↩️ 하던 일은 잠깐 멈추고 새 말부터 들을게요.")
         }
 
+        service?.overlayController()?.setPetState("work")
         scope.launch {
             // A step already in flight (a screen read or one HTTP call) is given
             // a moment to unwind, so two loops never write the same history.
             if (previous != null) withTimeoutOrNull(2_000L) { previous.join() }
             if (id != runId) return@launch
-            if (Prefs.stopped(ctx) || !Gate.isUnlocked(ctx) || !Prefs.eyeOn(ctx)) {
+            if (Prefs.isPaused(ctx)) {
                 running = false
                 return@launch
             }
@@ -209,7 +191,7 @@ object AgentEngine {
     private fun clone(part: JSONObject): JSONObject = JSONObject(part.toString())
 
     private fun stepAllowed(ctx: Context): Boolean =
-        !halt && !Prefs.stopped(ctx) && Gate.isUnlocked(ctx) && Prefs.eyeOn(ctx)
+        !halt && !Prefs.isPaused(ctx)
 
     private fun describe(name: String, args: JSONObject): String = when (name) {
         "get_screen_state" -> "화면 읽기"
@@ -646,11 +628,7 @@ object AgentEngine {
 
             while (steps < MAX_STEPS) {
                 if (!stepAllowed(ctx)) {
-                    val why = when {
-                        Prefs.stopped(ctx) -> "정지 버튼이 눌려 있음"
-                        !Prefs.eyeOn(ctx) -> "눈(보기)이 꺼져 있음"
-                        else -> "해제 시간이 끝나 자동 잠금"
-                    }
+                    val why = if (Prefs.isPaused(ctx)) "주인이 일시정지" else "중단"
                     noteStop(why)
                     ui("⏹ $why — 이어서 하려면 생체 해제 후 다시 말해 주세요.")
                     break
@@ -698,6 +676,7 @@ object AgentEngine {
                         continue
                     }
                     ui("⚠️ ${resp.error}")
+                    service?.overlayController()?.setPetState("alert")
                     break
                 }
                 val parts = resp.parts
@@ -746,7 +725,7 @@ object AgentEngine {
                         stopped || halt || !stepAllowed(ctx) -> {
                             stopped = true
                             if (halt && stepAllowed(ctx)) noteStop("주인이 새 말을 해서 하던 일을 멈춤")
-                            else if (!stepAllowed(ctx)) noteStop("해제 시간이 끝나 자동 잠금")
+                            else if (!stepAllowed(ctx)) noteStop("일시정지")
                             ToolExecutor.refused("중단되어 실행하지 않았습니다.")
                         }
                         !waitWhileOwnerTyping(ctx) -> {
@@ -808,6 +787,8 @@ object AgentEngine {
                 commit(conv)
                 running = false
                 service?.overlayController()?.progressDone()
+                service?.overlayController()
+                    ?.setPetState(if (Prefs.isPaused(ctx)) "paused" else "idle")
             }
         }
     }

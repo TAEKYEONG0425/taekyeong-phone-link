@@ -36,9 +36,7 @@ object ToolExecutor {
     fun execute(svc: PhoneLinkAccessibilityService, name: String, args: JSONObject): Out {
         val ctx: Context = svc.applicationContext
 
-        if (Prefs.stopped(ctx)) return err("정지 상태입니다. 재개는 폰 주인만 할 수 있습니다.", true)
-        if (!Gate.isUnlocked(ctx)) return err("잠금 상태입니다. 생체 해제가 필요합니다.", true)
-        if (!Prefs.eyeOn(ctx)) return err("눈(보기)이 꺼져 있습니다.", true)
+        if (Prefs.isPaused(ctx)) return err("일시정지 상태입니다. ▶ 재개를 누르면 바로 이어서 해요.", true)
 
         val pkg = PhoneLinkAccessibilityService.currentPackage()
         if (FinanceGuard.gate(ctx, pkg)) return err(FinanceGuard.message(), true)
@@ -46,14 +44,6 @@ object ToolExecutor {
         // 보내기 button lives there, and only the owner's finger may press it.
         if (pkg == ctx.packageName) {
             return hint("지금 앞에 금콩 링크 창이 있습니다. 다른 앱으로 돌아간 뒤 다시 시도하세요.")
-        }
-
-        // Waiting, reading and the room read move nothing on screen, so they are
-        // allowed in view-only mode. Everything that touches the screen is not.
-        val viewOnlyAllowed = name == "get_screen_state" || name == "wait_seconds" ||
-            name == "fetch_office_messages"
-        if (!viewOnlyAllowed && !Prefs.controlOn(ctx)) {
-            return err("보기 전용 모드입니다. 제어를 켜야 누르거나 입력할 수 있습니다.", true)
         }
 
         return when (name) {

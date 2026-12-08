@@ -11,8 +11,8 @@ android {
         applicationId = "com.taekyeong.phonelink"
         minSdk = 30
         targetSdk = 34
-        versionCode = 9
-        versionName = "3.2.0"
+        versionCode = 11
+        versionName = "4.0.0"
         resourceConfigurations += listOf("ko", "en")
     }
 
@@ -52,6 +52,5 @@ android {
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
-    implementation("androidx.biometric:biometric:1.1.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 }
