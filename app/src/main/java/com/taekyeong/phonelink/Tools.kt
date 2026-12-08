@@ -1,0 +1,124 @@
+package com.taekyeong.phonelink
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * The only tools the AI is given. Nothing outside this list is executable:
+ * there is no shell, no app-launch-by-package, no clipboard, no location.
+ */
+object Tools {
+
+    private fun prop(type: String, desc: String): JSONObject =
+        JSONObject().put("type", type).put("description", desc)
+
+    private fun fn(
+        name: String,
+        desc: String,
+        properties: JSONObject?,
+        required: List<String>
+    ): JSONObject {
+        val o = JSONObject().put("name", name).put("description", desc)
+        val params = JSONObject().put("type", "OBJECT")
+        params.put("properties", properties ?: JSONObject())
+        if (required.isNotEmpty()) params.put("required", JSONArray(required))
+        o.put("parameters", params)
+        return o
+    }
+
+    fun declarations(): JSONArray {
+        val arr = JSONArray()
+
+        arr.put(
+            fn(
+                "get_screen_state",
+                "지금 화면에 보이는 UI 항목을 id·텍스트·좌표와 함께 읽는다. 항목을 누르기 전에 먼저 읽는다. 읽는 동안 폰 상단에 '금콩 보는 중' 표시가 뜬다.",
+                null,
+                emptyList()
+            )
+        )
+
+        arr.put(
+            fn(
+                "click_node",
+                "get_screen_state에서 받은 id의 항목을 사람처럼 누른다.",
+                JSONObject().put("node_id", prop("INTEGER", "화면 읽기에서 받은 항목 id")),
+                listOf("node_id")
+            )
+        )
+
+        arr.put(
+            fn(
+                "click_by_text",
+                "화면에 보이는 이름(텍스트)으로 항목을 찾아 누른다. 같은 이름이 여러 개면 누르지 말고 주인에게 묻는다.",
+                JSONObject()
+                    .put("text", prop("STRING", "찾을 이름/텍스트"))
+                    .put("exact", prop("BOOLEAN", "true면 정확히 같은 이름만, false(기본)면 포함하는 이름")),
+                listOf("text")
+            )
+        )
+
+        arr.put(
+            fn(
+                "tap_xy",
+                "화면의 특정 좌표를 누른다. 이름으로 찾을 수 없을 때만 쓴다.",
+                JSONObject()
+                    .put("x", prop("INTEGER", "x 좌표(px)"))
+                    .put("y", prop("INTEGER", "y 좌표(px)")),
+                listOf("x", "y")
+            )
+        )
+
+        arr.put(
+            fn(
+                "scroll",
+                "화면을 스크롤한다. direction: down(아래 내용 보기), up(위로), left, right.",
+                JSONObject().put("direction", prop("STRING", "down | up | left | right")),
+                listOf("direction")
+            )
+        )
+
+        arr.put(
+            fn(
+                "swipe",
+                "화면을 두 지점 사이로 민다(스크롤 제스처 직접 지정).",
+                JSONObject()
+                    .put("x1", prop("INTEGER", "시작 x"))
+                    .put("y1", prop("INTEGER", "시작 y"))
+                    .put("x2", prop("INTEGER", "끝 x"))
+                    .put("y2", prop("INTEGER", "끝 y"))
+                    .put("duration_ms", prop("INTEGER", "제스처 시간(ms), 기본 300")),
+                listOf("x1", "y1", "x2", "y2")
+            )
+        )
+
+        arr.put(
+            fn(
+                "drag",
+                "항목을 잡고 끌어 이동한다(드래그).",
+                JSONObject()
+                    .put("x1", prop("INTEGER", "시작 x"))
+                    .put("y1", prop("INTEGER", "시작 y"))
+                    .put("x2", prop("INTEGER", "끝 x"))
+                    .put("y2", prop("INTEGER", "끝 y"))
+                    .put("duration_ms", prop("INTEGER", "끌기 시간(ms), 기본 600")),
+                listOf("x1", "y1", "x2", "y2")
+            )
+        )
+
+        arr.put(
+            fn(
+                "edit_text",
+                "지정한 입력칸에 글자를 직접 넣는다(자판 흉내 없이 ACTION_SET_TEXT).",
+                JSONObject()
+                    .put("node_id", prop("INTEGER", "입력칸 항목 id"))
+                    .put("text", prop("STRING", "넣을 글자")),
+                listOf("node_id", "text")
+            )
+        )
+
+        arr.put(fn("go_back", "뒤로 가기.", null, emptyList()))
+        arr.put(fn("go_home", "홈으로 가기.", null, emptyList()))
+        return arr
+    }
+}

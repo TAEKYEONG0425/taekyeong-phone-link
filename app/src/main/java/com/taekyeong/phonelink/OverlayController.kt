@@ -1,0 +1,484 @@
+package com.taekyeong.phonelink
+
+import android.accessibilityservice.AccessibilityService
+import android.content.Context
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.text.InputType
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+
+/**
+ * Everything the owner sees floating over other apps:
+ *  - the "금콩 보는 중 👀" badge while the screen is being read,
+ *  - the yellow bubble that opens the mini chat,
+ *  - the mini chat panel itself (progress + command input).
+ *
+ * The bubble is also the quick-lock gesture: drag it to the bottom of the
+ * screen and the app locks immediately.
+ */
+class OverlayController(private val svc: AccessibilityService) {
+
+    private val ctx: Context = svc.applicationContext
+    private val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private val main = Handler(Looper.getMainLooper())
+
+    private var badge: TextView? = null
+    private var bubble: View? = null
+    private var panel: View? = null
+    private var logView: TextView? = null
+    private var statusView: TextView? = null
+    private var inputView: EditText? = null
+    private val lines = ArrayList<String>()
+
+    private fun dp(v: Int): Int = (v * ctx.resources.displayMetrics.density).toInt()
+
+    private fun toast(msg: String) {
+        main.post { Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show() }
+    }
+
+    // ------------------------------------------------------------------ setup
+
+    fun attach() {
+        if (!Settings.canDrawOverlays(ctx)) return
+        if (Prefs.bubbleOn(ctx)) showBubble(true)
+    }
+
+    fun detach() {
+        main.post {
+            removeView(bubble).also { bubble = null }
+            removeView(panel).also { panel = null }
+            removeView(badge).also { badge = null }
+            logView = null
+            statusView = null
+            inputView = null
+        }
+    }
+
+    private fun removeView(v: View?) {
+        if (v == null) return
+        try {
+            wm.removeViewImmediate(v)
+        } catch (e: Throwable) {
+            // already detached
+        }
+    }
+
+    // ------------------------------------------------------------------ badge
+
+    fun showBadge(on: Boolean) {
+        main.post {
+            if (on) {
+                if (badge != null) return@post
+                if (!Settings.canDrawOverlays(ctx)) return@post
+                val tv = TextView(ctx).apply {
+                    text = "금콩 보는 중 👀"
+                    setTextColor(Color.WHITE)
+                    textSize = 11.5f
+                    gravity = Gravity.CENTER
+                    setPadding(dp(12), dp(5), dp(12), dp(5))
+                    background = GradientDrawable().apply {
+                        cornerRadii = floatArrayOf(
+                            dp(14).toFloat(), dp(14).toFloat(),
+                            dp(14).toFloat(), dp(14).toFloat(),
+                            dp(14).toFloat(), dp(14).toFloat(),
+                            dp(14).toFloat(), dp(14).toFloat()
+                        )
+                        setColor(Color.parseColor("#E6111827"))
+                        setStroke(dp(1), Color.parseColor("#802DD4BF"))
+                    }
+                }
+                val lp = WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    PixelFormat.TRANSLUCENT
+                )
+                lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                lp.y = dp(6)
+                try {
+                    wm.addView(tv, lp)
+                    badge = tv
+                } catch (e: Throwable) {
+                    // ignore: badge is a courtesy, not a requirement
+                }
+            } else {
+                removeView(badge)
+                badge = null
+            }
+        }
+    }
+
+    fun flashBadge() {
+        showBadge(true)
+        main.postDelayed({ showBadge(false) }, 1400L)
+    }
+
+    // ----------------------------------------------------------------- bubble
+
+    fun showBubble(on: Boolean) {
+        main.post {
+            if (!on) {
+                removeView(bubble)
+                bubble = null
+                Prefs.setBubbleOn(ctx, false)
+                return@post
+            }
+            if (bubble != null) return@post
+            if (!Settings.canDrawOverlays(ctx)) {
+                toast("'다른 앱 위에 표시' 권한이 필요합니다.")
+                return@post
+            }
+            Prefs.setBubbleOn(ctx, true)
+            val size = dp(52)
+            val v = TextView(ctx).apply {
+                text = "🙈"
+                textSize = 20f
+                gravity = Gravity.CENTER
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.parseColor("#F2FFD54A"))
+                    setStroke(dp(2), Color.parseColor("#B3111827"))
+                }
+            }
+            val lp = WindowManager.LayoutParams(
+                size,
+                size,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            )
+            lp.gravity = Gravity.TOP or Gravity.START
+            lp.x = dp(6)
+            lp.y = dp(260)
+            attachBubbleTouch(v, lp)
+            try {
+                wm.addView(v, lp)
+                bubble = v
+            } catch (e: Throwable) {
+                toast("버블을 띄울 수 없습니다: ${e.message}")
+            }
+        }
+    }
+
+    private fun attachBubbleTouch(v: View, lp: WindowManager.LayoutParams) {
+        var downRawX = 0f
+        var downRawY = 0f
+        var startX = 0
+        var startY = 0
+        var moved = false
+
+        v.setOnTouchListener { _, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    startX = lp.x
+                    startY = lp.y
+                    moved = false
+                    v.alpha = 1f
+                    true
+                }
+
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - downRawX
+                    val dy = event.rawY - downRawY
+                    if (Math.abs(dx) > dp(6) || Math.abs(dy) > dp(6)) moved = true
+                    lp.x = startX + dx.toInt()
+                    lp.y = startY + dy.toInt()
+                    v.alpha = 0.8f
+                    try {
+                        wm.updateViewLayout(v, lp)
+                    } catch (e: Throwable) {
+                        // view may be gone
+                    }
+                    true
+                }
+
+                MotionEvent.ACTION_UP -> {
+                    v.alpha = 1f
+                    val screenH = ctx.resources.displayMetrics.heightPixels
+                    if (lp.y > screenH - dp(180)) {
+                        // Dragging the bubble off the bottom = hang up and lock.
+                        Gate.stop(ctx)
+                        Gate.lock(ctx)
+                        AgentEngine.stop()
+                        showBubble(false)
+                        closePanel()
+                        toast("버블을 껐습니다 · 잠금")
+                    } else if (!moved) {
+                        openPanel()
+                    }
+                    true
+                }
+
+                else -> false
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ panel
+
+    fun openPanel() {
+        main.post {
+            if (panel != null) {
+                refreshStatus()
+                return@post
+            }
+            if (!Settings.canDrawOverlays(ctx)) {
+                toast("'다른 앱 위에 표시' 권한이 필요합니다.")
+                return@post
+            }
+
+            val root = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                background = GradientDrawable().apply {
+                    cornerRadii = floatArrayOf(
+                        dp(16).toFloat(), dp(16).toFloat(),
+                        dp(16).toFloat(), dp(16).toFloat(),
+                        0f, 0f, 0f, 0f
+                    )
+                    setColor(Color.parseColor("#F20B1220"))
+                    setStroke(dp(1), Color.parseColor("#662DD4BF"))
+                }
+            }
+
+            val header = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val title = TextView(ctx).apply {
+                text = "금콩"
+                setTextColor(Color.parseColor("#2DD4BF"))
+                textSize = 15f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+            }
+            val st = TextView(ctx).apply {
+                setTextColor(Color.parseColor("#93A4BF"))
+                textSize = 11f
+                setPadding(dp(8), 0, 0, 0)
+                maxLines = 1
+            }
+            statusView = st
+
+            val spacer = View(ctx)
+            val stopBtn = headerButton("정지", "#FF6B6B")
+            stopBtn.setOnClickListener {
+                Gate.stop(ctx)
+                AgentEngine.stop()
+                refreshStatus()
+                addLine("⏹ 정지 — 재개는 생체 해제로만 가능합니다")
+            }
+            val closeBtn = headerButton("닫기", "#93A4BF")
+            closeBtn.setOnClickListener { closePanel() }
+
+            header.addView(title, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ))
+            header.addView(st, LinearLayout.LayoutParams(
+                0,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                1f
+            ))
+            header.addView(stopBtn)
+            header.addView(closeBtn)
+            root.addView(header, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ))
+            root.addView(spacer, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(6)
+            ))
+
+            val log = TextView(ctx).apply {
+                setTextColor(Color.parseColor("#E7EEF8"))
+                textSize = 12f
+                setLineSpacing(dp(2).toFloat(), 1f)
+                setPadding(dp(2), dp(2), dp(2), dp(2))
+            }
+            logView = log
+            val scroll = ScrollView(ctx).apply {
+                isFillViewport = false
+                addView(log)
+                background = GradientDrawable().apply {
+                    cornerRadii = floatArrayOf(
+                        dp(10).toFloat(), dp(10).toFloat(),
+                        dp(10).toFloat(), dp(10).toFloat(),
+                        dp(10).toFloat(), dp(10).toFloat(),
+                        dp(10).toFloat(), dp(10).toFloat()
+                    )
+                    setColor(Color.parseColor("#66111827"))
+                }
+                setPadding(dp(8), dp(6), dp(8), dp(6))
+            }
+            root.addView(scroll, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(190)
+            ))
+
+            val inputRow = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(8), 0, 0)
+            }
+            val input = EditText(ctx).apply {
+                hint = "금콩에게 시킬 일"
+                setHintTextColor(Color.parseColor("#667F93B3"))
+                setTextColor(Color.parseColor("#E7EEF8"))
+                textSize = 13f
+                minHeight = dp(40)
+                maxLines = 3
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                background = GradientDrawable().apply {
+                    cornerRadii = floatArrayOf(
+                        dp(12).toFloat(), dp(12).toFloat(),
+                        dp(12).toFloat(), dp(12).toFloat(),
+                        dp(12).toFloat(), dp(12).toFloat(),
+                        dp(12).toFloat(), dp(12).toFloat()
+                    )
+                    setColor(Color.parseColor("#FF141F33"))
+                }
+                setOnFocusChangeListener { _, hasFocus ->
+                    AgentEngine.ownerTyping = hasFocus
+                }
+            }
+            inputView = input
+
+            val send = headerButton("보내기", "#2DD4BF")
+            send.setTextColor(Color.parseColor("#0B1220"))
+            send.setOnClickListener {
+                val text = input.text?.toString()?.trim().orEmpty()
+                if (text.isEmpty()) {
+                    toast("시킬 일을 적어 주세요")
+                    return@setOnClickListener
+                }
+                input.setText("")
+                AgentEngine.ownerTyping = false
+                addLine("🗣 $text")
+                AgentEngine.submit(text)
+            }
+
+            inputRow.addView(input, LinearLayout.LayoutParams(
+                0,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                1f
+            ))
+            inputRow.addView(send, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ))
+            root.addView(inputRow, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ))
+
+            val lp = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            )
+            lp.gravity = Gravity.BOTTOM
+            lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
+                WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED
+            try {
+                wm.addView(root, lp)
+                panel = root
+            } catch (e: Throwable) {
+                toast("채팅창을 띄울 수 없습니다: ${e.message}")
+                return@post
+            }
+
+            for (l in lines) log.append(l + "\n")
+            scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+            refreshStatus()
+        }
+    }
+
+    fun closePanel() {
+        main.post {
+            AgentEngine.ownerTyping = false
+            val field = inputView
+            removeView(panel)
+            panel = null
+            logView = null
+            statusView = null
+            inputView = null
+            try {
+                if (field != null) {
+                    val imm = ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                    imm.hideSoftInputFromWindow(field.windowToken, 0)
+                }
+            } catch (e: Throwable) {
+                // keyboard already gone
+            }
+        }
+    }
+
+    fun isPanelOpen(): Boolean = panel != null
+
+    private fun headerButton(label: String, colorHex: String): TextView {
+        val tv = TextView(ctx).apply {
+            text = label
+            setTextColor(Color.parseColor(colorHex))
+            textSize = 12f
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            background = GradientDrawable().apply {
+                cornerRadii = floatArrayOf(
+                    dp(10).toFloat(), dp(10).toFloat(),
+                    dp(10).toFloat(), dp(10).toFloat(),
+                    dp(10).toFloat(), dp(10).toFloat(),
+                    dp(10).toFloat(), dp(10).toFloat()
+                )
+                setColor(Color.parseColor("#FF141F33"))
+            }
+            isClickable = true
+        }
+        return tv
+    }
+
+    // ------------------------------------------------------------------- text
+
+    fun addLine(text: String) {
+        main.post {
+            if (lines.size > 80) lines.removeAt(0)
+            lines.add(text)
+            logView?.append(text + "\n")
+            if (logView != null) {
+                (logView?.parent as? ScrollView)?.post {
+                    (logView?.parent as? ScrollView)?.fullScroll(View.FOCUS_DOWN)
+                }
+            }
+            refreshStatus()
+        }
+    }
+
+    fun refreshStatus() {
+        main.post {
+            val st = Gate.statusText(ctx)
+            statusView?.text = st
+        }
+    }
+}
