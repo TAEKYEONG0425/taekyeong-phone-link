@@ -34,7 +34,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 
 /**
- * 링콩 v4.2.0 — the app is the 태경 비서실 first: a full WebView of the office
+ * 링콩 v4.2.1 — the app is the 태경 비서실 first: a full WebView of the office
  * under a thin white header (active dot, today's API cost, ⏸/▶, ⚙️). Settings
  * open over it with the accessibility state, the Gemini key and model, the
  * office address and room key, the pet's stroll and 3D switch, the usage card,
@@ -47,6 +47,12 @@ import androidx.core.content.ContextCompat
  * the home-screen widget ([LinkongWidgetProvider]). The widget's 🎤 opens this
  * activity with [EXTRA_LISTEN_ONCE] when the phone refuses a background
  * foreground-service start, so a tap always ends in a listening mic.
+ *
+ * v4.2.1 fixes two switches that did not say what they meant: a denied mic
+ * permission no longer leaves the wake request armed (a later 🎤 grant in the
+ * chat would have switched the wake word on by itself), and 「펫 산책」 now
+ * shows whether Lumi is actually walking — a pet left where it was dragged
+ * shows the switch off, so one tap brings the stroll back ([MainSwitches]).
  *
  * Everything that builds a screen is wrapped: a failure leaves a readable
  * message and a record in [CrashCatcher] instead of closing the app. The office
@@ -72,9 +78,12 @@ class MainActivity : AppCompatActivity() {
     private val micPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             refresh()
-            if (granted && pendingWake) {
+            // 결과가 무엇이든 대기 요청은 여기서 한 번 쓰고 지운다 — 거절을 남겨 두면
+            // 나중에 채팅의 🎤로 권한을 허용했을 때 호출어 대기까지 저절로 켜진다.
+            val mic = MainSwitches.afterMicPermission(granted, pendingWake)
+            pendingWake = mic.pending
+            if (mic.startWake) {
                 // 호출어 스위치를 누른 뒤 권한을 물은 경우 — 허용되면 바로 이어서 켠다.
-                pendingWake = false
                 setWakeOn(true)
                 return@registerForActivityResult
             }
@@ -366,7 +375,7 @@ class MainActivity : AppCompatActivity() {
         s.cacheMode = WebSettings.LOAD_DEFAULT
         s.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         try {
-            s.userAgentString = s.userAgentString + " Linkong/4.2.0"
+            s.userAgentString = s.userAgentString + " Linkong/4.2.1"
         } catch (t: Throwable) {
             CrashCatcher.note(this, "User-Agent", t)
         }
@@ -708,7 +717,9 @@ class MainActivity : AppCompatActivity() {
                 etModelCustom.setText(saved)
                 etModelCustom.visibility = View.VISIBLE
             }
-            swPetWalk.isChecked = Prefs.petWalk(this)
+            // 꾹 눌러 놓아 둔 자리에 있으면 산책을 켜 두었어도 스위치는 꺼진다 —
+            // 한 번 탭으로 산책이 돌아오게 한다([MainSwitches.petWalk]).
+            swPetWalk.isChecked = MainSwitches.petWalk(Prefs.petWalk(this), Prefs.petPinned(this))
             swPetWeb.isChecked = Prefs.petWeb(this)
             swWake.isChecked = Prefs.wakeOn(this)
 
@@ -1059,6 +1070,10 @@ class MainActivity : AppCompatActivity() {
         val cost = Usage.krwText(Prefs.usageTodayMicroUsd(this))
         tvCost.text = "오늘 $cost"
 
+        // 펫을 꾹 눌러 놓아 둔 채 앱으로 돌아오면(틱마다·onResume마다) 「펫 산책」
+        // 스위치를 실제 상태에 맞춘다.
+        syncWalkSwitch()
+
         btnBubble.text = if (Prefs.bubbleOn(this)) "루미 숨기기" else "루미 띄우기"
         btnMic.text = if (VoiceInput.permitted(this)) "🎤 마이크 허용됨" else "🎤 마이크 권한"
         btnOfficeWeb.text = if (Prefs.officeWeb(this)) "웹 화면 끄기 (문제 확인용)" else "웹 화면 켜기"
@@ -1116,6 +1131,35 @@ class MainActivity : AppCompatActivity() {
         // owner may be selecting part of it.
         if (settingsPanel.visibility == View.VISIBLE) {
             tvCrash.text = CrashCatcher.text(this)
+        }
+    }
+
+    /**
+     * 「펫 산책」 스위치를 지금 실제로 걷는 상태에 맞춘다.
+     *
+     * 펫을 꾹 눌러 옮겨 두면 [Prefs.petPinned]가 서고 산책은 그 자리를 건드리지
+     * 않는다. 그런데 스위치는 `petWalk`만 보여 주었기 때문에 켜진 채로 남았고,
+     * 주인은 껐다 켜는 두 번의 손짓을 해야 산책이 돌아오는 것을 알 수 없었다.
+     * 이제 스위치는 실제 상태([MainSwitches.petWalk])를 보여 주므로, 펫을 옮겨
+     * 두고 돌아오면 꺼진 스위치를 한 번 탭하는 것으로 산책이 돌아온다.
+     *
+     * 스위치를 프로그램으로 바꾸는 동안에는 [binding]을 세워, 저장 리스너가 그
+     * 값을 주인의 선택으로 오해하지 않게 한다(설정값 채우기와 같은 방식).
+     */
+    private fun syncWalkSwitch() {
+        try {
+            if (!viewsReady) return
+            val walking = MainSwitches.petWalk(Prefs.petWalk(this), Prefs.petPinned(this))
+            if (swPetWalk.isChecked == walking) return
+            val wasBinding = binding
+            binding = true
+            try {
+                swPetWalk.isChecked = walking
+            } finally {
+                binding = wasBinding
+            }
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "산책 스위치 맞추기", t)
         }
     }
 
