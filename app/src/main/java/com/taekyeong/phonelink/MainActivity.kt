@@ -34,7 +34,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 
 /**
- * 링콩 v4.2.1 — the app is the 태경 비서실 first: a full WebView of the office
+ * 링콩 v4.2.2 — the app is the 태경 비서실 first: a full WebView of the office
  * under a thin white header (active dot, today's API cost, ⏸/▶, ⚙️). Settings
  * open over it with the accessibility state, the Gemini key and model, the
  * office address and room key, the pet's stroll and 3D switch, the usage card,
@@ -53,6 +53,11 @@ import androidx.core.content.ContextCompat
  * chat would have switched the wake word on by itself), and 「펫 산책」 now
  * shows whether Lumi is actually walking — a pet left where it was dragged
  * shows the switch off, so one tap brings the stroll back ([MainSwitches]).
+ *
+ * v4.2.2 finishes the first of those: the 「금콩아」 switch itself now follows
+ * what is really saved ([MainSwitches.wake]), so a denied permission (or a
+ * service that stopped itself) turns the switch off at once instead of leaving
+ * it lit until the settings screen is closed and opened again.
  *
  * Everything that builds a screen is wrapped: a failure leaves a readable
  * message and a record in [CrashCatcher] instead of closing the app. The office
@@ -87,6 +92,10 @@ class MainActivity : AppCompatActivity() {
                 setWakeOn(true)
                 return@registerForActivityResult
             }
+            // 거절이면 스위치도 곧바로 끈다 — 대기 요청만 지우고 스위치를 켜 둔 채로
+            // 두면, 주인은 설정 화면을 닫았다 열기 전까지 "켜진" 스위치를 보게 된다.
+            // (위 refresh()는 pendingWake를 지우기 **전**에 돌아 아직 켜진 값을 그린다.)
+            syncWakeSwitch()
             Toast.makeText(
                 this,
                 if (granted) "🎤 마이크를 허용했습니다 · 채팅의 🎤로 말해 주세요"
@@ -375,7 +384,7 @@ class MainActivity : AppCompatActivity() {
         s.cacheMode = WebSettings.LOAD_DEFAULT
         s.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         try {
-            s.userAgentString = s.userAgentString + " Linkong/4.2.1"
+            s.userAgentString = s.userAgentString + " Linkong/4.2.2"
         } catch (t: Throwable) {
             CrashCatcher.note(this, "User-Agent", t)
         }
@@ -1073,6 +1082,9 @@ class MainActivity : AppCompatActivity() {
         // 펫을 꾹 눌러 놓아 둔 채 앱으로 돌아오면(틱마다·onResume마다) 「펫 산책」
         // 스위치를 실제 상태에 맞춘다.
         syncWalkSwitch()
+        // 「금콩아」 스위치도 마찬가지다 — 권한을 거절했거나 서비스가 스스로 멈춰
+        // 저장값이 꺼졌는데 스위치만 켜져 있는 어긋남을 여기서 바로 잡는다.
+        syncWakeSwitch()
 
         btnBubble.text = if (Prefs.bubbleOn(this)) "루미 숨기기" else "루미 띄우기"
         btnMic.text = if (VoiceInput.permitted(this)) "🎤 마이크 허용됨" else "🎤 마이크 권한"
@@ -1160,6 +1172,35 @@ class MainActivity : AppCompatActivity() {
             }
         } catch (t: Throwable) {
             CrashCatcher.note(this, "산책 스위치 맞추기", t)
+        }
+    }
+
+    /**
+     * 「금콩아」 호출어 스위치를 지금 실제 상태([Prefs.wakeOn])에 맞춘다 (v4.2.2).
+     *
+     * 스위치를 켜 놓고 마이크 권한을 거절하면 `pendingWake`만 꺼져 스위치는 켜진
+     * 채로 남았다 — 설정 화면을 닫았다 다시 열기 전까지, 주인은 듣고 있다고 믿는
+     * 상태였다. 서비스가 연속 오류·권한 회수로 스스로 멈출 때도 같은 어긋남이 난다.
+     * 이제 스위치는 저장값 하나만 따르므로([MainSwitches.wake]), 거절·자체 중지
+     * 어느 쪽이든 다음 갱신(2초 틱·onResume·권한 콜백)에서 바로 꺼진다.
+     *
+     * 스위치를 프로그램으로 바꾸는 동안에는 [binding]을 세워, 저장 리스너가 그
+     * 값을 주인의 선택으로 오해하지 않게 한다(산책 스위치·설정값 채우기와 같은 방식).
+     */
+    private fun syncWakeSwitch() {
+        try {
+            if (!viewsReady) return
+            val on = MainSwitches.wake(Prefs.wakeOn(this), pendingWake)
+            if (swWake.isChecked == on) return
+            val wasBinding = binding
+            binding = true
+            try {
+                swWake.isChecked = on
+            } finally {
+                binding = wasBinding
+            }
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "호출어 스위치 맞추기", t)
         }
     }
 

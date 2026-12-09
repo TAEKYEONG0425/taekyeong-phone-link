@@ -50,4 +50,26 @@ object MainSwitches {
 
     fun afterMicPermission(granted: Boolean, pending: Boolean): MicResult =
         MicResult(startWake = granted && pending, pending = false)
+
+    /**
+     * 「금콩아」 호출어 스위치가 보여야 하는 값 (v4.2.2).
+     *
+     * 스위치를 켰는데 마이크 권한이 없으면 [MainActivity]는 권한 창을 띄우고
+     * `pendingWake`를 세운다. 그런데 스위치 그림은 주인이 누른 그대로 켜져 있어서,
+     * 권한 창에서 **거절**하면 `pendingWake`만 꺼지고 스위치는 켜진 채로 남았다 —
+     * 설정 화면을 닫았다 다시 열어 `Prefs.wakeOn`을 읽기 전까지 그대로다. 주인은
+     * "켜 뒀는데 왜 안 듣지"를 보게 되고, 서비스가 스스로 멈춘 경우(연속 오류·권한
+     * 회수)에도 같은 어긋남이 생긴다.
+     *
+     * 그래서 스위치는 언제나 저장된 값(`wakeOn`)을 따른다. 다만 권한 창이 떠 있는
+     * 동안(`pending`)은 주인이 방금 한 손짓을 그대로 보여 준다 — 창이 닫히는 순간
+     * [MainActivity]의 권한 콜백이 결과를 반영하므로(허용 → `startWake`, 거절 →
+     * `pending`을 지우고 이 값이 곧바로 꺼짐), 켜진 채 남는 일은 없다. 이 한 줄이
+     * 없으면 권한 창이 뜨는 사이에 스위치가 혼자 꺼져, 주인은 누른 것이 먹히지
+     * 않은 줄 안다.
+     *
+     * 대기 요청은 한 번 쓰면 반드시 지워지므로([afterMicPermission]), `pending`이
+     * 참인 채로 남아 스위치가 켜져 있는 상태도 오래가지 않는다.
+     */
+    fun wake(wakeOn: Boolean, pending: Boolean): Boolean = wakeOn || pending
 }

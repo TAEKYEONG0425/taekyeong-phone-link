@@ -6,14 +6,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 설정 스위치 계산([MainSwitches]) 테스트 (v4.2.1).
+ * 설정 스위치 계산([MainSwitches]) 테스트 (v4.2.2).
  *
  * 기기가 필요 없다 — 안드로이드 클래스를 쓰지 않는 순수 Kotlin이다.
  *
  *     gradle test
  *
- * 지켜야 할 두 가지: **놓아 둔 펫은 스위치가 꺼져 있어 한 번 탭으로 산책이 돌아올 것**,
- * **거절한 마이크 권한이 나중에 호출어 대기를 몰래 켜지 않을 것**.
+ * 지켜야 할 세 가지: **놓아 둔 펫은 스위치가 꺼져 있어 한 번 탭으로 산책이 돌아올 것**,
+ * **거절한 마이크 권한이 나중에 호출어 대기를 몰래 켜지 않을 것**, **거절했거나 서비스가
+ * 스스로 멈췄으면 호출어 스위치도 곧바로 꺼져 있을 것**.
  */
 class MainSwitchesTest {
 
@@ -78,5 +79,31 @@ class MainSwitchesTest {
         val later = MainSwitches.afterMicPermission(granted = true, pending = denied.pending)
         assertFalse(later.startWake)
         assertEquals(false, later.pending)
+    }
+
+    // ------------------------------------------------------- 호출어 스위치 표시
+
+    @Test
+    fun 켜_둔_호출어는_스위치가_켜짐() {
+        assertTrue(MainSwitches.wake(wakeOn = true, pending = false))
+    }
+
+    @Test
+    fun 꺼_둔_호출어는_스위치도_꺼짐() {
+        assertFalse(MainSwitches.wake(wakeOn = false, pending = false))
+    }
+
+    @Test
+    fun 권한_창을_기다리는_동안은_누른_스위치가_켜진_채로_보인다() {
+        // 창이 뜨는 사이 스위치가 혼자 꺼지면 주인은 누른 것이 먹히지 않은 줄 안다.
+        assertTrue(MainSwitches.wake(wakeOn = false, pending = true))
+    }
+
+    @Test
+    fun 마이크_권한을_거절하면_호출어_스위치가_곧바로_꺼진다() {
+        // v4.2.2의 수정: 콜백이 대기 요청을 지운 직후의 값으로 스위치를 맞추면
+        // 설정 화면을 닫았다 열기 전에도 꺼진 스위치를 본다.
+        val denied = MainSwitches.afterMicPermission(granted = false, pending = true)
+        assertFalse(MainSwitches.wake(wakeOn = false, pending = denied.pending))
     }
 }
