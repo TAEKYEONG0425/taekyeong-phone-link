@@ -21,6 +21,13 @@
         </intent>
     </queries>
 
+    <!--
+        홈허브 릴레이 (v4.3.0) — 집 안의 홈허브는 보통 http://192.168.x.x:8787 이다.
+        안드로이드 9+는 평문(http)을 기본으로 막으므로 이 앱은 평문을 허용하되,
+        **어디로 보낼지는 코드가 정한다**(HomeHubRelay.urlProblem): https는 어디든,
+        http는 localhost·사설 IP·.local 같은 집 안 주소에만. 공개 주소로 http를
+        적으면 설정 단계에서 막히므로 릴레이 키가 평문으로 지나가지 않는다.
+    -->
     <application
         android:name=".LinkongApp"
         android:allowBackup="false"
@@ -29,7 +36,7 @@
         android:largeHeap="true"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:usesCleartextTraffic="false"
+        android:usesCleartextTraffic="true"
         android:theme="@style/Theme.PhoneLink">
 
         <activity

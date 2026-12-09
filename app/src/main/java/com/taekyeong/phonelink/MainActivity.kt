@@ -59,6 +59,10 @@ import androidx.core.content.ContextCompat
  * service that stopped itself) turns the switch off at once instead of leaving
  * it lit until the settings screen is closed and opened again.
  *
+ * v4.3.0 adds the 홈허브 릴레이 card (4번): the home hub's address and relay key
+ * stay on this phone only, and the switch lets the home hub queue work for this
+ * phone ([HomeHubRelayClient], started by the accessibility service).
+ *
  * Everything that builds a screen is wrapped: a failure leaves a readable
  * message and a record in [CrashCatcher] instead of closing the app. The office
  * WebView is not in the layout — it is built here, and left out entirely when
@@ -151,6 +155,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnOfficeTest: Button
     private lateinit var btnOfficeRooms: Button
     private lateinit var btnOfficeWeb: Button
+
+    private lateinit var etHomehubUrl: EditText
+    private lateinit var etHomehubKey: EditText
+    private lateinit var swHomehubRelay: Switch
+    private lateinit var tvHomehubStatus: TextView
+    private lateinit var btnHomehubTest: Button
+    private lateinit var btnHomehubSave: Button
 
     private lateinit var modelAdapter: ArrayAdapter<String>
 
@@ -247,6 +258,12 @@ class MainActivity : AppCompatActivity() {
         btnOfficeTest = findViewById(R.id.btnOfficeTest)
         btnOfficeRooms = findViewById(R.id.btnOfficeRooms)
         btnOfficeWeb = findViewById(R.id.btnOfficeWeb)
+        etHomehubUrl = findViewById(R.id.etHomehubUrl)
+        etHomehubKey = findViewById(R.id.etHomehubKey)
+        swHomehubRelay = findViewById(R.id.swHomehubRelay)
+        tvHomehubStatus = findViewById(R.id.tvHomehubStatus)
+        btnHomehubTest = findViewById(R.id.btnHomehubTest)
+        btnHomehubSave = findViewById(R.id.btnHomehubSave)
     }
 
     private fun wireTopBar() {
@@ -580,6 +597,44 @@ class MainActivity : AppCompatActivity() {
         btnOfficeRooms.setOnClickListener { pickRoom() }
         btnOfficeWeb.setOnClickListener { toggleOfficeWeb() }
 
+        btnHomehubSave.setOnClickListener { saveHomehub() }
+        btnHomehubTest.setOnClickListener { testHomehub() }
+
+        /**
+         * 홈허브 릴레이 스위치.
+         *
+         * 켜 두고 주소·키가 비어 아무것도 안 하는 상태가 가장 나쁘다 — 그러면
+         * 홈허브에 명령이 쌓여도 이 폰은 영영 가져가지 않는다. 그래서 설정이
+         * 덜 된 채로 켜려 하면 스위치를 도로 내리고 무엇을 먼저 넣어야 하는지 말한다.
+         */
+        swHomehubRelay.setOnCheckedChangeListener { _, checked ->
+            if (binding) return@setOnCheckedChangeListener
+            if (checked && !homehubReady()) {
+                val wasBinding = binding
+                binding = true
+                try {
+                    swHomehubRelay.isChecked = false
+                } finally {
+                    binding = wasBinding
+                }
+                Toast.makeText(
+                    this,
+                    "홈허브 주소와 릴레이 키를 먼저 넣고 「릴레이 저장」을 눌러 주세요",
+                    Toast.LENGTH_LONG
+                ).show()
+                refresh()
+                return@setOnCheckedChangeListener
+            }
+            Prefs.setHomehubRelayOn(this, checked)
+            Toast.makeText(
+                this,
+                if (checked) "홈허브 릴레이를 켰습니다 · 3~5초마다 명령을 확인합니다"
+                else "홈허브 릴레이를 껐습니다",
+                Toast.LENGTH_SHORT
+            ).show()
+            refresh()
+        }
+
         btnBubble.setOnClickListener {
             val ov = PhoneLinkAccessibilityService.instance?.overlayController()
             if (ov == null) {
@@ -742,6 +797,18 @@ class MainActivity : AppCompatActivity() {
             } else {
                 "저장됨 (${OfficeKey.tail(savedKey)}) · 바꿀 때만 새로 붙여넣기"
             }
+
+            // 홈허브 릴레이 — 키는 방 열쇠와 같이 화면에 되돌려 그리지 않는다.
+            etHomehubUrl.setText(Prefs.homehubUrl(this))
+            val hubKey = Prefs.homehubRelayKey(this)
+            etHomehubKey.setText("")
+            etHomehubKey.hint = if (hubKey.isEmpty()) {
+                getString(R.string.homehub_key_hint)
+            } else {
+                "저장됨 · 바꿀 때만 새로 붙여넣기"
+            }
+            swHomehubRelay.isChecked = Prefs.homehubRelayOn(this)
+            tvHomehubStatus.text = homehubStatusText()
         } catch (t: Throwable) {
             CrashCatcher.note(this, "설정값 채우기", t)
         } finally {
@@ -984,6 +1051,80 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // ------------------------------------------------------------- 홈허브 릴레이
+
+    /** 주소와 키가 모두 갖춰졌는가 — 스위치를 켜도 되는 상태. */
+    private fun homehubReady(): Boolean =
+        Prefs.homehubUrl(this).isNotBlank() && Prefs.homehubRelayKey(this).isNotEmpty()
+
+    /**
+     * 「릴레이 저장」 — 주소는 다듬어 저장하고, 키는 새로 적었을 때만 바꾼다
+     * (빈 칸은 "지금 폰에 있는 키 그대로"라는 뜻 — 방 열쇠 칸과 같은 방식).
+     */
+    private fun saveHomehub() {
+        val typedKey = etHomehubKey.text?.toString().orEmpty().trim()
+        val raw = etHomehubUrl.text?.toString().orEmpty().trim()
+        val base = HomeHubRelay.normalizeUrl(raw)
+        if (base.isNotEmpty()) {
+            val problem = HomeHubRelay.urlProblem(base)
+            if (problem != null) {
+                Toast.makeText(this, problem, Toast.LENGTH_LONG).show()
+                return
+            }
+        }
+        if (typedKey.isNotEmpty()) {
+            Prefs.setHomehubRelayKey(this, typedKey)
+            etHomehubKey.setText("")
+        }
+        Prefs.setHomehubUrl(this, base)
+        loadPrefs()
+        refresh()
+        val hasKey = Prefs.homehubRelayKey(this).isNotEmpty()
+        Toast.makeText(
+            this,
+            when {
+                base.isEmpty() -> "저장했습니다 · 홈허브 주소는 아직 비어 있습니다"
+                !hasKey -> "저장했습니다 · 릴레이 키는 아직 없습니다"
+                else -> "홈허브 릴레이 설정을 저장했습니다"
+            },
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    /** 「연결 확인」 — `?peek=1`로 명령을 가져가지 않고 주소·키만 확인한다. */
+    private fun testHomehub() {
+        saveHomehub()
+        if (Prefs.homehubUrl(this).isBlank() || Prefs.homehubRelayKey(this).isEmpty()) return
+        btnHomehubTest.isEnabled = false
+        btnHomehubTest.text = "확인 중…"
+        Bg.start("homehub-probe") {
+            val line = try {
+                HomeHubRelayClient.probe(applicationContext)
+            } catch (t: Throwable) {
+                CrashCatcher.note(applicationContext, "홈허브 연결 확인", t)
+                "연결 확인 중 오류: " + t.javaClass.simpleName
+            }
+            runOnUiThread {
+                btnHomehubTest.isEnabled = true
+                btnHomehubTest.text = "연결 확인"
+                toastLong(line)
+                refresh()
+            }
+        }
+    }
+
+    /** 설정 화면의 「최근 릴레이 상태」 — 왜 돌거나 왜 안 도는지 한 줄. */
+    private fun homehubStatusText(): String = HomeHubRelay.statusText(
+        HomeHubRelay.View(
+            on = Prefs.homehubRelayOn(this),
+            url = HomeHubRelay.normalizeUrl(Prefs.homehubUrl(this)),
+            hasKey = Prefs.homehubRelayKey(this).isNotEmpty(),
+            accessOn = PhoneLinkAccessibilityService.instance != null,
+            paused = Prefs.isPaused(this),
+            last = Prefs.homehubRelayStatus(this)
+        )
+    )
+
     /** Asks Gemini which models this key can call and offers them in the spinner. */
     private fun fetchModels() {
         Prefs.setApiKey(this, etApiKey.text?.toString().orEmpty())
@@ -1089,6 +1230,7 @@ class MainActivity : AppCompatActivity() {
         btnBubble.text = if (Prefs.bubbleOn(this)) "루미 숨기기" else "루미 띄우기"
         btnMic.text = if (VoiceInput.permitted(this)) "🎤 마이크 허용됨" else "🎤 마이크 권한"
         btnOfficeWeb.text = if (Prefs.officeWeb(this)) "웹 화면 끄기 (문제 확인용)" else "웹 화면 켜기"
+        tvHomehubStatus.text = homehubStatusText()
 
         val sb = StringBuilder()
         sb.append(if (paused) "⏸ 일시정지 — 헤더의 ▶로 다시 시작" else "● 활성 — 접근성이 켜져 있는 동안 계속 동작")
@@ -1097,6 +1239,14 @@ class MainActivity : AppCompatActivity() {
         sb.append("\n모델: ").append(Prefs.model(this))
         sb.append("\n태경비서실: ").append(
             if (Prefs.officeKey(this).isEmpty()) "열쇠 없음 — 3번에서 넣으세요" else "연동됨"
+        )
+        sb.append("\n홈허브 릴레이: ").append(
+            when {
+                !Prefs.homehubRelayOn(this) -> "꺼짐 — 4번에서 켜면 명령을 받습니다"
+                Prefs.homehubUrl(this).isBlank() || Prefs.homehubRelayKey(this).isEmpty() ->
+                    "설정 부족 — 4번에서 주소·키를 넣으세요"
+                else -> "켜짐 · " + Prefs.homehubRelayStatus(this).ifBlank { "곧 확인합니다" }
+            }
         )
         sb.append("\n음성 입력: ").append(VoiceInput.stateText(this))
         val wakeState = when {

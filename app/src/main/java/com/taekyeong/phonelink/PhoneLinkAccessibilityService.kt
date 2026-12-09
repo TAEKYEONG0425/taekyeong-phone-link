@@ -72,6 +72,13 @@ class PhoneLinkAccessibilityService : AccessibilityService() {
         } catch (t: Throwable) {
             CrashCatcher.note(this, "AI 연결", t)
         }
+        // 홈허브 릴레이 (v4.3.0): 명령을 3~5초마다 가져와 이 서비스의 손으로 실행하고
+        // 결과를 돌려준다. 주소·키·스위치가 없으면 스레드는 조용히 잠자기만 한다.
+        try {
+            HomeHubRelayClient.start(this)
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "홈허브 릴레이", t)
+        }
         try {
             registerScreenOff()
         } catch (t: Throwable) {
@@ -114,6 +121,11 @@ class PhoneLinkAccessibilityService : AccessibilityService() {
             CrashCatcher.note(this, "오버레이 정리", t)
         }
         overlay = null
+        try {
+            HomeHubRelayClient.stop()
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "홈허브 릴레이 정리", t)
+        }
         try {
             AgentEngine.detach()
         } catch (t: Throwable) {
