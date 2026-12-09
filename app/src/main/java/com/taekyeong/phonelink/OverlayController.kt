@@ -811,14 +811,25 @@ class OverlayController(private val svc: AccessibilityService) {
     /**
      * 롱프레스가 찼다: 손가락이 아직 slop 안쪽이면 펫을 손에 쥔 것으로 바꾸고
      * 짧게 울린다. 여기서부터 ACTION_MOVE가 창을 옮긴다.
+     *
+     * `postDelayed`는 밀리초 단위라 타이머가 `longPressMs`보다 **한두 밀리초
+     * 일찍** 울릴 수 있다. 그때 그냥 돌아가면 꾹 누른 손이 한 번에 이동 모드로
+     * 가지 못하고, 주인은 펫이 잡히지 않는다고 느낀다. 아직 누르고 있는 중이면
+     * 조금 있다 한 번 더 부른다(움직여서 이미 이동 모드가 됐으면 위상이 달라 재시도가 없다).
      */
     private fun beginPetHold() {
         val host = bubble ?: return
-        if (!petDrag.longPress(SystemClock.uptimeMillis())) return
-        petHeld = true
-        // 잡은 펫은 산책을 멈춘다(손을 떼면 아래에서 다시 정한다).
-        main.removeCallbacks(roam)
-        haptic(petPressView ?: host)
+        if (petDrag.longPress(SystemClock.uptimeMillis())) {
+            petHeld = true
+            // 잡은 펫은 산책을 멈춘다(손을 떼면 아래에서 다시 정한다).
+            main.removeCallbacks(roam)
+            haptic(petPressView ?: host)
+            return
+        }
+        if (petDrag.phase == PetDrag.Phase.PRESS && bubble != null) {
+            main.removeCallbacks(petPress)
+            main.postDelayed(petPress, 20L)
+        }
     }
 
     /**
