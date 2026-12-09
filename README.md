@@ -28,6 +28,15 @@ AI는 **Gemini API 직결**(`generativelanguage.googleapis.com`)로 동작하며
 - **홈허브 릴레이 수신 (v4.3.0)**: 홈허브(`Taekyeong_Homehub`)가 큐에 넣은 명령(거실 조명 같은 집 안 조작·홈브레인·이마주·노크타운)을 접근성이 켜져 있는 동안 4초마다 가져가 기존 AI 루프로 실행하고 결과를 `POST /api/relay/result`로 돌려준다. 차량·도어락은 기본 거절, 같은 명령 id는 한 번만 실행
 - 시스템 프롬프트: `app/src/main/assets/ai_guide.txt`
 
+## v4.4.4 변경 (versionCode 25) — 홈허브 마이크 허용 · Basic 로그인
+홈허브 탭 스크린샷에서 두 가지가 막혀 있어 긴급으로 고친 빌드입니다. (1) 웹 화면의 🎤를 누르면 `"마이크 권한이 필요해요"`로 막히고, (2) 홈허브의 Caddy `basic_auth`가 돌려주는 `401`을 받는 코드가 없어 **데모 모드**로 떨어졌습니다.
+
+- **마이크 (`WebChromeClient.onPermissionRequest`)**: 신뢰된 홈허브 origin(`https` + 같은 host/하위 도메인)이 **오디오 캡처만** 요청하면, 앱에 `RECORD_AUDIO`가 이미 허용돼 있을 때 즉시 `grant`. 아직이면 요청을 잡아 두고 런타임 권한을 한 번 물어 결과에 따라 `grant`/`deny`하고, 페이지가 떠나면(`onPermissionRequestCanceled`) 잡아 둔 요청을 버린다. 카메라·화면 공유는 함께 와도 내주지 않는다
+- **Basic 로그인 (`WebViewClient.onReceivedHttpAuthRequest`)**: 첫 시도에 저장된 아이디·비밀번호가 있으면 묻지 않고 `proceed`. 없거나 이미 한 번 실패해 다시 물은 경우(`useHttpAuthUsernamePassword() == false`)에는 아이디(기본 힌트 `taekyeong`)·비밀번호 창을 띄워 확인 시 `host+realm` 기준으로 이 폰에만 저장하고 `proceed`, 취소 시 `cancel`. 같은 요청이 반복되면 창을 2번까지만 띄우고 그 뒤엔 `cancel` — 401 무한 루프를 막는다. 홈허브가 아닌 host에는 아무 값도 넣지 않는다
+- **설정**: 「홈허브 로그인 초기화」 버튼 — 저장된 자격증명을 모두 지우고 안내 토스트
+- **단위 테스트**: `HomehubAuthTest` 25개(마이크 origin 허용·거절, 하위 도메인, `http`/`javascript` 차단, 요청 host 판별, 오디오만 골라내기, `host+realm` 열쇠·저장 이름, 자동 로그인 조건, 무한 루프 방지 창 횟수) — 기존 테스트와 함께 **249개 전부 통과**(`gradle test`, `lintDebug` 오류 0)
+- 버전 `4.4.4`(25), User-Agent `Linkong/4.4.4`
+
 ## v4.4.3 변경 (versionCode 24) — 채팅창 프로필 아바타 복구 · `Pickle Desk` 스타일 워크스페이스
 `Pickle Desk` 참고 화면에 비해 워크스페이스가 투박하고, **채팅창에서 누가 쓴 글인지 알 수 없다**는 피드백을 반영한 빌드입니다. 방 카드의 대화를 한 줄 텍스트 뭉개기에서 **아바타가 있는 말풍선**으로 바꾸고, 워크스페이스 전체를 사이드바·도구 모음이 있는 작업판으로 다시 지었습니다.
 

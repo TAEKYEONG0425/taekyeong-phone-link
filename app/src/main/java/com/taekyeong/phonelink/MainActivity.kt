@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.net.Uri
@@ -13,11 +14,15 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.text.Editable
+import android.text.InputType
 import android.text.TextWatcher
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.HttpAuthHandler
+import android.webkit.PermissionRequest
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -127,6 +132,31 @@ class MainActivity : AppCompatActivity() {
         }
 
     /**
+     * 홈허브 웹 화면의 🎤가 기다리는 **런타임 마이크 권한** 결과 (v4.4.4).
+     *
+     * 웹은 `RECORD_AUDIO`를 물을 수 없으므로 앱이 대신 묻고, 결과에 따라 잡아 둔
+     * [PermissionRequest]를 `grant` 또는 `deny`로 닫는다. 채팅 🎤([micPermission])와
+     * 따로 둬야 웹의 마이크 허용이 호출어 대기 스위치를 건드리지 않는다.
+     */
+    private val webMicPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            val request = pendingWebAudio
+            pendingWebAudio = null
+            if (request == null) return@registerForActivityResult
+            try {
+                if (granted) {
+                    request.grant(HomehubAuth.audioOnly(request.resources))
+                    toastLong("홈허브 화면의 마이크를 허용했습니다")
+                } else {
+                    request.deny()
+                    toastLong("홈허브 화면에서 말하려면 마이크를 허용해 주세요")
+                }
+            } catch (t: Throwable) {
+                CrashCatcher.note(this, "홈허브 마이크 권한", t)
+            }
+        }
+
+    /**
      * Android 13+ 알림 권한. 거절해도 호출어 대기는 돈다 — 다만 "듣고 있다"는
      * 상시 알림이 보이지 않으므로, 켜는 순간 한 번만 요청한다.
      */
@@ -139,6 +169,16 @@ class MainActivity : AppCompatActivity() {
 
     /** 마이크 권한을 기다리는 중인 호출어 켜기 요청. */
     private var pendingWake = false
+
+    /** 홈허브 웹의 🎤가 권한 창을 기다리는 동안 잡아 둔 요청(한 번 쓰고 지운다). */
+    private var pendingWebAudio: PermissionRequest? = null
+
+    /** 같은 host+realm에서 로그인 창을 몇 번 띄웠는지 — 401 무한 루프를 막는다. */
+    private val authPrompts = HomehubAuth.Prompts()
+
+    /** 떠 있는 홈허브 로그인 창. 화면이 닫힐 때 답하지 않은 요청을 정리한다. */
+    private var authDialog: AlertDialog? = null
+    private var authHandler: HttpAuthHandler? = null
 
     private var web: WebView? = null
     private var webFailure: String = ""
@@ -181,6 +221,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvHomehubStatus: TextView
     private lateinit var btnHomehubTest: Button
     private lateinit var btnHomehubSave: Button
+    private lateinit var btnHomehubAuthReset: Button
 
     private lateinit var tabHomehub: TextView
     private lateinit var tabWorkspace: TextView
@@ -469,6 +510,7 @@ class MainActivity : AppCompatActivity() {
         tvHomehubStatus = findViewById(R.id.tvHomehubStatus)
         btnHomehubTest = findViewById(R.id.btnHomehubTest)
         btnHomehubSave = findViewById(R.id.btnHomehubSave)
+        btnHomehubAuthReset = findViewById(R.id.btnHomehubAuthReset)
     }
 
     private fun wireTopBar() {
@@ -667,7 +709,7 @@ class MainActivity : AppCompatActivity() {
         s.javaScriptCanOpenWindowsAutomatically = false
         s.setSupportMultipleWindows(false)
         try {
-            s.userAgentString = s.userAgentString + " Linkong/4.4.3"
+            s.userAgentString = s.userAgentString + " Linkong/4.4.4"
         } catch (t: Throwable) {
             CrashCatcher.note(this, "User-Agent", t)
         }
@@ -723,6 +765,117 @@ class MainActivity : AppCompatActivity() {
                 super.onPageFinished(view, url)
                 if (viewsReady) tvTitle.text = titleFor(Tab.HOMEHUB)
             }
+
+            /**
+             * 홈허브의 Caddy `basic_auth`가 돌려준 `401`을 받는 자리 (v4.4.4).
+             *
+             * v4.4.3에는 이 함수가 없어서 401이 그대로 지나갔고 화면은 데모 모드로
+             * 떨어졌다. 지금은:
+             *
+             * 1. **첫 시도**(`useHttpAuthUsernamePassword()` == true)이고 저장된
+             *    자격증명이 있으면 묻지 않고 바로 로그인한다.
+             * 2. 없거나, 이미 한 번 실패해 다시 물은 경우에는 아이디·비밀번호 창을
+             *    띄운다. 확인하면 이 폰에 저장하고 로그인, 취소하면 `cancel()`.
+             * 3. 같은 요청이 몇 번씩 돌아오면(비밀번호가 틀린 경우) 창을
+             *    [HomehubAuth.PROMPT_LIMIT]번까지만 띄우고 그 뒤엔 `cancel()`로 끊는다.
+             *
+             * 홈허브가 아닌 host에는 아무것도 넣지 않는다 — 그 창에 주인 모르는
+             * 비밀번호를 대신 적을 수는 없다.
+             */
+            override fun onReceivedHttpAuthRequest(
+                view: WebView?,
+                handler: HttpAuthHandler?,
+                host: String?,
+                realm: String?
+            ) {
+                if (handler == null) return
+                val h = host?.trim().orEmpty()
+                val base = Prefs.homehubWebUrl(this@MainActivity)
+                if (!HomehubAuth.trustedHost(h, base) || isFinishing || isDestroyed) {
+                    cancelAuth(handler)
+                    return
+                }
+                val key = HomehubAuth.key(h, realm ?: "")
+                val saved = Prefs.homehubAuth(this@MainActivity, h, realm ?: "")
+                val first = try {
+                    handler.useHttpAuthUsernamePassword()
+                } catch (t: Throwable) {
+                    CrashCatcher.note(this@MainActivity, "홈허브 로그인 시도", t)
+                    false
+                }
+                if (saved != null && HomehubAuth.canAutoLogin(first, saved.first, saved.second)) {
+                    try {
+                        handler.proceed(saved.first, saved.second)
+                        return
+                    } catch (t: Throwable) {
+                        CrashCatcher.note(this@MainActivity, "홈허브 자동 로그인", t)
+                        cancelAuth(handler)
+                        return
+                    }
+                }
+                if (!authPrompts.allow(key)) {
+                    cancelAuth(handler)
+                    toastLong("홈허브 로그인에 실패했습니다 · 설정의 「홈허브 로그인 초기화」 뒤 다시 시도해 주세요")
+                    return
+                }
+                authPrompts.note(key)
+                askHomehubLogin(h, realm ?: "", saved?.first.orEmpty(), handler)
+            }
+        }
+        /**
+         * 웹의 **마이크 요청**을 받는 자리 (v4.4.4). 없으면 화면은
+         * `"마이크 권한이 필요해요"`로 막힌다.
+         *
+         * 신뢰된 홈허브 origin의 오디오 캡처만 내준다(카메라·화면 공유는 거절).
+         * 앱에 `RECORD_AUDIO`가 이미 허용돼 있으면 곧바로 `grant`, 아니면 한 번
+         * 물어보고 결과에 따라 [webMicPermission]이 `grant`/`deny`를 부른다.
+         */
+        w.webChromeClient = object : WebChromeClient() {
+            override fun onPermissionRequest(request: PermissionRequest?) {
+                if (request == null) return
+                val origin = try {
+                    request.origin?.toString().orEmpty()
+                } catch (t: Throwable) {
+                    ""
+                }
+                val base = Prefs.homehubWebUrl(this@MainActivity)
+                val audio = try {
+                    HomehubAuth.audioOnly(request.resources)
+                } catch (t: Throwable) {
+                    emptyArray()
+                }
+                if (audio.isEmpty() || !HomehubAuth.trustedOrigin(origin, base)) {
+                    denyWebPermission(request)
+                    return
+                }
+                val granted = ContextCompat.checkSelfPermission(
+                    this@MainActivity,
+                    android.Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+                if (granted) {
+                    try {
+                        request.grant(audio)
+                    } catch (t: Throwable) {
+                        CrashCatcher.note(this@MainActivity, "홈허브 마이크 허용", t)
+                    }
+                    return
+                }
+                // 권한 창이 떠 있는 동안 다른 요청이 오면 먼저 것을 닫아 둔다.
+                pendingWebAudio?.let { denyWebPermission(it) }
+                pendingWebAudio = request
+                try {
+                    webMicPermission.launch(android.Manifest.permission.RECORD_AUDIO)
+                } catch (t: Throwable) {
+                    pendingWebAudio = null
+                    denyWebPermission(request)
+                    CrashCatcher.note(this@MainActivity, "홈허브 마이크 권한 요청", t)
+                }
+            }
+
+            /** 페이지가 이동해 요청이 사라졌으면 잡아 둔 것도 버린다(누수 방지). */
+            override fun onPermissionRequestCanceled(request: PermissionRequest?) {
+                if (request != null && pendingWebAudio === request) pendingWebAudio = null
+            }
         }
         w.setDownloadListener { url, _, _, _, _ ->
             // 다운로드도 https만 바깥으로 넘긴다.
@@ -735,6 +888,110 @@ class MainActivity : AppCompatActivity() {
             } catch (e: Throwable) {
                 Toast.makeText(this, "이 파일을 열 수 없습니다", Toast.LENGTH_SHORT).show()
             }
+        }
+    }
+
+    /** 웹 권한 요청을 안전하게 거절한다(이미 답한 요청이면 예외가 나므로 삼킨다). */
+    private fun denyWebPermission(request: PermissionRequest) {
+        try {
+            request.deny()
+        } catch (t: Throwable) {
+            // 이미 답했거나 페이지가 떠났다.
+        }
+    }
+
+    /** Basic 인증 요청을 닫는다 — 답하지 않은 요청을 남기면 웹이 그대로 멈춘다. */
+    private fun cancelAuth(handler: HttpAuthHandler) {
+        try {
+            handler.cancel()
+        } catch (t: Throwable) {
+            // 이미 답했다.
+        }
+    }
+
+    /**
+     * 홈허브 로그인 창 (v4.4.4).
+     *
+     * 아이디는 저장된 값(없으면 [HomehubAuth.HINT_USER])을 미리 채우고 비밀번호는
+     * 늘 비어 있다 — 화면에 되돌려 그리지 않는다. 확인하면 그 host+realm에 저장해
+     * 다음부터는 묻지 않고, 취소하면 `cancel()`로 401을 끝낸다. 창을 어떻게 닫든
+     * (뒤로가기·화면 종료) 답은 꼭 한 번 보낸다.
+     */
+    private fun askHomehubLogin(
+        host: String,
+        realm: String,
+        prefillUser: String,
+        handler: HttpAuthHandler
+    ) {
+        try {
+            authDialog?.dismiss()
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(20), dp(8), dp(20), 0)
+            }
+            val etUser = EditText(this).apply {
+                setText(prefillUser.ifBlank { HomehubAuth.HINT_USER })
+                hint = "아이디 (홈허브 사용자)"
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                textSize = 14f
+            }
+            val etPass = EditText(this).apply {
+                hint = "비밀번호 (이 폰에만 저장됩니다)"
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                textSize = 14f
+            }
+            box.addView(etUser)
+            box.addView(etPass)
+            var answered = false
+            val dialog = AlertDialog.Builder(this)
+                .setTitle("홈허브 로그인")
+                .setMessage(
+                    host + "가 아이디와 비밀번호를 묻습니다." +
+                        " 한 번 넣으면 이 폰에만 저장되어 다음부터는 바로 들어갑니다."
+                )
+                .setView(box)
+                .setPositiveButton("로그인", null)
+                .setNegativeButton("취소", null)
+                .create()
+            dialog.setOnShowListener {
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                    val user = etUser.text?.toString()?.trim().orEmpty()
+                    val pass = etPass.text?.toString().orEmpty()
+                    if (user.isEmpty() || pass.isEmpty()) {
+                        toastLong("아이디와 비밀번호를 모두 넣어 주세요")
+                        return@setOnClickListener
+                    }
+                    answered = true
+                    Prefs.setHomehubAuth(this, host, realm, user, pass)
+                    authPrompts.forget(HomehubAuth.key(host, realm))
+                    try {
+                        handler.proceed(user, pass)
+                    } catch (t: Throwable) {
+                        CrashCatcher.note(this, "홈허브 로그인", t)
+                        cancelAuth(handler)
+                    }
+                    dialog.dismiss()
+                }
+                dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
+                    answered = true
+                    cancelAuth(handler)
+                    dialog.dismiss()
+                }
+            }
+            dialog.setOnDismissListener {
+                if (!answered) cancelAuth(handler)
+                if (authDialog === dialog) {
+                    authDialog = null
+                    authHandler = null
+                }
+            }
+            authDialog = dialog
+            authHandler = handler
+            dialog.show()
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "홈허브 로그인 창", t)
+            cancelAuth(handler)
+            toastLong("로그인 창을 열지 못했습니다")
         }
     }
 
@@ -788,6 +1045,17 @@ class MainActivity : AppCompatActivity() {
             val w = web
             web = null
             loadedUrl = ""
+            // 웹 화면과 함께 사라지는 요청들: 잡아 둔 마이크·로그인 요청을 닫는다.
+            pendingWebAudio?.let { denyWebPermission(it) }
+            pendingWebAudio = null
+            try {
+                authDialog?.dismiss()
+            } catch (ignored: Throwable) {
+                // already gone
+            }
+            authDialog = null
+            authHandler?.let { cancelAuth(it) }
+            authHandler = null
             if (w != null) {
                 try {
                     webHost.removeView(w)
@@ -882,6 +1150,14 @@ class MainActivity : AppCompatActivity() {
 
         btnHomehubSave.setOnClickListener { saveHomehub() }
         btnHomehubTest.setOnClickListener { testHomehub() }
+        btnHomehubAuthReset.setOnClickListener {
+            val cleared = Prefs.clearHomehubAuth(this)
+            authPrompts.clear()
+            toastLong(
+                if (cleared > 0) "홈허브에 저장된 로그인 정보를 지웠습니다 · 화면을 새로 고치면 다시 물어봅니다"
+                else "저장된 홈허브 로그인 정보가 없습니다"
+            )
+        }
 
         /**
          * 홈허브 릴레이 스위치.
@@ -2894,6 +3170,17 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         ticker.removeCallbacks(tick)
+        // 답하지 않은 웹 요청은 화면과 함께 닫는다 — 남겨 두면 웹이 그대로 멈춘다.
+        pendingWebAudio?.let { denyWebPermission(it) }
+        pendingWebAudio = null
+        try {
+            authDialog?.dismiss()
+        } catch (ignored: Throwable) {
+            // already gone
+        }
+        authDialog = null
+        authHandler?.let { cancelAuth(it) }
+        authHandler = null
         try {
             val w = web
             web = null

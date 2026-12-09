@@ -1301,6 +1301,16 @@
                             android:textSize="12sp" />
                     </LinearLayout>
 
+                    <Button
+                        android:id="@+id/btnHomehubAuthReset"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:backgroundTint="#F1F5F9"
+                        android:text="홈허브 로그인 초기화 (저장된 아이디·비밀번호 지우기)"
+                        android:textColor="#64748B"
+                        android:textSize="12sp" />
+
                     <TextView
                         android:id="@+id/tvHomehubStatus"
                         android:layout_width="match_parent"
