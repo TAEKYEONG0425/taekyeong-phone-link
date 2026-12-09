@@ -101,7 +101,7 @@ object HomeHubRelayClient {
 
     /**
      * 서비스가 사라질 때. 스레드는 남겨 둔다(다음 [start]가 이어 쓴다) — 다만
-     * 실행·수신은 [alive]가 거짓이므로 곷바로 멈춘다.
+     * 실행·수신은 [alive]가 거짓이므로 곧바로 멈춘다.
      */
     fun stop() {
         service = null
@@ -145,7 +145,8 @@ object HomeHubRelayClient {
         if (HomeHubRelay.urlProblem(HomeHubRelay.normalizeUrl(Prefs.homehubUrl(ctx))) != null) return false
         if (Prefs.isPaused(ctx)) return false
         if (AgentEngine.isRunning()) return false
-        // 이 스레드는 접근성 서비스가 만들었고, 그 서비스가 사라지면 [stop]이 running을 내린다.
+        // 이 스레드는 접근성 서비스가 만들었고, 그 서비스가 사라지면 [alive]가
+        // 거짓이 되어 여기서 멈춘다.
         if (PhoneLinkAccessibilityService.instance == null) return false
         return true
     }
@@ -225,6 +226,7 @@ object HomeHubRelayClient {
         svc: PhoneLinkAccessibilityService,
         command: HomeHubRelay.Command
     ): Pair<Boolean, String> {
+        if (!alive()) return false to "접근성 서비스가 꺼져 실행하지 못했어요."
         if (!waitUntilIdle()) return false to "폰이 다른 일을 하고 있어 실행하지 못했어요."
         if (Prefs.isPaused(ctx)) return false to "일시정지 중이라 실행하지 않았어요."
         if (Prefs.apiKey(ctx).isBlank()) return false to "Gemini API 키가 없어 실행하지 못했어요."
