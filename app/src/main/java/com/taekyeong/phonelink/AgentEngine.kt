@@ -152,7 +152,13 @@ object AgentEngine {
     private fun lockedAnswer(ctx: Context): String =
         "지금은 일시정지 상태예요(" + lastStopReason + "). 위의 ▶를 누르면 바로 이어서 할게요."
 
-    fun submit(command: String) {
+    /**
+     * Starts one command. [onFinished] is told once, when this command's loop ends —
+     * the 홈허브 릴레이 needs the outcome of a command it did not type, and the
+     * owner's own chat keeps passing nothing. A run superseded by newer words
+     * still reports its own outcome; the callback of a run is never shared.
+     */
+    fun submit(command: String, onFinished: ((Boolean, String) -> Unit)? = null) {
         val svc = service
         if (svc == null) {
             ui("⚠️ 접근성 서비스가 꺼져 있습니다. 설정에서 '링콩'을 켜 주세요.")
@@ -201,7 +207,7 @@ object AgentEngine {
             }
             halt = false
             running = true
-            job = scope.launch { runLoop(ctx, command, svc, id) }
+            job = scope.launch { runLoop(ctx, command, svc, id, onFinished) }
         }
     }
 
@@ -633,7 +639,8 @@ object AgentEngine {
         ctx: Context,
         command: String,
         svc: PhoneLinkAccessibilityService,
-        id: Int
+        id: Int,
+        onFinished: ((Boolean, String) -> Unit)? = null
     ) {
         val conv = ArrayList<JSONObject>(committed.size)
         for (t in committed) conv.add(clone(t))
@@ -643,6 +650,11 @@ object AgentEngine {
         if (mode == Prefs.VISION_UNSET) mode = VISION_IN_RESPONSE
         var repairs = 0
         var steps = 0
+        // What this run actually ended with — the relay reports it, so it is read
+        // from this run's own branches and not from the shared stop reason.
+        var outcomeOk = false
+        var outcomeWhy = ""
+        var lastSaid = ""
         // A status question is answered in words with the tools switched off.
         val talkOnly = isTalkOnly(command)
         // A repeat is a repeat inside one command, not across commands.
@@ -730,11 +742,15 @@ object AgentEngine {
                 conv.add(content("model", modelParts))
 
                 val said = textBuf.toString().trim()
-                if (said.isNotEmpty()) ui("💬 $said")
+                if (said.isNotEmpty()) {
+                    lastSaid = said
+                    ui("💬 $said")
+                }
 
                 if (calls.isEmpty() || talkOnly) {
                     // A question answered in words leaves the last real stop
                     // reason where it was, for the next "왜 멈췄어?".
+                    outcomeOk = true
                     if (!talkOnly) noteStop("정상 완료")
                     break
                 }
@@ -799,12 +815,15 @@ object AgentEngine {
 
             if (steps >= MAX_STEPS && !halt) {
                 noteStop("단계 60개를 다 써서 멈춤")
+                outcomeWhy = lastStopReason
                 ui("…단계가 길어져 여기서 멈췄습니다. 이어서 말씀해 주세요.")
             }
         } catch (e: CancellationException) {
+            outcomeWhy = "주인이 새 말을 해서 멈췄어요"
             throw e
         } catch (e: Throwable) {
             noteStop("오류: ${e.message}")
+            outcomeWhy = lastStopReason
             ui("⚠️ 오류: ${e.message}")
         } finally {
             // A superseded run leaves the history and the running flag to the
@@ -815,6 +834,16 @@ object AgentEngine {
                 service?.overlayController()?.progressDone()
                 service?.overlayController()
                     ?.setPetState(if (Prefs.isPaused(ctx)) "paused" else "idle")
+            }
+            if (onFinished != null) {
+                val message = lastSaid.ifEmpty {
+                    if (outcomeOk) "완료했어요." else outcomeWhy.ifEmpty { lastStopReason }
+                }
+                try {
+                    onFinished(outcomeOk, message)
+                } catch (t: Throwable) {
+                    CrashCatcher.noteGlobal("명령 결과 전달", t)
+                }
             }
         }
     }

@@ -24,6 +24,10 @@
     <string name="office_key_hint">방 주인 열쇠 48자(hex) · amk_… · 초대링크(#k=…)</string>
     <string name="office_room_hint">방 코드</string>
 
+    <!-- 홈허브 릴레이 (4번) -->
+    <string name="homehub_url_hint">홈허브 주소 (https://… 또는 http://192.168.0.7:8787)</string>
+    <string name="homehub_key_hint">릴레이 키 (HOMEHUB_RELAY_KEY)</string>
+
     <!-- 홈 화면 위젯 -->
     <string name="widget_label">링콩 위젯</string>
     <string name="widget_description">링콩 상태와 최근 한 줄을 홈 화면에서 보고, 🎤로 바로 말합니다.</string>

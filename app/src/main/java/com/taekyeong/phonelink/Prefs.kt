@@ -328,6 +328,43 @@ object Prefs {
     fun guardLog(c: Context): String = sp(c).getString("guard_log", "[]") ?: "[]"
     fun setGuardLog(c: Context, v: String) = sp(c).edit().putString("guard_log", v).apply()
 
+    // -------------------------------------------------- 홈허브 릴레이 (v4.3.0)
+
+    /**
+     * 홈허브(`Taekyeong_Homehub`)의 주소. 집 안이면 `http://192.168.0.7:8787`,
+     * 바깥이면 `https://…` — 어느 쪽이든 릴레이 API가 있는 서버다.
+     * 주소는 좌표일 뿐이라 기본값 없이 비워 두고, 주인이 직접 넣는다.
+     */
+    fun homehubUrl(c: Context): String = sp(c).getString("homehub_url", "") ?: ""
+
+    fun setHomehubUrl(c: Context, v: String) = sp(c).edit()
+        .putString("homehub_url", HomeHubRelay.normalizeUrl(v))
+        .apply()
+
+    /**
+     * 릴레이 키(`HOMEHUB_RELAY_KEY`). 방 열쇠와 마찬가지로 **폰에만** 저장하고
+     * 화면에도 되돌려 그리지 않는다 — 설정 칸은 늘 비어 있고 힌트만 "저장됨"이다.
+     */
+    fun homehubRelayKey(c: Context): String =
+        sp(c).getString("homehub_relay_key", "")?.trim().orEmpty()
+
+    fun setHomehubRelayKey(c: Context, v: String) =
+        sp(c).edit().putString("homehub_relay_key", v.trim()).apply()
+
+    fun clearHomehubRelayKey(c: Context) = sp(c).edit().remove("homehub_relay_key").apply()
+
+    /** 주인이 켜 둔 릴레이. 꺼져 있으면 확인 요청조차 보내지 않는다. */
+    fun homehubRelayOn(c: Context): Boolean = sp(c).getBoolean("homehub_relay_on", false)
+    fun setHomehubRelayOn(c: Context, v: Boolean) =
+        sp(c).edit().putBoolean("homehub_relay_on", v).apply()
+
+    /** 설정 화면에 보여 줄 마지막 확인 결과(예: "● 연결됨 · 대기 0건 · 14:03"). */
+    fun homehubRelayStatus(c: Context): String =
+        sp(c).getString("homehub_relay_status", "") ?: ""
+
+    fun setHomehubRelayStatus(c: Context, v: String) =
+        sp(c).edit().putString("homehub_relay_status", v.take(200)).apply()
+
     // --------------------------------------------------------- 패널 표시 설정
 
     /** Chat panel opacity, 0.55–1.00, applied live and kept between opens. */
