@@ -69,6 +69,7 @@ object Prefs {
         migrateModels(c)
         migrateUnlock(c)
         migrateOffice(c)
+        migrateOfficeBase(c)
     }
 
     /**
@@ -87,6 +88,22 @@ object Prefs {
             .remove("office_cache_at")
             .putBoolean("office_json_v2", true)
             .apply()
+    }
+
+    /**
+     * v4.4.1: 링크는 저장했지만 주소(`office_base`)는 예전 워커에 머물러 있던 폰을
+     * 한 번 맞춰 둔다. 다시 입력하지 않아도 다음 요청부터 오라클로 간다.
+     * [officeBase]가 읽을 때도 같은 값을 내므로 이 쓰기는 화면에 보이는 값을 저장값과
+     * 맞추는 일이다 — 실패해도 요청은 이미 옳은 주소로 나간다.
+     */
+    private fun migrateOfficeBase(c: Context) {
+        val s = sp(c)
+        val saved = s.getString("office_base", "") ?: ""
+        val link = s.getString("office_link", "") ?: ""
+        val fixed = OfficeAddress.effectiveBase(saved, link, OFFICE_BASE_DEFAULT)
+        if (fixed != saved.trim().trimEnd('/')) {
+            s.edit().putString("office_base", fixed).apply()
+        }
     }
 
     private fun migrateModels(c: Context) {
@@ -237,9 +254,16 @@ object Prefs {
     const val OFFICE_BASE_DEFAULT = "https://taekyeong-office.xorud8584000.workers.dev"
     const val OFFICE_ROOM_DEFAULT = "nzUwvAgFXRMC"
 
-    fun officeBase(c: Context): String =
-        sp(c).getString("office_base", OFFICE_BASE_DEFAULT)?.trim().orEmpty()
-            .ifEmpty { OFFICE_BASE_DEFAULT }
+    /**
+     * 방 요청이 쓸 주소. 저장값이 기본 워커 그대로면 설정의 링크 쪽 주소가 이긴다
+     * ([OfficeAddress.effectiveBase]) — v4.4.0에서 링크만 넣어 둔 폰도 오라클로 간다.
+     * 열쇠·방 코드와 달리 주소는 좌표일 뿐이라 기본값을 둔다.
+     */
+    fun officeBase(c: Context): String = OfficeAddress.effectiveBase(
+        sp(c).getString("office_base", "") ?: "",
+        officeLink(c),
+        OFFICE_BASE_DEFAULT
+    )
 
     fun setOfficeBase(c: Context, v: String) = sp(c).edit()
         .putString("office_base", v.trim().ifEmpty { OFFICE_BASE_DEFAULT })

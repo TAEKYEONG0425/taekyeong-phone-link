@@ -38,7 +38,15 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 
 /**
- * 링콩 v4.4.0 — 하단 탭 셋(**홈허브 · 워크스페이스 · 설정**).
+ * 링콩 v4.4.1 — 하단 탭 셋(**홈허브 · 워크스페이스 · 설정**).
+ *
+ * v4.4.1은 긴급 수정이다: 설정 저장이 링크(`office_link`)만 저장하고 주소
+ * (`office_base`)를 저장하지 않아 오라클 링크를 넣어도 요청이 예전 워커로 나가
+ * `403`이 떨어졌다. 이제 저장할 때 링크의 스킴+호스트를 주소로 함께 넣고
+ * ([OfficeAddress], [saveOfficeInputs]), 이미 링크만 저장된 폰도
+ * [Prefs.officeBase]가 링크 쪽 주소를 먼저 본다. 워크스페이스가 방 목록을
+ * 못 볼 때는 오류 문구 아래 「설정에서 주소·열쇠 넣기」로 `3. 태경비서실`까지
+ * 바로 내려간다([openOfficeSettings]).
  *
  * **홈허브**: 오라클 홈허브(`https://home.168-110-12-217.sslip.io`, 설정에서
  * 바꿀 수 있다)를 WebView로 바로 띄워 집 안을 제어한다. 이 WebView는 https만
@@ -172,6 +180,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var workspacePanel: View
     private lateinit var tvWorkspaceUsage: TextView
     private lateinit var tvWorkspaceHint: TextView
+    private lateinit var btnWorkspaceFix: TextView
+
+    /** 설정 탭의 `3. 태경비서실` 제목 — 워크스페이스 오류에서 여기로 스크롤한다. */
+    private lateinit var tvOfficeSection: TextView
     private lateinit var btnNewRoom: TextView
     private lateinit var btnWorkspaceRefresh: TextView
     private lateinit var workspaceColumns: LinearLayout
@@ -294,6 +306,8 @@ class MainActivity : AppCompatActivity() {
         workspacePanel = findViewById(R.id.workspacePanel)
         tvWorkspaceUsage = findViewById(R.id.tvWorkspaceUsage)
         tvWorkspaceHint = findViewById(R.id.tvWorkspaceHint)
+        btnWorkspaceFix = findViewById(R.id.btnWorkspaceFix)
+        tvOfficeSection = findViewById(R.id.tvOfficeSection)
         btnNewRoom = findViewById(R.id.btnNewRoom)
         btnWorkspaceRefresh = findViewById(R.id.btnWorkspaceRefresh)
         workspaceColumns = findViewById(R.id.workspaceColumns)
@@ -522,7 +536,7 @@ class MainActivity : AppCompatActivity() {
         s.javaScriptCanOpenWindowsAutomatically = false
         s.setSupportMultipleWindows(false)
         try {
-            s.userAgentString = s.userAgentString + " Linkong/4.4.0"
+            s.userAgentString = s.userAgentString + " Linkong/4.4.1"
         } catch (t: Throwable) {
             CrashCatcher.note(this, "User-Agent", t)
         }
@@ -987,6 +1001,10 @@ class MainActivity : AppCompatActivity() {
             }
         }
         Prefs.setOfficeLink(this, link)
+        // 주소는 링크에서 나온다. 링크만 저장하고 주소를 그대로 두면 요청이 예전
+        // 워커로 나가 403이 된다(v4.4.0 증상) — 스킴+호스트(+포트)만 떼어 함께 저장한다.
+        // 빈 칸이거나 읽을 수 없는 링크면 저장된 주소를 건드리지 않는다.
+        OfficeAddress.origin(link)?.let { Prefs.setOfficeBase(this, it) }
         Prefs.setOfficeRoom(this, etOfficeRoom.text?.toString().orEmpty())
         loadPrefs()
         return true
@@ -1330,6 +1348,7 @@ class MainActivity : AppCompatActivity() {
             loadWorkspace()
         }
         btnNewRoom.setOnClickListener { createRoomFlow() }
+        btnWorkspaceFix.setOnClickListener { openOfficeSettings() }
         // 너비가 바뀌면(폴드 펼침·회전·태블릿) 열을 다시 나눈다. 카드 뷰는 그대로
         // 두고 열 컨테이너만 다시 만들기 때문에 입력창의 글·포커스가 살아 있다.
         workspaceColumns.addOnLayoutChangeListener { _, left, _, right, _, _, _, _, _ ->
@@ -1356,13 +1375,16 @@ class MainActivity : AppCompatActivity() {
     private fun loadWorkspace() {
         if (!viewsReady || roomListBusy) return
         if (Prefs.officeKey(this).isEmpty()) {
-            tvWorkspaceHint.visibility = View.VISIBLE
-            tvWorkspaceHint.text = "방 주인 열쇠가 없습니다 · 설정 3번에서 열쇠를 넣어 주세요"
+            showWorkspaceHint(
+                "방 주인 열쇠가 없습니다 · 설정 3번에서 열쇠를 넣어 주세요",
+                fix = true
+            )
             return
         }
         roomListBusy = true
         lastRoomListAt = System.currentTimeMillis()
         tvWorkspaceHint.visibility = View.VISIBLE
+        btnWorkspaceFix.visibility = View.GONE
         if (roomOrder.isEmpty()) tvWorkspaceHint.text = "방 목록을 불러오는 중…"
         Bg.start("ws-rooms") {
             val rooms = try {
@@ -1375,18 +1397,64 @@ class MainActivity : AppCompatActivity() {
                 roomListBusy = false
                 if (!viewsReady) return@runOnUiThread
                 when {
-                    rooms == null -> showWorkspaceHint("방 목록을 받지 못했습니다 · ↻로 다시 시도해 주세요")
-                    !rooms.ok -> showWorkspaceHint(WorkspaceText.roomsProblem(rooms.error ?: ""))
+                    rooms == null -> showWorkspaceHint(
+                        "방 목록을 받지 못했습니다 · ↻로 다시 시도해 주세요",
+                        fix = true
+                    )
+                    !rooms.ok -> showWorkspaceHint(
+                        WorkspaceText.roomsProblem(rooms.error ?: ""),
+                        fix = true
+                    )
                     else -> applyRooms(rooms.list)
                 }
             }
         }
     }
 
-    private fun showWorkspaceHint(text: String) {
+    /**
+     * 워크스페이스의 오류 안내. [fix]가 참이면 그 아래에 「설정에서 주소·열쇠 넣기」
+     * 버튼을 같이 보여 준다 — 열쇠 없음·403·주소 오류는 설정 3번에서 풀리는 일이다.
+     */
+    private fun showWorkspaceHint(text: String, fix: Boolean = false) {
         if (!viewsReady) return
         tvWorkspaceHint.text = text
         tvWorkspaceHint.visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
+        btnWorkspaceFix.visibility = if (fix && text.isNotEmpty()) View.VISIBLE else View.GONE
+    }
+
+    /**
+     * 「설정에서 주소·열쇠 넣기」 — 설정 탭으로 바꾸고 `3. 태경비서실` 제목까지
+     * 스크롤한다. 설정 화면은 그동안 숨어 있었으므로(측정 전) 레이아웃이 끝난
+     * 뒤에 위치를 읽는다.
+     */
+    private fun openOfficeSettings() {
+        selectTab(Tab.SETTINGS)
+        val scroll = settingsPanel as? ScrollView ?: return
+        val target = tvOfficeSection
+        val spot = { scroll.smoothScrollTo(0, target.top.coerceAtLeast(0)) }
+        if (scroll.isLaidOut && !scroll.isLayoutRequested) {
+            spot()
+            return
+        }
+        // 숨어 있던 설정 화면은 이제 처음 측정된다 — 그 레이아웃이 끝나야
+        // `3. 태경비서실` 의 위치가 나오므로 리스너를 한 번만 건다.
+        val listener = object : View.OnLayoutChangeListener {
+            override fun onLayoutChange(
+                v: View,
+                left: Int,
+                top: Int,
+                right: Int,
+                bottom: Int,
+                oldLeft: Int,
+                oldTop: Int,
+                oldRight: Int,
+                oldBottom: Int
+            ) {
+                v.removeOnLayoutChangeListener(this)
+                spot()
+            }
+        }
+        scroll.addOnLayoutChangeListener(listener)
     }
 
     private fun applyRooms(rooms: List<RoomInfo>) {
