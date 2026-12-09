@@ -311,4 +311,86 @@ class RoomJsonTest {
         assertEquals("@금콩 오늘 일정 정리해 줘", o.getString("text"))
         assertEquals(1, o.length())
     }
+
+    // -------------------------------------------- 워크스페이스 방 목록 (v4.4.0)
+
+    private val roomsSample = """
+        {
+          "ok": true,
+          "rooms": [
+            {
+              "id": "a1b2c3d4", "topic": "링콩 4.4", "title": "링콩 APK 방",
+              "archived": false, "unread": 2, "count": 3, "lastAt": "2026-12-10T01:00:00.000Z",
+              "hs": ["claude", "pickle", "codex"]
+            },
+            {
+              "id": "e5f6", "topic": "", "title": null,
+              "archived": true, "unread": 0, "count": 0, "lastAt": "2026-12-09T10:00:00.000Z",
+              "hs": []
+            }
+          ]
+        }
+    """.trimIndent()
+
+    @Test
+    fun `방 목록의 이름과 참여자 배지를 읽는다`() {
+        val rooms = RoomJson.parseRooms(roomsSample)
+        assertEquals(2, rooms.size)
+        val first = rooms[0]
+        assertEquals("a1b2c3d4", first.id)
+        assertEquals("링콩 APK 방", first.label)
+        assertEquals(3L, first.count)
+        assertEquals(listOf("claude", "pickle", "codex"), first.people)
+        assertEquals(2, first.unread)
+        assertFalse(first.archived)
+        // 제목이 null이면 주제, 둘 다 없으면 방 코드를 이름으로.
+        assertEquals("e5f6", rooms[1].label)
+        assertTrue(rooms[1].archived)
+    }
+
+    @Test
+    fun `방 목록이 아니면 빈 목록`() {
+        assertTrue(RoomJson.parseRooms("<html>dashboard</html>").isEmpty())
+        assertTrue(RoomJson.parseRooms("{}").isEmpty())
+    }
+
+    // ---------------------------------------------- 새 방 초대 목록 (v4.4.0)
+
+    private val peersSample = """
+        {
+          "machines": [
+            {
+              "id": "local", "name": "이 PC",
+              "sessions": [
+                { "name": "금콩 - 링콩 설계", "key": "abc123", "machine": "local", "mux": "오르카" },
+                { "name": "이름 없는 세션", "key": "", "machine": "local", "mux": "" }
+              ]
+            },
+            {
+              "id": "pickle", "name": "피클",
+              "sessions": [
+                { "name": "태콩", "key": "pickle:taekong", "machine": "pickle", "mux": "피클" }
+              ]
+            }
+          ]
+        }
+    """.trimIndent()
+
+    @Test
+    fun `초대 목록은 key와 machine이 있는 세션만`() {
+        val peers = RoomJson.parsePeers(peersSample)
+        assertEquals(2, peers.size)
+        assertEquals("금콩 - 링콩 설계", peers[0].name)
+        assertEquals("local", peers[0].machine)
+        assertEquals("abc123", peers[0].key)
+        assertEquals("금콩 - 링콩 설계 · 오르카", peers[0].label)
+        assertEquals("pickle:taekong", peers[1].key)
+        assertEquals("태콩 · 피클", peers[1].label)
+    }
+
+    @Test
+    fun `초대 목록이 아니면 빈 목록`() {
+        assertTrue(RoomJson.parsePeers("nope").isEmpty())
+        assertTrue(RoomJson.parsePeers("{}").isEmpty())
+    }
 }

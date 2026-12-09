@@ -92,6 +92,25 @@ object OfficeClient {
         val short: String
     )
 
+    /**
+     * 워크스페이스 방 카드 하나의 최근 글. [lines]는 방별 캐시에서 온 마지막
+     * 몇 줄이라 실패·쿨다운 중에도 화면이 비지 않는다. [stale]이 참이면 새로
+     * 읽지 못해 캐시를 보여 주는 중이다.
+     */
+    class RoomChat(
+        val roomId: String,
+        val roomName: String,
+        val lines: List<ChatLine>,
+        val error: String? = null,
+        val stale: Boolean = false
+    )
+
+    /** `POST /api/rooms`(kind: chat) 한 번의 결과. */
+    class Created(val ok: Boolean, val id: String, val title: String, val error: String?)
+
+    /** `GET /api/peers?v=2` — 「+ 새 방」이 초대할 세션 목록. */
+    class Peers(val ok: Boolean, val list: List<PeerInfo>, val error: String?)
+
     /** 「방 고르기」가 보여 줄 목록. */
     class Rooms(val ok: Boolean, val list: List<RoomInfo>, val error: String?)
 
@@ -110,6 +129,13 @@ object OfficeClient {
     private var throttledUntil: Long = 0L
 
     private val gateLock = Any()
+
+    /**
+     * 방별 요청 간격·429 ([RoomGate]). 워크스페이스가 여러 방을 한 화면에서 동시에
+     * 읽고 쓰므로, 한 방의 4초 간격이나 45초 쿨다운이 다른 방을 막지 않게 따로 센다.
+     * 예전 단일 방 경로([fetch]·[chat]·[send])는 지금처럼 전역 [gateWaitMs]를 쓴다.
+     */
+    private val roomGates = RoomGate()
 
     /** 다음 실제 요청까지 기다릴 시간(0 = 지금 보내도 된다). */
     fun gateWaitMs(): Long {
@@ -410,6 +436,224 @@ object OfficeClient {
         return NewPosts(name.ifEmpty { room }, others.size, preview, called != null)
     }
 
+    /**
+     * 방 하나의 최근 글 — 워크스페이스 카드가 부른다.
+     *
+     * 방별 커서(`Prefs.roomCursor`)와 방별 캐시를 쓰므로 여러 방을 동시에 불러도
+     * 서로의 자리를 덮어쓰지 않고, 한 방의 요청 간격·429가 다른 방을 막지 않는다.
+     * 처음 여는 방은 방의 끝(`next`)을 먼저 물어 최근 글부터 채운다.
+     */
+    fun chatRoom(ctx: Context, roomId: String, limit: Int = 3, ignoreGate: Boolean = false): RoomChat {
+        val room = roomId.trim()
+        if (room.isEmpty()) {
+            return RoomChat(room, "", emptyList(), "방 코드가 비어 있습니다.")
+        }
+        val base = baseUrl(ctx)
+        val key = Prefs.officeKey(ctx).trim()
+        val wanted = limit.coerceIn(1, 20)
+        var roomName = Prefs.roomName(ctx, room)
+        var meName = Prefs.officeMe(ctx)
+
+        baseProblem(base)?.let {
+            return RoomChat(room, roomName, cachedRoomLines(ctx, room, wanted), it)
+        }
+        OfficeKey.problem(key)?.let {
+            return RoomChat(room, roomName, cachedRoomLines(ctx, room, wanted), it)
+        }
+
+        if (!ignoreGate && roomGates.waitMs(room) > 0L) {
+            val cached = cachedRoomLines(ctx, room, wanted)
+            val why = if (cached.isEmpty()) "잠시 뒤 다시 읽습니다(방별 요청 간격)." else null
+            return RoomChat(room, roomName, cached, why, stale = true)
+        }
+
+        var cursor = Prefs.roomCursor(ctx, room).coerceAtLeast(0L)
+        val history = cursor <= 0L
+        if (history) {
+            // 처음 보는 방: 방의 끝을 물어 최근 글부터. 커서 0으로 읽으면 몇 달 전
+            // 첫 페이지가 먼저 온다.
+            val probe = readRoom(base, room, key, PROBE_AFTER, 1, 0, room)
+            if (probe.error != null) {
+                return RoomChat(room, roomName, cachedRoomLines(ctx, room, wanted), probe.error)
+            }
+            if (probe.roomName.isNotEmpty()) roomName = probe.roomName
+            if (probe.meName.isNotEmpty()) meName = probe.meName
+            cursor = probe.next.coerceAtLeast(0L)
+        }
+
+        val from = if (history) (cursor - wanted).coerceAtLeast(0L) else cursor
+        val page = readRoom(base, room, key, from, if (history) wanted else PAGE_SIZE, 0, room)
+        if (page.error != null) {
+            return RoomChat(room, roomName, cachedRoomLines(ctx, room, wanted), page.error)
+        }
+
+        if (page.roomName.isNotEmpty()) roomName = page.roomName
+        if (page.meName.isNotEmpty()) meName = page.meName
+        if (roomName.isNotEmpty()) Prefs.setRoomName(ctx, room, roomName)
+        if (meName.isNotEmpty()) Prefs.setOfficeMe(ctx, meName)
+
+        val seen = page.messages.maxOfOrNull { it.id } ?: 0L
+        val high = when {
+            page.messages.isEmpty() -> cursor
+            page.more -> seen
+            else -> maxOf(seen, page.next)
+        }
+        if (high > cursor) Prefs.setRoomCursor(ctx, room, high)
+        if (page.messages.isNotEmpty()) rememberRoom(ctx, room, page.messages)
+
+        val lines = cachedRoomLines(ctx, room, wanted, meName)
+        return RoomChat(room, roomName, lines)
+    }
+
+    /**
+     * 방 하나에 한 줄을 쓴다 — 워크스페이스 카드의 「보내기」만 부른다.
+     * 방 코드는 [roomId] 하나로 정해지므로 설정의 단일 방과 무관하다.
+     */
+    fun sendRoom(ctx: Context, roomId: String, text: String): Sent {
+        val room = roomId.trim()
+        val clean = text.trim()
+        if (room.isEmpty()) return Sent(false, 0L, "방 코드가 비어 있습니다.")
+        if (clean.isEmpty()) return Sent(false, 0L, "보낼 내용이 없습니다.")
+        if (clean.length > SEND_LIMIT) {
+            return Sent(false, 0L, "글이 너무 깁니다 (${SEND_LIMIT}자까지).")
+        }
+        val base = baseUrl(ctx)
+        val key = Prefs.officeKey(ctx).trim()
+        baseProblem(base)?.let { return Sent(false, 0L, it) }
+        OfficeKey.problem(key)?.let { return Sent(false, 0L, it) }
+
+        val url = StringBuilder(base)
+            .append("/api/rooms/").append(URLEncoder.encode(room, "UTF-8"))
+            .append("/messages")
+            .toString()
+        val body = JSONObject().put("text", clean).toString()
+        val reply = call("POST", url, key, body, READ_TIMEOUT_MS)
+        reply.failure?.let { return Sent(false, 0L, it) }
+
+        if (reply.code in 200..299) {
+            val id = try {
+                JSONObject(reply.body).optLong("id", 0L)
+            } catch (e: Exception) {
+                0L
+            }
+            return Sent(true, id, null)
+        }
+        return Sent(false, 0L, RoomJson.codeError(reply.code, reply.body))
+    }
+
+    /** 「+ 새 방」이 고를 수 있는 세션 목록. 방 주인 열쇠가 필요하다. */
+    fun listPeers(ctx: Context): Peers {
+        val base = baseUrl(ctx)
+        val key = Prefs.officeKey(ctx).trim()
+        baseProblem(base)?.let { return Peers(false, emptyList(), it) }
+        if (key.isEmpty()) {
+            return Peers(false, emptyList(), "방 주인 열쇠가 없습니다. 설정에서 열쇠를 먼저 넣어 주세요.")
+        }
+        OfficeKey.problem(key)?.let { return Peers(false, emptyList(), it) }
+
+        val reply = call("GET", "$base/api/peers?v=2", key, null, READ_TIMEOUT_MS)
+        reply.failure?.let { return Peers(false, emptyList(), it) }
+        if (reply.code !in 200..299) {
+            val msg = if (reply.code == 403) {
+                "이 열쇠로는 초대 목록을 볼 수 없습니다(403). 방 주인 열쇠(48자)가 필요합니다."
+            } else {
+                RoomJson.codeError(reply.code, reply.body)
+            }
+            return Peers(false, emptyList(), msg)
+        }
+        return Peers(true, RoomJson.parsePeers(reply.body), null)
+    }
+
+    /**
+     * `POST /api/rooms` `{kind: "chat", who: [{machine, key}…]}` — 1~10명.
+     * 규격과 실제 서버(`server.mjs`)의 "새 대화" 경로 그대로다.
+     */
+    fun createRoom(ctx: Context, peers: List<PeerInfo>, title: String = ""): Created {
+        if (peers.isEmpty()) return Created(false, "", "", "초대할 세션을 한 명 이상 골라 주세요.")
+        if (peers.size > 10) return Created(false, "", "", "한 방에는 10명까지 초대할 수 있습니다.")
+        val base = baseUrl(ctx)
+        val key = Prefs.officeKey(ctx).trim()
+        baseProblem(base)?.let { return Created(false, "", "", it) }
+        if (key.isEmpty()) {
+            return Created(false, "", "", "방 주인 열쇠가 없습니다. 설정에서 열쇠를 먼저 넣어 주세요.")
+        }
+        OfficeKey.problem(key)?.let { return Created(false, "", "", it) }
+
+        val who = JSONArray()
+        for (p in peers) {
+            who.put(JSONObject().put("machine", p.machine).put("key", p.key))
+        }
+        val body = JSONObject().put("kind", "chat").put("who", who)
+        if (title.isNotBlank()) body.put("title", title.trim().take(200))
+
+        val reply = call("POST", "$base/api/rooms", key, body.toString(), READ_TIMEOUT_MS)
+        reply.failure?.let { return Created(false, "", "", it) }
+        if (reply.code !in 200..299) {
+            val msg = if (reply.code == 403) {
+                "이 열쇠로는 방을 만들 수 없습니다(403). 방 주인 열쇠(48자)가 필요합니다."
+            } else {
+                RoomJson.codeError(reply.code, reply.body)
+            }
+            return Created(false, "", "", msg)
+        }
+        val json = try {
+            JSONObject(reply.body)
+        } catch (e: Exception) {
+            return Created(false, "", "", "방을 만들었지만 응답을 알아보지 못했습니다.")
+        }
+        val id = json.optString("id", "").ifEmpty { json.optString("room", "") }
+        val name = json.optString("title", "").ifEmpty { json.optString("room_name", "") }
+        if (id.isEmpty()) return Created(false, "", "", "방을 만들었지만 방 코드를 받지 못했습니다.")
+        return Created(true, id, name, null)
+    }
+
+    /** 방이 목록에서 사라졌을 때 그 방의 간격 기록만 지운다. */
+    fun forgetRoom(roomId: String) = roomGates.forget(roomId)
+
+    /** 이 폰이 마지막으로 읽은 방 한 줄들 — 카드를 다시 그릴 때 먼저 채운다. */
+    fun cachedRoomLines(ctx: Context, roomId: String, limit: Int = 3): List<ChatLine> =
+        cachedRoomLines(ctx, roomId, limit, Prefs.officeMe(ctx))
+
+    private fun cachedRoomLines(ctx: Context, roomId: String, limit: Int, me: String): List<ChatLine> =
+        roomCached(ctx, roomId).takeLast(limit.coerceIn(1, 20)).map { line(it, me) }
+
+    private fun rememberRoom(ctx: Context, roomId: String, msgs: List<RoomMsg>) {
+        if (msgs.isEmpty()) return
+        val merged = LinkedHashMap<Long, RoomMsg>()
+        for (m in roomCached(ctx, roomId)) merged[m.id] = m
+        for (m in msgs) merged[m.id] = m
+        val arr = JSONArray()
+        for (m in merged.values.toList().takeLast(40)) arr.put(toJson(m))
+        Prefs.setRoomCache(ctx, roomId, arr.toString())
+    }
+
+    private fun roomCached(ctx: Context, roomId: String): List<RoomMsg> {
+        val raw = Prefs.roomCache(ctx, roomId)
+        if (raw.isEmpty()) return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            val out = ArrayList<RoomMsg>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                out.add(
+                    RoomMsg(
+                        id = o.optLong("id", 0L),
+                        time = o.optString("time", ""),
+                        sender = o.optString("sender", ""),
+                        name = o.optString("name", ""),
+                        role = o.optString("role", ""),
+                        kind = o.optString("kind", "talk"),
+                        avatarUrl = o.optString("avatar_url", ""),
+                        text = o.optString("text", "")
+                    )
+                )
+            }
+            out
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
     // ---------------------------------------------------------------- 쓰기
 
     /**
@@ -570,9 +814,10 @@ object OfficeClient {
         url: String,
         key: String,
         body: String?,
-        readTimeoutMs: Int
+        readTimeoutMs: Int,
+        roomId: String? = null
     ): Reply {
-        markRead()
+        if (roomId != null) roomGates.markRead(roomId) else markRead()
         try {
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
                 requestMethod = method
@@ -607,7 +852,9 @@ object OfficeClient {
                     // already gone
                 }
             }
-            if (code == 429) noteThrottled(retryAfter)
+            if (code == 429) {
+                if (roomId != null) roomGates.noteThrottled(roomId, retryAfter) else noteThrottled(retryAfter)
+            }
             return Reply(code, text, null, false)
         } catch (e: Throwable) {
             // 주소에 열쇠가 들어가는 경로는 없다. 예외 메시지만 한국어로 옮긴다.
@@ -639,7 +886,8 @@ object OfficeClient {
         key: String,
         after: Long,
         limit: Int,
-        waitSec: Int
+        waitSec: Int,
+        gateRoom: String? = null
     ): RoomPage {
         val url = StringBuilder(base)
             .append("/api/rooms/").append(URLEncoder.encode(room, "UTF-8"))
@@ -653,7 +901,8 @@ object OfficeClient {
             url,
             key,
             null,
-            if (waitSec > 0) LONG_POLL_READ_TIMEOUT_MS else READ_TIMEOUT_MS
+            if (waitSec > 0) LONG_POLL_READ_TIMEOUT_MS else READ_TIMEOUT_MS,
+            gateRoom
         )
         if (reply.failure != null) {
             if (waitSec > 0 && reply.timeout) return RoomPage(next = after)

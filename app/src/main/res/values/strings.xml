@@ -24,8 +24,9 @@
     <string name="office_key_hint">방 주인 열쇠 48자(hex) · amk_… · 초대링크(#k=…)</string>
     <string name="office_room_hint">방 코드</string>
 
-    <!-- 홈허브 릴레이 (4번) -->
-    <string name="homehub_url_hint">홈허브 주소 (https://… 또는 http://192.168.0.7:8787)</string>
+    <!-- 홈허브 (4번) -->
+    <string name="homehub_web_hint">홈허브 탭 주소 (https://home.168-110-12-217.sslip.io)</string>
+    <string name="homehub_url_hint">릴레이 주소 (https://… 또는 http://192.168.0.7:8787)</string>
     <string name="homehub_key_hint">릴레이 키 (HOMEHUB_RELAY_KEY)</string>
 
     <!-- 홈 화면 위젯 -->

@@ -41,7 +41,7 @@ class RoomPage(
     val error: String? = null
 )
 
-/** `GET /api/rooms`의 한 줄 — 설정의 「방 고르기」가 쓴다. */
+/** `GET /api/rooms`의 한 줄 — 설정의 「방 고르기」와 워크스페이스 카드가 쓴다. */
 class RoomInfo(
     val id: String,
     val title: String,
@@ -49,10 +49,26 @@ class RoomInfo(
     val unread: Int,
     val count: Long,
     val lastAt: String,
-    val archived: Boolean
+    val archived: Boolean,
+    /** 참여자 로고(하네스 이름: claude·pickle·codex…). 방 목록이 주는 `hs[]`. */
+    val people: List<String> = emptyList()
 ) {
     /** 고르는 목록에 보여 줄 이름. 제목이 비었으면 방 코드를 그대로 쓴다. */
     val label: String get() = title.ifEmpty { topic.ifEmpty { id } }
+}
+
+/**
+ * `GET /api/peers?v=2`의 세션 한 줄 — 「+ 새 방」이 초대할 대상을 고르는 데 쓴다.
+ * `key`와 `machine`을 그대로 `POST /api/rooms`의 `who[]`에 넣는다.
+ */
+class PeerInfo(
+    val name: String,
+    val machine: String,
+    val key: String,
+    val mux: String
+) {
+    /** 고르는 목록의 한 줄: `이름 · 종류`. */
+    val label: String get() = if (mux.isEmpty()) name else "$name · $mux"
 }
 
 object RoomJson {
@@ -123,6 +139,14 @@ object RoomJson {
             val r = arr.optJSONObject(i) ?: continue
             val id = r.optString("id", "")
             if (id.isEmpty()) continue
+            val hs = r.optJSONArray("hs")
+            val people = ArrayList<String>(hs?.length() ?: 0)
+            if (hs != null) {
+                for (j in 0 until hs.length()) {
+                    val name = hs.optString(j, "").trim()
+                    if (name.isNotEmpty()) people.add(name)
+                }
+            }
             out.add(
                 RoomInfo(
                     id = id,
@@ -131,9 +155,38 @@ object RoomJson {
                     unread = r.optInt("unread", 0),
                     count = r.optLong("count", 0L),
                     lastAt = r.optString("lastAt", ""),
-                    archived = r.optBoolean("archived", false)
+                    archived = r.optBoolean("archived", false),
+                    people = people
                 )
             )
+        }
+        return out
+    }
+
+    /**
+     * `GET /api/peers?v=2`의 `machines[].sessions[]`. 초대에 쓸 수 있는 것만
+     * (key·machine이 있는 것) 남긴다. 형식이 다르면 빈 목록.
+     */
+    fun parsePeers(body: String): List<PeerInfo> {
+        val o = try {
+            JSONObject(body)
+        } catch (e: Exception) {
+            return emptyList()
+        }
+        val machines = o.optJSONArray("machines") ?: return emptyList()
+        val out = ArrayList<PeerInfo>()
+        for (i in 0 until machines.length()) {
+            val m = machines.optJSONObject(i) ?: continue
+            val sessions = m.optJSONArray("sessions") ?: continue
+            for (j in 0 until sessions.length()) {
+                val s = sessions.optJSONObject(j) ?: continue
+                val key = s.optString("key", "").trim()
+                val machine = s.optString("machine", "").trim()
+                if (key.isEmpty() || machine.isEmpty()) continue
+                val name = s.optString("name", "").trim().ifEmpty { "이름 없는 세션" }
+                val mux = s.optString("mux", "").trim()
+                out.add(PeerInfo(name = name, machine = machine, key = key, mux = mux))
+            }
         }
         return out
     }
