@@ -310,6 +310,59 @@ object Prefs {
     fun officeCacheAt(c: Context): Long = sp(c).getLong("office_cache_v2_at", 0L)
     fun setOfficeCacheAt(c: Context, v: Long) = sp(c).edit().putLong("office_cache_v2_at", v).apply()
 
+    // ------------------------------------------- 멀티 AI 워크스페이스 (v4.4.0)
+
+    /**
+     * 방마다 따로 두는 이름·커서·캐시·초안·담당 업무.
+     *
+     * 워크스페이스는 여러 방을 한 화면에서 동시에 읽고 쓰므로, 한 방의 커서나
+     * 초안이 다른 방으로 새면 글이 엉뚱한 방에 올라간다. 그래서 저장 키에도
+     * 방 코드를 넣어(`ws_cursor_<방>`) 방끼리 완전히 갈라 둔다. 방 코드는
+     * [WorkspaceText.safeKey]로 다듬어 키에 쓰인다.
+     */
+    private fun roomKey(roomId: String): String = WorkspaceText.safeKey(roomId)
+
+    fun roomName(c: Context, roomId: String): String =
+        sp(c).getString("ws_name_" + roomKey(roomId), "") ?: ""
+
+    fun setRoomName(c: Context, roomId: String, v: String) {
+        val k = roomKey(roomId)
+        if (k.isEmpty()) return
+        sp(c).edit().putString("ws_name_$k", v.trim().take(200)).apply()
+    }
+
+    /** 이 폰이 이 방에서 마지막으로 읽은 글 번호. 0이면 아직 읽은 적 없다. */
+    fun roomCursor(c: Context, roomId: String): Long =
+        sp(c).getLong("ws_cursor_" + roomKey(roomId), 0L)
+
+    fun setRoomCursor(c: Context, roomId: String, v: Long) {
+        val k = roomKey(roomId)
+        if (k.isEmpty()) return
+        sp(c).edit().putLong("ws_cursor_$k", v.coerceAtLeast(0L)).apply()
+    }
+
+    /** 방 하나의 최근 글 40개(JSON). 카드가 처음 그려질 때 바로 채운다. */
+    fun roomCache(c: Context, roomId: String): String =
+        sp(c).getString("ws_cache_" + roomKey(roomId), "") ?: ""
+
+    fun setRoomCache(c: Context, roomId: String, v: String) {
+        val k = roomKey(roomId)
+        if (k.isEmpty()) return
+        sp(c).edit().putString("ws_cache_$k", v.take(200 * 1024)).apply()
+    }
+
+    /** 방별 입력 초안 한 벌([RoomDrafts.encode]). */
+    fun roomDrafts(c: Context): String = sp(c).getString("ws_drafts", "{}") ?: "{}"
+
+    fun setRoomDrafts(c: Context, v: String) =
+        sp(c).edit().putString("ws_drafts", v.take(400 * 1024)).apply()
+
+    /** 방별 담당 업무 한 줄 한 벌([RoomDrafts.encode]와 같은 모양). */
+    fun roomTasks(c: Context): String = sp(c).getString("ws_tasks", "{}") ?: "{}"
+
+    fun setRoomTasks(c: Context, v: String) =
+        sp(c).edit().putString("ws_tasks", v.take(64 * 1024)).apply()
+
     /**
      * Whether the model accepts `thinkingConfig.thinkingLevel`. Learned from the
      * API itself: a 400 on a request that carried it turns it off for good, so
@@ -329,6 +382,19 @@ object Prefs {
     fun setGuardLog(c: Context, v: String) = sp(c).edit().putString("guard_log", v).apply()
 
     // -------------------------------------------------- 홈허브 릴레이 (v4.3.0)
+
+    /**
+     * 홈허브 탭이 여는 웹 화면 주소. 릴레이 주소([homehubUrl])와 따로 둔다 —
+     * 릴레이는 집 안 http 주소일 수 있지만 이 WebView는 https만 연다.
+     * 주소 자체는 좌표일 뿐이라 기본값을 두고, 설정에서 바꿀 수 있다.
+     */
+    fun homehubWebUrl(c: Context): String =
+        sp(c).getString("homehub_web_url", HomehubWeb.DEFAULT_BASE)?.trim().orEmpty()
+            .ifEmpty { HomehubWeb.DEFAULT_BASE }
+
+    fun setHomehubWebUrl(c: Context, v: String) = sp(c).edit()
+        .putString("homehub_web_url", HomehubWeb.normalize(v).ifEmpty { HomehubWeb.DEFAULT_BASE })
+        .apply()
 
     /**
      * 홈허브(`Taekyeong_Homehub`)의 주소. 집 안이면 `http://192.168.0.7:8787`,

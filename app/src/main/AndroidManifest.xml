@@ -39,11 +39,18 @@
         android:usesCleartextTraffic="true"
         android:theme="@style/Theme.PhoneLink">
 
+        <!--
+            하단 탭 셋(홈허브·워크스페이스·설정). 화면 방향은 잠그지 않는다 —
+            폴드7을 펼치거나 태블릿을 옆으로 돌리면 워크스페이스가 2열·3열로
+            넓어진다. 방향·크기가 바뀌어도 액티비티를 다시 만들지 않고
+            configChanges로 열만 다시 나누므로, 입력 중인 초안이 남는다.
+        -->
         <activity
             android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
             android:exported="true"
             android:launchMode="singleTop"
-            android:screenOrientation="portrait">
+            android:screenOrientation="unspecified">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

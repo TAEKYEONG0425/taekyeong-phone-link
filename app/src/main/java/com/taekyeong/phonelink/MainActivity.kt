@@ -5,12 +5,16 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -34,34 +38,24 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 
 /**
- * 링콩 v4.2.2 — the app is the 태경 비서실 first: a full WebView of the office
- * under a thin white header (active dot, today's API cost, ⏸/▶, ⚙️). Settings
- * open over it with the accessibility state, the Gemini key and model, the
- * office address and room key, the pet's stroll and 3D switch, the usage card,
- * and — at the very bottom — the last crash this phone recorded.
+ * 링콩 v4.4.0 — 하단 탭 셋(**홈허브 · 워크스페이스 · 설정**).
  *
- * There is no clock and no fingerprint any more: the assistant is awake while
- * the accessibility service is on, and the only rest is the owner's ⏸.
+ * **홈허브**: 오라클 홈허브(`https://home.168-110-12-217.sslip.io`, 설정에서
+ * 바꿀 수 있다)를 WebView로 바로 띄워 집 안을 제어한다. 이 WebView는 https만
+ * 열고, 홈허브와 같은 호스트(와 그 하위 도메인) 안에만 머문다 — `file://`·
+ * `javascript:`·`data:`와 다른 사이트는 열지 않는다([HomehubWeb]).
  *
- * v4.2.0 adds the 「금콩아」 wake word ([WakeWordService], the switch below) and
- * the home-screen widget ([LinkongWidgetProvider]). The widget's 🎤 opens this
- * activity with [EXTRA_LISTEN_ONCE] when the phone refuses a background
- * foreground-service start, so a tap always ends in a listening mic.
+ * **워크스페이스**: 오라클 방 JSON API의 방들을 카드로 늘어놓은 멀티 AI 업무판.
+ * 1열(접힌 폰)/2열(펼친 폴드)/3열(태블릿)로 너비에 따라 바뀌고, 방마다 이름·
+ * 참여자 배지·담당 업무 한 줄·최근 대화 3개·독립 입력창이 있다. 초안·전송 중
+ * 상태·커서·요청 간격은 모두 `roomId`별로 갈라 둔다([RoomDrafts], [RoomGate]).
  *
- * v4.2.1 fixes two switches that did not say what they meant: a denied mic
- * permission no longer leaves the wake request armed (a later 🎤 grant in the
- * chat would have switched the wake word on by itself), and 「펫 산책」 now
- * shows whether Lumi is actually walking — a pet left where it was dragged
- * shows the switch off, so one tap brings the stroll back ([MainSwitches]).
+ * **설정**: 접근성·Gemini 키·모델·비서실 주소·열쇠, 홈허브(웹 주소·릴레이),
+ * 루미·호출어, 사용량 카드, 마지막 크래시 — v4.3.0의 설정 그대로다.
  *
- * v4.2.2 finishes the first of those: the 「금콩아」 switch itself now follows
- * what is really saved ([MainSwitches.wake]), so a denied permission (or a
- * service that stopped itself) turns the switch off at once instead of leaving
- * it lit until the settings screen is closed and opened again.
- *
- * v4.3.0 adds the 홈허브 릴레이 card (4번): the home hub's address and relay key
- * stay on this phone only, and the switch lets the home hub queue work for this
- * phone ([HomeHubRelayClient], started by the accessibility service).
+ * v4.3.0의 펫 오버레이·짧은 클릭/꾹 눌러 이동·「금콩아」 호출어·홈 위젯·홈허브
+ * 릴레이는 그대로 동작한다. 오버레이 루트의 `layoutParams`는 여전히 건드리지
+ * 않는다([OverlayController]의 `WindowManager.LayoutParams` 크래시 방지).
  *
  * Everything that builds a screen is wrapped: a failure leaves a readable
  * message and a record in [CrashCatcher] instead of closing the app. The office
@@ -73,14 +67,22 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val CUSTOM_MODEL = "직접 입력"
-        private const val HOME_URL = Prefs.OFFICE_BASE_DEFAULT
 
         /** 위젯 🎤의 대체 경로: 백그라운드에서 서비스를 못 열었을 때 앱이 대신 듣는다. */
         const val EXTRA_LISTEN_ONCE = "listen_once"
 
         /** 위젯이 마이크 권한이 없어 앱을 열었을 때 — 권한 창을 바로 띄운다. */
         const val EXTRA_ASK_MIC = "ask_mic"
+
+        /** 워크스페이스가 방의 새 글을 다시 물어보는 간격. */
+        private const val ROOM_REFRESH_MS = 20_000L
+
+        /** 방 목록을 다시 부르는 최소 간격(탭을 오갈 때 매번 부르지 않게). */
+        private const val ROOM_LIST_GAP_MS = 5_000L
     }
+
+    /** 하단 탭. 화면 셋은 같은 자리(contentHost)를 나눠 쓴다. */
+    private enum class Tab { HOMEHUB, WORKSPACE, SETTINGS }
 
     private val models: MutableList<String> = ArrayList(Prefs.MODEL_CHOICES)
 
@@ -157,11 +159,57 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnOfficeWeb: Button
 
     private lateinit var etHomehubUrl: EditText
+    private lateinit var etHomehubWeb: EditText
     private lateinit var etHomehubKey: EditText
     private lateinit var swHomehubRelay: Switch
     private lateinit var tvHomehubStatus: TextView
     private lateinit var btnHomehubTest: Button
     private lateinit var btnHomehubSave: Button
+
+    private lateinit var tabHomehub: TextView
+    private lateinit var tabWorkspace: TextView
+    private lateinit var tabSettings: TextView
+    private lateinit var workspacePanel: View
+    private lateinit var tvWorkspaceUsage: TextView
+    private lateinit var tvWorkspaceHint: TextView
+    private lateinit var btnNewRoom: TextView
+    private lateinit var btnWorkspaceRefresh: TextView
+    private lateinit var workspaceColumns: LinearLayout
+
+    private var tab = Tab.HOMEHUB
+
+    /** 방 카드의 열 수·순서. 너비가 바뀌면 [applyColumns]가 다시 나눈다. */
+    private var currentColumns = 0
+    private var layoutSignature = ""
+    private val roomOrder = ArrayList<String>()
+    private val roomCards = HashMap<String, RoomCard>()
+
+    /** 방별 입력 초안·담당 업무. 방 키 하나에 글 하나라 다른 방과 섞이지 않는다. */
+    private var drafts = RoomDrafts()
+    private var tasks = RoomDrafts()
+
+    /** 지금 보내는 중인 방들 — 방별로 따로 센다. */
+    private val sending = HashSet<String>()
+
+    private var roomListBusy = false
+    private var lastRoomListAt = 0L
+    private var lastRoomMessagesAt = 0L
+
+    /** 초안 저장을 잠깐 미루는 일 — 글자를 칠 때마다 폰에 쓰지 않게. */
+    private val saveDraftsSoon = Runnable { persistDrafts() }
+
+    /** 카드 하나의 화면 요소. 카드는 방마다 한 번만 만들어 두고 열만 옮긴다. */
+    private class RoomCard(
+        val roomId: String,
+        val root: View,
+        val tvRoomName: TextView,
+        val tvRoomState: TextView,
+        val tvRoomTask: TextView,
+        val roomBadges: LinearLayout,
+        val tvRoomMessages: TextView,
+        val etRoomDraft: EditText,
+        val btnRoomSend: Button
+    )
 
     private lateinit var modelAdapter: ArrayAdapter<String>
 
@@ -204,10 +252,12 @@ class MainActivity : AppCompatActivity() {
         // A build older than this one saved "gemini-2.5-flash", which the API
         // now answers with 404. Move that value before anything is shown.
         step("설정 이전") { Prefs.migrate(this) }
+        step("워크스페이스 저장값") { restoreWorkspaceState() }
 
         step("웹 화면") { ensureWeb() }
         step("설정 화면") { setupSettings() }
-        step("비서실 열기") { loadOffice() }
+        step("워크스페이스 화면") { setupWorkspace() }
+        step("탭 열기") { selectTab(Tab.HOMEHUB) }
         step("버튼 연결") { wireTopBar() }
         step("호출어 연결") { handleIntent(intent) }
 
@@ -238,6 +288,16 @@ class MainActivity : AppCompatActivity() {
         btnPause = findViewById(R.id.btnPause)
         settingsPanel = findViewById(R.id.settingsPanel)
 
+        tabHomehub = findViewById(R.id.tabHomehub)
+        tabWorkspace = findViewById(R.id.tabWorkspace)
+        tabSettings = findViewById(R.id.tabSettings)
+        workspacePanel = findViewById(R.id.workspacePanel)
+        tvWorkspaceUsage = findViewById(R.id.tvWorkspaceUsage)
+        tvWorkspaceHint = findViewById(R.id.tvWorkspaceHint)
+        btnNewRoom = findViewById(R.id.btnNewRoom)
+        btnWorkspaceRefresh = findViewById(R.id.btnWorkspaceRefresh)
+        workspaceColumns = findViewById(R.id.workspaceColumns)
+
         tvStatus = findViewById(R.id.tvStatus)
         tvGuard = findViewById(R.id.tvGuard)
         tvGuardLog = findViewById(R.id.tvGuardLog)
@@ -259,6 +319,7 @@ class MainActivity : AppCompatActivity() {
         btnOfficeRooms = findViewById(R.id.btnOfficeRooms)
         btnOfficeWeb = findViewById(R.id.btnOfficeWeb)
         etHomehubUrl = findViewById(R.id.etHomehubUrl)
+        etHomehubWeb = findViewById(R.id.etHomehubWeb)
         etHomehubKey = findViewById(R.id.etHomehubKey)
         swHomehubRelay = findViewById(R.id.swHomehubRelay)
         tvHomehubStatus = findViewById(R.id.tvHomehubStatus)
@@ -267,16 +328,73 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun wireTopBar() {
-        findViewById<View>(R.id.btnSettings).setOnClickListener { openSettings() }
-        findViewById<View>(R.id.btnSettingsClose).setOnClickListener { closeSettings() }
+        findViewById<View>(R.id.btnSettings).setOnClickListener { selectTab(Tab.SETTINGS) }
+        findViewById<View>(R.id.btnSettingsClose).setOnClickListener { selectTab(Tab.HOMEHUB) }
         findViewById<View>(R.id.btnPause).setOnClickListener { togglePause() }
         findViewById<View>(R.id.btnSafeRetry).setOnClickListener { retryWeb() }
-        findViewById<View>(R.id.btnSafeSettings).setOnClickListener { openSettings() }
-        tvTitle.setOnClickListener { loadOffice() }
+        findViewById<View>(R.id.btnSafeSettings).setOnClickListener { selectTab(Tab.SETTINGS) }
+        tabHomehub.setOnClickListener { selectTab(Tab.HOMEHUB) }
+        tabWorkspace.setOnClickListener { selectTab(Tab.WORKSPACE) }
+        tabSettings.setOnClickListener { selectTab(Tab.SETTINGS) }
+        tvTitle.setOnClickListener {
+            when (tab) {
+                Tab.HOMEHUB -> loadHomehub()
+                Tab.WORKSPACE -> {
+                    lastRoomListAt = 0L
+                    loadWorkspace()
+                }
+                Tab.SETTINGS -> Unit
+            }
+        }
         tvTitle.setOnLongClickListener {
-            openSettings()
+            selectTab(Tab.SETTINGS)
             true
         }
+    }
+
+    // ------------------------------------------------------------- 탭
+
+    /** 셋 중 하나만 보이게 하고, 아래 탭과 헤더 제목을 그 상태에 맞춘다. */
+    private fun selectTab(t: Tab) {
+        if (!viewsReady) return
+        tab = t
+        try {
+            webHost.visibility = if (t == Tab.HOMEHUB) View.VISIBLE else View.GONE
+            workspacePanel.visibility = if (t == Tab.WORKSPACE) View.VISIBLE else View.GONE
+            settingsPanel.visibility = if (t == Tab.SETTINGS) View.VISIBLE else View.GONE
+            styleTab(tabHomehub, t == Tab.HOMEHUB)
+            styleTab(tabWorkspace, t == Tab.WORKSPACE)
+            styleTab(tabSettings, t == Tab.SETTINGS)
+            tvTitle.text = titleFor(t)
+        } catch (th: Throwable) {
+            CrashCatcher.note(this, "탭 바꾸기", th)
+            return
+        }
+        when (t) {
+            Tab.HOMEHUB -> {
+                if (ensureWeb() != null) loadHomehub()
+            }
+            Tab.WORKSPACE -> {
+                updateWorkspaceUsage()
+                if (System.currentTimeMillis() - lastRoomListAt > ROOM_LIST_GAP_MS) loadWorkspace()
+            }
+            Tab.SETTINGS -> {
+                loadPrefs()
+                refresh()
+            }
+        }
+    }
+
+    private fun styleTab(view: TextView, on: Boolean) {
+        view.setBackgroundResource(if (on) R.drawable.bg_pill_blue else R.drawable.bg_pill_soft)
+        view.setTextColor(ContextCompat.getColor(this, if (on) R.color.primary else R.color.text_dim))
+        view.setTypeface(view.typeface, if (on) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+    }
+
+    private fun titleFor(t: Tab): String = when (t) {
+        Tab.HOMEHUB -> "링콩 · 홈허브"
+        Tab.WORKSPACE -> "링콩 · 워크스페이스"
+        Tab.SETTINGS -> "링콩 · 설정"
     }
 
     /**
@@ -335,14 +453,11 @@ class MainActivity : AppCompatActivity() {
 
     // ------------------------------------------------------------------ web
 
-    private fun officeUrl(): String {
-        val link = Prefs.officeLink(this).trim()
-        if (link.startsWith("http://") || link.startsWith("https://")) return link
-        return Prefs.officeBase(this)
-    }
+    /** 홈허브 탭이 여는 주소. 설정에서 바꿀 수 있고, https만 쓴다. */
+    private fun homehubUrl(): String = Prefs.homehubWebUrl(this)
 
     /**
-     * Builds the office WebView — the only place one is ever created for this
+     * Builds the home hub WebView — the only place one is ever created for this
      * screen, so the two ways it can go wrong (no WebView on the device, and a
      * start that already died here twice) end in the safe panel instead of a
      * closed app.
@@ -400,8 +515,14 @@ class MainActivity : AppCompatActivity() {
         s.mediaPlaybackRequiresUserGesture = false
         s.cacheMode = WebSettings.LOAD_DEFAULT
         s.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+        // 홈허브는 집 안 웹 화면이다. 이 WebView는 로그인 쿠키를 들고 있으므로
+        // 로컬 파일·콘텐츠 접근을 열지 않고, 새 창도 만들지 않는다.
+        s.allowFileAccess = false
+        s.allowContentAccess = false
+        s.javaScriptCanOpenWindowsAutomatically = false
+        s.setSupportMultipleWindows(false)
         try {
-            s.userAgentString = s.userAgentString + " Linkong/4.2.2"
+            s.userAgentString = s.userAgentString + " Linkong/4.4.0"
         } catch (t: Throwable) {
             CrashCatcher.note(this, "User-Agent", t)
         }
@@ -424,9 +545,16 @@ class MainActivity : AppCompatActivity() {
                 request: WebResourceRequest
             ): Boolean {
                 val u = request.url.toString()
-                // tel:, mailto: and the like leave for the system; everything
-                // else stays in the office WebView so the session holds.
-                if (u.startsWith("http://") || u.startsWith("https://")) return false
+                // javascript:·file://·data: 등은 이 화면에서도, 바깥 앱으로도 열지 않는다.
+                if (HomehubWeb.blockedScheme(u)) {
+                    toastLong("이 주소는 홈허브 화면에서 열지 않습니다")
+                    return true
+                }
+                // 홈허브와 같은 호스트(와 그 하위 도메인)만 WebView 안에 머물러
+                // 쿠키를 들고 다니게 한다.
+                if (HomehubWeb.sameSite(u, Prefs.homehubWebUrl(this@MainActivity))) return false
+                if (!HomehubWeb.safeToOpen(u)) return true
+                // 다른 https 사이트는 외부 브라우저로 — 이 WebView의 세션은 가지 않는다.
                 return try {
                     startActivity(Intent(Intent.ACTION_VIEW, request.url))
                     true
@@ -442,16 +570,21 @@ class MainActivity : AppCompatActivity() {
             ) {
                 super.onReceivedError(view, request, error)
                 if (request?.isForMainFrame == true && viewsReady) {
-                    tvTitle.text = "링콩 · 연결 안 됨"
+                    tvTitle.text = "링콩 · 홈허브 연결 안 됨"
                 }
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                if (viewsReady) tvTitle.text = "링콩 · 태경 비서실"
+                if (viewsReady) tvTitle.text = titleFor(Tab.HOMEHUB)
             }
         }
         w.setDownloadListener { url, _, _, _, _ ->
+            // 다운로드도 https만 바깥으로 넘긴다.
+            if (!HomehubWeb.safeToOpen(url)) {
+                Toast.makeText(this, "이 파일은 열지 않습니다", Toast.LENGTH_SHORT).show()
+                return@setDownloadListener
+            }
             try {
                 startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
             } catch (e: Throwable) {
@@ -466,7 +599,7 @@ class MainActivity : AppCompatActivity() {
             safePanel.visibility = View.VISIBLE
             val why = when {
                 CrashCatcher.safeMode(this) ->
-                    "이전 실행에서 앱이 두 번 연속 켜지자마자 종료되어, 이번에는 웹 화면(태경비서실)과 " +
+                    "이전 실행에서 앱이 두 번 연속 켜지자마자 종료되어, 이번에는 웹 화면(홈허브)과 " +
                         "루미 3D를 빼고 열었습니다. 아래는 그때 남은 원인입니다."
                 webFailure.isNotEmpty() -> "웹 화면을 만들지 못했습니다: $webFailure"
                 !Prefs.officeWeb(this) -> "웹 화면이 꺼져 있습니다(설정에서 다시 켤 수 있습니다)."
@@ -491,7 +624,7 @@ class MainActivity : AppCompatActivity() {
         }
         val w = ensureWeb()
         if (w != null) {
-            loadOffice()
+            loadHomehub()
             Toast.makeText(this, "웹 화면을 다시 켰습니다", Toast.LENGTH_SHORT).show()
         } else {
             Toast.makeText(this, "이번에도 웹 화면을 만들지 못했습니다", Toast.LENGTH_LONG).show()
@@ -531,7 +664,7 @@ class MainActivity : AppCompatActivity() {
                 // nothing to restore
             }
             if (ensureWeb() != null) {
-                loadOffice()
+                loadHomehub()
                 Toast.makeText(this, "웹 화면을 켰습니다", Toast.LENGTH_SHORT).show()
             } else {
                 Toast.makeText(this, "이번에도 웹 화면을 만들지 못했습니다", Toast.LENGTH_LONG).show()
@@ -540,16 +673,21 @@ class MainActivity : AppCompatActivity() {
         refresh()
     }
 
-    private fun loadOffice() {
+    /** 홈허브 웹 화면을 지금 저장된 주소로 연다. https가 아니면 열지 않는다. */
+    private fun loadHomehub() {
         val w = web ?: return
-        val url = officeUrl()
+        val url = homehubUrl()
+        if (!url.startsWith("https://")) {
+            toastLong("홈허브 주소는 https:// 로 시작해야 합니다 · 설정 4번")
+            return
+        }
         if (url == loadedUrl && w.url != null && w.url != "about:blank") return
         loadedUrl = url
         try {
             w.loadUrl(url)
         } catch (t: Throwable) {
-            CrashCatcher.note(this, "비서실 주소 열기", t)
-            tvTitle.text = "링콩 · 연결 안 됨"
+            CrashCatcher.note(this, "홈허브 주소 열기", t)
+            tvTitle.text = "링콩 · 홈허브 연결 안 됨"
         }
     }
 
@@ -731,21 +869,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun openSettings() {
-        step("설정 열기") {
-            settingsPanel.visibility = View.VISIBLE
-            loadPrefs()
-            refresh()
-        }
-    }
-
-    private fun closeSettings() {
-        step("설정 닫기") {
-            settingsPanel.visibility = View.GONE
-            loadOffice()
-        }
-    }
-
     private fun simpleAdapter(items: List<String>): ArrayAdapter<String> {
         val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, items)
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
@@ -798,7 +921,9 @@ class MainActivity : AppCompatActivity() {
                 "저장됨 (${OfficeKey.tail(savedKey)}) · 바꿀 때만 새로 붙여넣기"
             }
 
-            // 홈허브 릴레이 — 키는 방 열쇠와 같이 화면에 되돌려 그리지 않는다.
+            // 홈허브 — 탭 주소는 좌표라 그대로 보여 주고, 릴레이 키는 방 열쇠와
+            // 같이 화면에 되돌려 그리지 않는다.
+            etHomehubWeb.setText(Prefs.homehubWebUrl(this))
             etHomehubUrl.setText(Prefs.homehubUrl(this))
             val hubKey = Prefs.homehubRelayKey(this)
             etHomehubKey.setText("")
@@ -822,8 +947,6 @@ class MainActivity : AppCompatActivity() {
     private fun saveOffice() {
         if (!saveOfficeInputs()) return
         refresh()
-        loadedUrl = ""
-        loadOffice()
         Toast.makeText(
             this,
             if (Prefs.officeKey(this).isEmpty()) "저장했습니다 · 방 열쇠는 아직 없습니다"
@@ -911,8 +1034,6 @@ class MainActivity : AppCompatActivity() {
                     etOfficeRoom.setText(room.id)
                     if (!saveOfficeInputs()) return@setItems
                     refresh()
-                    loadedUrl = ""
-                    loadOffice()
                     toastLong("방을 골랐습니다: " + room.label + " (" + room.id + ")")
                 }
                 .setNegativeButton("취소", null)
@@ -1064,9 +1185,17 @@ class MainActivity : AppCompatActivity() {
     private fun saveHomehub() {
         val typedKey = etHomehubKey.text?.toString().orEmpty().trim()
         val raw = etHomehubUrl.text?.toString().orEmpty().trim()
+        val web = etHomehubWeb.text?.toString().orEmpty().trim()
         val base = HomeHubRelay.normalizeUrl(raw)
         if (base.isNotEmpty()) {
             val problem = HomeHubRelay.urlProblem(base)
+            if (problem != null) {
+                Toast.makeText(this, problem, Toast.LENGTH_LONG).show()
+                return
+            }
+        }
+        if (web.isNotEmpty()) {
+            val problem = HomehubWeb.problem(web)
             if (problem != null) {
                 Toast.makeText(this, problem, Toast.LENGTH_LONG).show()
                 return
@@ -1077,15 +1206,22 @@ class MainActivity : AppCompatActivity() {
             etHomehubKey.setText("")
         }
         Prefs.setHomehubUrl(this, base)
+        if (web.isNotEmpty()) Prefs.setHomehubWebUrl(this, web)
         loadPrefs()
         refresh()
+        // 홈허브 탭 주소가 바뀌었으면 그 화면을 새 주소로 다시 연다.
+        if (tab == Tab.HOMEHUB) {
+            loadedUrl = ""
+            loadHomehub()
+        }
         val hasKey = Prefs.homehubRelayKey(this).isNotEmpty()
         Toast.makeText(
             this,
             when {
+                base.isEmpty() && !hasKey -> "저장했습니다 · 홈허브 탭 주소만 바뀌었습니다"
                 base.isEmpty() -> "저장했습니다 · 홈허브 주소는 아직 비어 있습니다"
                 !hasKey -> "저장했습니다 · 릴레이 키는 아직 없습니다"
-                else -> "홈허브 릴레이 설정을 저장했습니다"
+                else -> "홈허브 설정을 저장했습니다"
             },
             Toast.LENGTH_SHORT
         ).show()
@@ -1164,6 +1300,465 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // ------------------------------------------------------- 워크스페이스
+
+    /** 저장된 초안·담당 업무를 폰에서 되살린다(회전·재실행 뒤에도 그대로). */
+    private fun restoreWorkspaceState() {
+        drafts = RoomDrafts.decode(Prefs.roomDrafts(this))
+        tasks = RoomDrafts.decode(Prefs.roomTasks(this))
+    }
+
+    private fun persistDrafts() {
+        try {
+            Prefs.setRoomDrafts(this, drafts.encode())
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "초안 저장", t)
+        }
+    }
+
+    private fun persistTasks() {
+        try {
+            Prefs.setRoomTasks(this, tasks.encode())
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "담당 업무 저장", t)
+        }
+    }
+
+    private fun setupWorkspace() {
+        btnWorkspaceRefresh.setOnClickListener {
+            lastRoomListAt = 0L
+            loadWorkspace()
+        }
+        btnNewRoom.setOnClickListener { createRoomFlow() }
+        // 너비가 바뀌면(폴드 펼침·회전·태블릿) 열을 다시 나눈다. 카드 뷰는 그대로
+        // 두고 열 컨테이너만 다시 만들기 때문에 입력창의 글·포커스가 살아 있다.
+        workspaceColumns.addOnLayoutChangeListener { _, left, _, right, _, _, _, _, _ ->
+            if (right - left > 0) applyColumns()
+        }
+        updateWorkspaceUsage()
+    }
+
+    /** 워크스페이스 오른쪽 위 — 링콩이 실제로 센 Gemini 사용량만. */
+    private fun updateWorkspaceUsage() {
+        if (!viewsReady) return
+        try {
+            tvWorkspaceUsage.text = WorkspaceText.usageLine(
+                Prefs.usageTodayIn(this),
+                Prefs.usageTodayOut(this),
+                Prefs.usageTodayMicroUsd(this)
+            )
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "사용량 표기", t)
+        }
+    }
+
+    /** 방 목록을 받아 카드를 맞춘다. 열쇠가 없으면 무엇을 먼저 해야 하는지 보여 준다. */
+    private fun loadWorkspace() {
+        if (!viewsReady || roomListBusy) return
+        if (Prefs.officeKey(this).isEmpty()) {
+            tvWorkspaceHint.visibility = View.VISIBLE
+            tvWorkspaceHint.text = "방 주인 열쇠가 없습니다 · 설정 3번에서 열쇠를 넣어 주세요"
+            return
+        }
+        roomListBusy = true
+        lastRoomListAt = System.currentTimeMillis()
+        tvWorkspaceHint.visibility = View.VISIBLE
+        if (roomOrder.isEmpty()) tvWorkspaceHint.text = "방 목록을 불러오는 중…"
+        Bg.start("ws-rooms") {
+            val rooms = try {
+                OfficeClient.listRooms(applicationContext)
+            } catch (t: Throwable) {
+                CrashCatcher.note(applicationContext, "워크스페이스 방 목록", t)
+                null
+            }
+            runOnUiThread {
+                roomListBusy = false
+                if (!viewsReady) return@runOnUiThread
+                when {
+                    rooms == null -> showWorkspaceHint("방 목록을 받지 못했습니다 · ↻로 다시 시도해 주세요")
+                    !rooms.ok -> showWorkspaceHint(WorkspaceText.roomsProblem(rooms.error ?: ""))
+                    else -> applyRooms(rooms.list)
+                }
+            }
+        }
+    }
+
+    private fun showWorkspaceHint(text: String) {
+        if (!viewsReady) return
+        tvWorkspaceHint.text = text
+        tvWorkspaceHint.visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
+    }
+
+    private fun applyRooms(rooms: List<RoomInfo>) {
+        try {
+            val visible = rooms.filter { !it.archived }
+            val ids = visible.map { it.id }
+            roomOrder.clear()
+            roomOrder.addAll(ids)
+
+            // 사라진 방의 카드와 간격 기록을 정리한다(다른 방은 그대로).
+            val alive = ids.toSet()
+            val gone = roomCards.keys.filter { it !in alive }
+            for (id in gone) {
+                val card = roomCards.remove(id) ?: continue
+                (card.root.parent as? ViewGroup)?.removeView(card.root)
+                OfficeClient.forgetRoom(id)
+            }
+
+            for (info in visible) ensureCard(info)
+            showWorkspaceHint(
+                if (visible.isEmpty()) "아직 방이 없습니다 · + 새 방으로 첫 방을 만들어 보세요" else ""
+            )
+            applyColumns()
+            refreshRoomMessages(force = true)
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "방 카드 그리기", t)
+            showWorkspaceHint("방 카드를 그리지 못했습니다 · ↻로 다시 시도해 주세요")
+        }
+    }
+
+    /** 방 하나의 카드. 이미 있으면 머리말만 새 정보로 고친다. */
+    private fun ensureCard(info: RoomInfo) {
+        val existing = roomCards[info.id]
+        if (existing != null) {
+            existing.tvRoomName.text = info.label
+            renderBadges(existing, info)
+            return
+        }
+        val inflater = LayoutInflater.from(this)
+        val root = inflater.inflate(R.layout.item_room_card, workspaceColumns, false)
+        val card = RoomCard(
+            roomId = info.id,
+            root = root,
+            tvRoomName = root.findViewById(R.id.tvRoomName),
+            tvRoomState = root.findViewById(R.id.tvRoomState),
+            tvRoomTask = root.findViewById(R.id.tvRoomTask),
+            roomBadges = root.findViewById(R.id.roomBadges),
+            tvRoomMessages = root.findViewById(R.id.tvRoomMessages),
+            etRoomDraft = root.findViewById(R.id.etRoomDraft),
+            btnRoomSend = root.findViewById(R.id.btnRoomSend)
+        )
+        roomCards[info.id] = card
+        card.tvRoomName.text = info.label
+        renderBadges(card, info)
+        card.tvRoomTask.text = WorkspaceText.taskText(tasks.get(info.id))
+        card.tvRoomTask.setOnClickListener { editRoomTask(card) }
+
+        // 방별 입력창: 이 방의 초안만 넣고, 칠 때마다 이 방의 자리에만 저장한다.
+        card.etRoomDraft.setText(drafts.get(info.id))
+        card.etRoomDraft.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                drafts.put(card.roomId, s?.toString().orEmpty())
+                ticker.removeCallbacks(saveDraftsSoon)
+                ticker.postDelayed(saveDraftsSoon, 400L)
+            }
+        })
+        card.btnRoomSend.setOnClickListener { sendRoom(card) }
+        renderCachedMessages(card)
+    }
+
+    private fun renderBadges(card: RoomCard, info: RoomInfo) {
+        try {
+            card.roomBadges.removeAllViews()
+            val badges = WorkspaceText.badges(info.people, info.count.toInt())
+            for (text in badges) {
+                val chip = TextView(this).apply {
+                    this.text = text
+                    textSize = 9.5f
+                    setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_dim))
+                    setBackgroundResource(R.drawable.bg_pill_soft)
+                    setPadding(dp(7), dp(2), dp(7), dp(2))
+                }
+                val lp = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+                lp.marginEnd = dp(4)
+                card.roomBadges.addView(chip, lp)
+            }
+            card.roomBadges.visibility = if (badges.isEmpty()) View.GONE else View.VISIBLE
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "참여자 배지", t)
+        }
+    }
+
+    /**
+     * 카드를 화면 너비에 맞는 열에 다시 담는다.
+     *
+     * 카드 뷰 자체는 새로 만들지 않는다 — 옮겨 담기만 하므로 입력창의 글과
+     * 포커스가 그대로 남는다. 초안이 방마다 따로 저장되어 있는 것과 같은 이유다.
+     */
+    private fun applyColumns() {
+        if (!viewsReady) return
+        try {
+            val density = resources.displayMetrics.density
+            val widthDp = when {
+                workspaceColumns.width > 0 -> (workspaceColumns.width / density).toInt()
+                else -> resources.configuration.screenWidthDp
+            }
+            val columns = WorkspaceLayout.columnsFor(widthDp)
+            val signature = roomOrder.joinToString(",")
+            if (columns == currentColumns && signature == layoutSignature &&
+                workspaceColumns.childCount == columns
+            ) {
+                return
+            }
+            val focusedId = roomCards.entries.firstOrNull { it.value.etRoomDraft.hasFocus() }?.key
+            val selection = focusedId?.let { roomCards[it]?.etRoomDraft?.selectionStart ?: 0 } ?: 0
+
+            workspaceColumns.removeAllViews()
+            val gap = dp(10)
+            for (ids in WorkspaceLayout.distribute(roomOrder, columns)) {
+                val column = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    setPadding(gap / 2, 0, gap / 2, 0)
+                }
+                for (id in ids) {
+                    val card = roomCards[id] ?: continue
+                    (card.root.parent as? ViewGroup)?.removeView(card.root)
+                    val lp = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    )
+                    lp.bottomMargin = gap
+                    column.addView(card.root, lp)
+                }
+                workspaceColumns.addView(column)
+            }
+            currentColumns = columns
+            layoutSignature = signature
+
+            if (focusedId != null) {
+                val edit = roomCards[focusedId]?.etRoomDraft ?: return
+                edit.requestFocus()
+                edit.setSelection(selection.coerceIn(0, edit.text?.length ?: 0))
+            }
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "열 나누기", t)
+        }
+    }
+
+    /** 방마다 마지막 세 줄을 다시 읽어 카드에 채운다(방별 간격은 [RoomGate]가 센다). */
+    private fun refreshRoomMessages(force: Boolean, immediateRoom: String? = null) {
+        if (!viewsReady) return
+        val now = System.currentTimeMillis()
+        if (!force && now - lastRoomMessagesAt < ROOM_REFRESH_MS) return
+        lastRoomMessagesAt = now
+        val ids = roomOrder.toList()
+        for (id in ids) {
+            if (!roomCards.containsKey(id)) continue
+            Bg.start("ws-room-$id") {
+                val r = try {
+                    // 방금 보낸 방은 간격과 상관없이 바로 읽어 보낸 글이 보이게 한다.
+                    OfficeClient.chatRoom(applicationContext, id, 3, ignoreGate = id == immediateRoom)
+                } catch (t: Throwable) {
+                    CrashCatcher.note(applicationContext, "방 읽기: $id", t)
+                    null
+                }
+                if (r != null) runOnUiThread { renderMessages(id, r) }
+            }
+        }
+    }
+
+    private fun renderCachedMessages(card: RoomCard) {
+        try {
+            val cached = OfficeClient.cachedRoomLines(this, card.roomId, 3)
+            if (cached.isEmpty()) {
+                card.tvRoomMessages.text = "최근 대화를 불러오는 중…"
+            } else {
+                card.tvRoomMessages.text = cached.joinToString("\n") {
+                    WorkspaceText.preview(it.who, it.text)
+                }
+            }
+            card.tvRoomMessages.setTextColor(0xFF334155.toInt())
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "방 미리보기", t)
+        }
+    }
+
+    private fun renderMessages(roomId: String, r: OfficeClient.RoomChat) {
+        val card = roomCards[roomId] ?: return
+        try {
+            if (r.roomName.isNotEmpty() && r.roomName != card.tvRoomName.text.toString()) {
+                card.tvRoomName.text = r.roomName
+            }
+            card.tvRoomMessages.text = when {
+                r.lines.isNotEmpty() -> r.lines.joinToString("\n") {
+                    WorkspaceText.preview(it.who, it.text)
+                }
+                r.error != null -> "· " + r.error
+                else -> "아직 글이 없습니다"
+            }
+            card.tvRoomMessages.setTextColor(
+                if (r.lines.isEmpty() && r.error != null) ContextCompat.getColor(this, R.color.danger)
+                else 0xFF334155.toInt()
+            )
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "방 글 그리기", t)
+        }
+    }
+
+    /** 방 카드의 「보내기」 — 이 방의 초안만 보내고, 이 방만 전송 중으로 잠근다. */
+    private fun sendRoom(card: RoomCard) {
+        val text = card.etRoomDraft.text?.toString().orEmpty()
+        if (text.trim().isEmpty()) {
+            toastLong("보낼 글을 적어 주세요")
+            return
+        }
+        synchronized(sending) {
+            if (sending.contains(card.roomId)) return
+            sending.add(card.roomId)
+        }
+        card.btnRoomSend.isEnabled = false
+        card.btnRoomSend.text = "…"
+        card.tvRoomState.text = "보내는 중"
+        Bg.start("ws-send-${card.roomId}") {
+            val sent = try {
+                OfficeClient.sendRoom(applicationContext, card.roomId, text)
+            } catch (t: Throwable) {
+                CrashCatcher.note(applicationContext, "방 보내기", t)
+                OfficeClient.Sent(false, 0L, "보내지 못했습니다: " + t.javaClass.simpleName)
+            }
+            runOnUiThread {
+                synchronized(sending) { sending.remove(card.roomId) }
+                card.btnRoomSend.isEnabled = true
+                card.btnRoomSend.text = "보내기"
+                card.tvRoomState.text = ""
+                if (sent.ok) {
+                    // 보내는 동안 주인이 새로 적은 글은 지우지 않는다.
+                    if (card.etRoomDraft.text?.toString() == text) card.etRoomDraft.setText("")
+                    refreshRoomMessages(force = true, immediateRoom = card.roomId)
+                    toastLong("보냈습니다 · " + card.tvRoomName.text)
+                } else {
+                    toastLong(sent.error ?: "보내지 못했습니다")
+                }
+            }
+        }
+    }
+
+    /** 카드의 담당 업무 한 줄을 적는다(방별로 따로 저장). */
+    private fun editRoomTask(card: RoomCard) {
+        try {
+            val input = EditText(this).apply {
+                setText(tasks.get(card.roomId))
+                hint = "예: 금콩 링콩 APK 빌드 확인"
+                setSingleLine(false)
+                maxLines = 3
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                textSize = 13f
+            }
+            AlertDialog.Builder(this)
+                .setTitle("담당 업무 · " + card.tvRoomName.text)
+                .setView(input)
+                .setPositiveButton("저장") { _, _ ->
+                    tasks.put(card.roomId, input.text?.toString().orEmpty().trim())
+                    persistTasks()
+                    card.tvRoomTask.text = WorkspaceText.taskText(tasks.get(card.roomId))
+                }
+                .setNegativeButton("취소", null)
+                .show()
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "담당 업무 고치기", t)
+            toastLong("담당 업무를 열지 못했습니다")
+        }
+    }
+
+    /**
+     * 「+ 새 방」 — `GET /api/peers?v=2`로 초대할 세션을 고르고
+     * `POST /api/rooms {kind: "chat"}`으로 만든다. 열쇠·세션이 없으면 그 이유를
+     * 한 줄로 알려 주고, 아무것도 만들지 않는다.
+     */
+    private fun createRoomFlow() {
+        if (Prefs.officeKey(this).isEmpty()) {
+            toastLong("방 주인 열쇠가 없습니다 · 설정 3번에서 열쇠를 먼저 넣어 주세요")
+            selectTab(Tab.SETTINGS)
+            return
+        }
+        btnNewRoom.isEnabled = false
+        showWorkspaceHint("초대할 세션 목록을 불러오는 중…")
+        Bg.start("ws-peers") {
+            val peers = try {
+                OfficeClient.listPeers(applicationContext)
+            } catch (t: Throwable) {
+                CrashCatcher.note(applicationContext, "초대 목록", t)
+                null
+            }
+            runOnUiThread {
+                btnNewRoom.isEnabled = true
+                showWorkspaceHint("")
+                when {
+                    peers == null -> toastLong("초대 목록을 받지 못했습니다 · 잠시 뒤 다시 시도해 주세요")
+                    !peers.ok -> toastLong(peers.error ?: "초대 목록을 받지 못했습니다")
+                    peers.list.isEmpty() ->
+                        toastLong("지금 초대할 수 있는 세션이 없습니다 · 에이지트에서 에이전트 세션을 열어 두세요")
+                    else -> showPeerChooser(peers.list)
+                }
+            }
+        }
+    }
+
+    private fun showPeerChooser(peers: List<PeerInfo>) {
+        try {
+            val labels = peers.map { it.label }.toTypedArray()
+            val checked = BooleanArray(peers.size)
+            AlertDialog.Builder(this)
+                .setTitle("새 방 · 초대할 세션 (1~10명)")
+                .setMultiChoiceItems(labels, checked) { dialog, which, isChecked ->
+                    if (isChecked && checked.count { it } >= 10) {
+                        checked[which] = false
+                        (dialog as? AlertDialog)?.listView?.setItemChecked(which, false)
+                        toastLong("한 방에는 10명까지 초대할 수 있습니다")
+                    } else {
+                        checked[which] = isChecked
+                    }
+                }
+                .setPositiveButton("만들기") { _, _ ->
+                    val picked = peers.filterIndexed { i, _ -> checked[i] }
+                    if (picked.isEmpty()) {
+                        toastLong("초대할 세션을 한 명 이상 골라 주세요")
+                    } else {
+                        createRoom(picked)
+                    }
+                }
+                .setNegativeButton("취소", null)
+                .show()
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "초대 고르기", t)
+            toastLong("초대 목록을 보여 주지 못했습니다")
+        }
+    }
+
+    private fun createRoom(picked: List<PeerInfo>) {
+        showWorkspaceHint("방을 만드는 중…")
+        Bg.start("ws-create") {
+            val made = try {
+                OfficeClient.createRoom(applicationContext, picked)
+            } catch (t: Throwable) {
+                CrashCatcher.note(applicationContext, "새 방 만들기", t)
+                null
+            }
+            runOnUiThread {
+                if (made == null) {
+                    toastLong("방을 만들지 못했습니다 · 잠시 뒤 다시 시도해 주세요")
+                    return@runOnUiThread
+                }
+                if (!made.ok) {
+                    showWorkspaceHint("")
+                    toastLong(made.error ?: "방을 만들지 못했습니다")
+                    return@runOnUiThread
+                }
+                toastLong("새 방: " + made.title.ifEmpty { made.id })
+                lastRoomListAt = 0L
+                loadWorkspace()
+            }
+        }
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
     // ------------------------------------------------------------------ refresh
 
     private fun togglePause() {
@@ -1210,7 +1805,7 @@ class MainActivity : AppCompatActivity() {
                 else -> R.drawable.bg_dot_grey
             }
         )
-        tvTitle.text = "링콩 · 태경 비서실"
+        tvTitle.text = titleFor(tab)
         btnPause.text = if (paused) "▶" else "⏸"
         btnPause.setTextColor(
             ContextCompat.getColor(this, if (paused) R.color.primary else R.color.text)
@@ -1229,8 +1824,12 @@ class MainActivity : AppCompatActivity() {
 
         btnBubble.text = if (Prefs.bubbleOn(this)) "루미 숨기기" else "루미 띄우기"
         btnMic.text = if (VoiceInput.permitted(this)) "🎤 마이크 허용됨" else "🎤 마이크 권한"
-        btnOfficeWeb.text = if (Prefs.officeWeb(this)) "웹 화면 끄기 (문제 확인용)" else "웹 화면 켜기"
+        btnOfficeWeb.text = if (Prefs.officeWeb(this)) "홈허브 웹 화면 끄기 (문제 확인용)" else "홈허브 웹 화면 켜기"
         tvHomehubStatus.text = homehubStatusText()
+        updateWorkspaceUsage()
+        // 워크스페이스가 보이는 동안만 방의 새 글을 다시 물어본다 — 다른 탭에서
+        // 몇 초마다 방 API를 부르지 않게.
+        if (tab == Tab.WORKSPACE) refreshRoomMessages(force = false)
 
         val sb = StringBuilder()
         sb.append(if (paused) "⏸ 일시정지 — 헤더의 ▶로 다시 시작" else "● 활성 — 접근성이 켜져 있는 동안 계속 동작")
@@ -1240,6 +1839,7 @@ class MainActivity : AppCompatActivity() {
         sb.append("\n태경비서실: ").append(
             if (Prefs.officeKey(this).isEmpty()) "열쇠 없음 — 3번에서 넣으세요" else "연동됨"
         )
+        sb.append("\n홈허브 탭: ").append(Prefs.homehubWebUrl(this))
         sb.append("\n홈허브 릴레이: ").append(
             when {
                 !Prefs.homehubRelayOn(this) -> "꺼짐 — 4번에서 켜면 명령을 받습니다"
@@ -1367,6 +1967,26 @@ class MainActivity : AppCompatActivity() {
     override fun onPause() {
         super.onPause()
         ticker.removeCallbacks(tick)
+        // 화면을 떠날 때 그 순간의 초안을 한 번 더 남긴다(입력 중 키보드가
+        // 사라지며 마지막 글자를 놓치는 경우까지).
+        try {
+            persistDrafts()
+        } catch (ignored: Throwable) {
+            // nothing to save
+        }
+    }
+
+    /**
+     * 폴드 접힘/펼침·태블릿 회전에서 앱을 다시 만들지 않고 열만 다시 나눈다.
+     * 카드 뷰가 살아 있으니 입력창의 글과 포커스도 그대로다.
+     */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        try {
+            applyColumns()
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "화면 너비 바뀜", t)
+        }
     }
 
     override fun onDestroy() {
@@ -1394,11 +2014,11 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    @Deprecated("The office is a WebView, so back must walk its history first.")
+    @Deprecated("The home hub is a WebView, so back must walk its history first.")
     override fun onBackPressed() {
         try {
-            if (viewsReady && settingsPanel.visibility == View.VISIBLE) {
-                closeSettings()
+            if (viewsReady && tab != Tab.HOMEHUB) {
+                selectTab(Tab.HOMEHUB)
                 return
             }
             val w = web
