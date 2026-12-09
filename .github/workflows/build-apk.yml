@@ -49,20 +49,34 @@ jobs:
           fi
           gradle assembleDebug assembleRelease --no-daemon --stacktrace
 
+      # 서명은 로그로 남겨야 확인이 된다. apksigner가 아무것도 출력하지 않고
+      # 끝나는 경우(경로·실행 문제)까지 보이도록 출력과 종료 코드를 그대로 찍는다.
       - name: Verify APK signatures
         if: always()
         run: |
           SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           APKSIGNER=$(ls "$SDK"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)
           if [ -z "$APKSIGNER" ]; then
+            echo "::warning::apksigner를 찾지 못해 서명을 확인하지 못했습니다($SDK)."
             exit 0
           fi
+          echo "apksigner: $APKSIGNER"
           for apk in app/build/outputs/apk/debug/*.apk app/build/outputs/apk/release/*.apk; do
             [ -f "$apk" ] || continue
             echo "== $apk"
-            "$APKSIGNER" verify --print-certs "$apk" \
-              | grep -E "Signer #1 certificate (DN|SHA-256)" || true
+            RC=0
+            OUT=$("$APKSIGNER" verify --print-certs "$apk" 2>&1) || RC=$?
+            echo "$OUT" | head -40
+            echo "(apksigner exit $RC)"
           done
+          RELEASE=$(ls app/build/outputs/apk/release/*.apk 2>/dev/null | head -1)
+          if [ -n "$RELEASE" ]; then
+            if "$APKSIGNER" verify --print-certs "$RELEASE" 2>&1 | grep -q "CN=Linkong"; then
+              echo "고정 서명 확인: release APK 인증서가 CN=Linkong 입니다."
+            else
+              echo "::warning::release APK가 고정 키(CN=Linkong)로 서명되지 않았습니다. KEYSTORE_* 시크릿을 확인하세요."
+            fi
+          fi
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
