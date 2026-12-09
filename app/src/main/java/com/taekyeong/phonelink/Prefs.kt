@@ -387,6 +387,29 @@ object Prefs {
     fun setRoomTasks(c: Context, v: String) =
         sp(c).edit().putString("ws_tasks", v.take(64 * 1024)).apply()
 
+    // ------------------------------------- Pickle Desk 도구 모음 (v4.4.3)
+
+    /** 대화 본문 글자 크기(sp). 저장값이 망가져도 [DeskFont.clamp]가 자른다. */
+    fun messageFontSize(c: Context): Int =
+        DeskFont.clamp(sp(c).getInt("ws_font", DeskFont.DEFAULT))
+
+    fun setMessageFontSize(c: Context, v: Int) =
+        sp(c).edit().putInt("ws_font", DeskFont.clamp(v)).apply()
+
+    /** 열 수 선택 — `auto` / `1` / `2` / `3` ([DeskColumns]). */
+    fun workspaceColumns(c: Context): String =
+        DeskColumns.normalize(sp(c).getString("ws_columns", DeskColumns.AUTO) ?: DeskColumns.AUTO)
+
+    fun setWorkspaceColumns(c: Context, v: String) =
+        sp(c).edit().putString("ws_columns", DeskColumns.normalize(v)).apply()
+
+    /** 상태 필터 — `전체` / `진행 중` / `대기` ([DeskFilter]). */
+    fun workspaceFilter(c: Context): String =
+        DeskFilter.normalize(sp(c).getString("ws_filter", DeskFilter.ALL) ?: DeskFilter.ALL)
+
+    fun setWorkspaceFilter(c: Context, v: String) =
+        sp(c).edit().putString("ws_filter", DeskFilter.normalize(v)).apply()
+
     /**
      * Whether the model accepts `thinkingConfig.thinkingLevel`. Learned from the
      * API itself: a 400 on a request that carried it turns it off for good, so

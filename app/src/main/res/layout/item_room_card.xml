@@ -1,102 +1,180 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    워크스페이스 방 카드 하나 (v4.4.0).
+    워크스페이스 방 카드 하나 (v4.4.3) — Pickle Desk 스타일.
 
     카드는 방마다 한 번만 만들어 두고, 화면 너비가 바뀌면 열만 다시 나눈다
     (MainActivity.applyColumns). 그래서 입력창의 글·포커스가 회전·펼침에서도
     그대로 남는다 — 방을 옮겨 다녀도 초안이 섞이지 않는 것과 같은 이유다.
+
+    헤더의 배지는 **실제 상태만** 말한다: 연결됨 / 연결 오류 / 한도 소진 보고 /
+    한도 조회 미지원. 바깥 계정의 남은 %는 이 폰이 알 수 없으므로 숫자를
+    지어내지 않는다(DeskAgent·DeskLimit).
 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/cardRoot"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:background="@drawable/bg_card"
+    android:background="@drawable/bg_room_card"
     android:orientation="vertical"
-    android:paddingStart="12dp"
+    android:paddingStart="11dp"
     android:paddingTop="10dp"
-    android:paddingEnd="12dp"
+    android:paddingEnd="11dp"
     android:paddingBottom="10dp">
 
+    <!-- 머리: 방 아바타 + 이름 + 상태 배지 + ↻ + ↗ -->
     <LinearLayout
+        android:id="@+id/roomHeader"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:orientation="horizontal">
 
         <TextView
-            android:id="@+id/tvRoomName"
+            android:id="@+id/tvRoomAvatar"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:background="@drawable/bg_avatar_circle"
+            android:gravity="center"
+            android:text="🥒"
+            android:textColor="#FFFFFF"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
             android:layout_weight="1"
-            android:ellipsize="end"
-            android:maxLines="2"
-            android:text="방 이름"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/tvRoomName"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="방 이름"
+                android:textColor="#0F172A"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvAgentBadge"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:background="@drawable/bg_pill_soft"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:paddingStart="6dp"
+                android:paddingTop="1dp"
+                android:paddingEnd="6dp"
+                android:paddingBottom="1dp"
+                android:text="확인 중"
+                android:textColor="#64748B"
+                android:textSize="9sp" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/btnRoomRefresh"
+            android:layout_width="28dp"
+            android:layout_height="28dp"
+            android:layout_marginStart="2dp"
+            android:background="@drawable/bg_pill_soft"
+            android:gravity="center"
+            android:text="↻"
             android:textColor="#0F172A"
-            android:textSize="13.5sp"
-            android:textStyle="bold" />
+            android:textSize="13sp" />
 
         <TextView
             android:id="@+id/btnRoomOpen"
-            android:layout_width="wrap_content"
+            android:layout_width="28dp"
+            android:layout_height="28dp"
+            android:layout_marginStart="4dp"
+            android:background="@drawable/bg_pill_soft"
+            android:gravity="center"
+            android:text="↗"
+            android:textColor="#0F172A"
+            android:textSize="13sp" />
+    </LinearLayout>
+
+    <!-- 담당 업무 한 줄 — 눌러서 적는다 -->
+    <TextView
+        android:id="@+id/tvRoomTask"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="7dp"
+        android:background="@drawable/bg_input_desk"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:paddingStart="9dp"
+        android:paddingTop="6dp"
+        android:paddingEnd="9dp"
+        android:paddingBottom="6dp"
+        android:text="이 방의 담당 업무를 설정해 보세요"
+        android:textColor="#64748B"
+        android:textSize="11sp" />
+
+    <!-- 참여자 배지 -->
+    <LinearLayout
+        android:id="@+id/roomBadges"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="5dp"
+        android:orientation="horizontal" />
+
+    <!-- 대화창 머리: PICKLE · 대화 연결 / 보내는 중·못 읽음 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
-            android:background="@drawable/bg_pill_blue"
-            android:paddingStart="8dp"
-            android:paddingTop="3dp"
-            android:paddingEnd="8dp"
-            android:paddingBottom="3dp"
-            android:text="들어가기 ›"
-            android:textColor="#3B82F6"
-            android:textSize="10sp" />
+            android:layout_weight="1"
+            android:letterSpacing="0.08"
+            android:maxLines="1"
+            android:text="PICKLE · 대화 연결"
+            android:textColor="#94A3B8"
+            android:textSize="8.5sp" />
 
         <TextView
             android:id="@+id/tvRoomState"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
             android:maxLines="1"
             android:text=""
             android:textColor="#3B82F6"
-            android:textSize="10sp" />
+            android:textSize="9sp" />
     </LinearLayout>
 
-    <TextView
-        android:id="@+id/tvRoomTask"
+    <!-- 대화창: 최근 12~15줄, 그 안에서 스크롤 -->
+    <androidx.core.widget.NestedScrollView
+        android:id="@+id/roomScroll"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="3dp"
-        android:ellipsize="end"
-        android:maxLines="2"
-        android:text="담당 업무를 눌러 적어 두세요"
-        android:textColor="#3B82F6"
-        android:textSize="11sp" />
-
-    <LinearLayout
-        android:id="@+id/roomBadges"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
-        android:orientation="horizontal" />
-
-    <TextView
-        android:id="@+id/tvRoomMessages"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:background="#F8FAFC"
+        android:layout_height="208dp"
+        android:layout_marginTop="4dp"
+        android:background="@drawable/bg_chat_area"
         android:clickable="true"
         android:focusable="true"
-        android:lineSpacingExtra="2dp"
-        android:maxLines="8"
-        android:minHeight="42dp"
-        android:paddingStart="8dp"
-        android:paddingTop="6dp"
-        android:paddingEnd="8dp"
-        android:paddingBottom="6dp"
-        android:text="최근 대화를 불러오는 중…"
-        android:textColor="#334155"
-        android:textSize="11.5sp" />
+        android:fillViewport="true"
+        android:scrollbars="vertical">
 
+        <LinearLayout
+            android:id="@+id/roomChat"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingStart="6dp"
+            android:paddingTop="6dp"
+            android:paddingEnd="6dp"
+            android:paddingBottom="6dp" />
+    </androidx.core.widget.NestedScrollView>
+
+    <!-- 하단 입력창 -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -109,11 +187,11 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:background="@drawable/bg_input"
-            android:hint="이 방에 보낼 글"
+            android:background="@drawable/bg_input_desk"
+            android:hint="이 방의 에이전트에게 업무를 요청하세요"
             android:inputType="textMultiLine|textCapSentences"
             android:maxLines="4"
-            android:minHeight="42dp"
+            android:minHeight="40dp"
             android:paddingStart="10dp"
             android:paddingTop="8dp"
             android:paddingEnd="10dp"
@@ -125,14 +203,14 @@
         <Button
             android:id="@+id/btnRoomSend"
             android:layout_width="wrap_content"
-            android:layout_height="42dp"
+            android:layout_height="40dp"
             android:layout_marginStart="6dp"
-            android:backgroundTint="#3B82F6"
+            android:backgroundTint="#0F172A"
             android:minWidth="0dp"
-            android:paddingStart="12dp"
-            android:paddingEnd="12dp"
-            android:text="보내기"
+            android:paddingStart="11dp"
+            android:paddingEnd="11dp"
+            android:text="보내기 ↑"
             android:textColor="#FFFFFF"
-            android:textSize="11.5sp" />
+            android:textSize="11sp" />
     </LinearLayout>
 </LinearLayout>
