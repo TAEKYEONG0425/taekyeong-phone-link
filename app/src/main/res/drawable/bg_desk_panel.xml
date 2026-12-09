@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 워크스페이스 전체 바탕 (v4.4.3) — 옅은 회색 위에 흰 카드. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="#F4F6FA" />
+</shape>
