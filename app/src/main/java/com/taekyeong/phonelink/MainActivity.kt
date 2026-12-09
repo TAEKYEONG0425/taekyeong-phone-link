@@ -709,7 +709,7 @@ class MainActivity : AppCompatActivity() {
         s.javaScriptCanOpenWindowsAutomatically = false
         s.setSupportMultipleWindows(false)
         try {
-            s.userAgentString = s.userAgentString + " Linkong/4.4.4"
+            s.userAgentString = s.userAgentString + " Linkong/4.4.5"
         } catch (t: Throwable) {
             CrashCatcher.note(this, "User-Agent", t)
         }

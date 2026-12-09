@@ -10,6 +10,35 @@ import org.json.JSONObject
 object ToolExecutor {
 
     /**
+     * 지금 앞이 링콩 자신의 창일 때 곧바로 할 수 있는 일 — **이 창에서 나가는 일**.
+     * 릴레이 명령이 홈허브 탭에서 들어와도 첫 걸음이 막히지 않게 하는 문이다.
+     */
+    private val ESCAPE_TOOLS = setOf("open_app", "go_home", "wait_seconds")
+
+    /** 링콩 자신의 화면을 누르거나 고치는 일. 어느 경우에도 자기 창에는 하지 않는다. */
+    private val OWN_WINDOW_PRESS_TOOLS = setOf(
+        "click_node", "click_by_text", "tap_xy", "swipe", "drag", "scroll", "edit_text"
+    )
+
+    private const val OWN_WINDOW_HINT =
+        "지금 앞에 링콩 창이 있습니다. 다른 앱으로 돌아간 뒤 다시 시도하세요."
+
+    /**
+     * 지금 앞이 링콩 자신의 창일 때 이 도구를 막을지 — 막으면 돌려줄 한 줄.
+     *
+     * 채팅 패널의 `보내기`가 이 창에 살고, 그건 오직 주인의 손가락만 누른다. 그래서
+     * 누르기·글자 입력은 릴레이여도 자기 창에는 막는다. 릴레이([fromRelay])는 링콩
+     * 홈허브 탭에서 명령이 들어오므로 **나가는 일(open_app·go_home·wait_seconds)과
+     * 읽기**까지는 열어 준다 — 그게 없으면 명령이 첫 단계에서 멈춘다(v4.4.5).
+     */
+    fun ownWindowBlock(name: String, fromRelay: Boolean): String? = when {
+        name in ESCAPE_TOOLS -> null
+        name in OWN_WINDOW_PRESS_TOOLS -> OWN_WINDOW_HINT
+        fromRelay -> null
+        else -> OWN_WINDOW_HINT
+    }
+
+    /**
      * [shot] is the frame taken together with a screen read. The engine decides
      * how it travels to the model; nothing else in the app sees the bytes.
      */
@@ -33,7 +62,12 @@ object ToolExecutor {
         false
     )
 
-    fun execute(svc: PhoneLinkAccessibilityService, name: String, args: JSONObject): Out {
+    fun execute(
+        svc: PhoneLinkAccessibilityService,
+        name: String,
+        args: JSONObject,
+        fromRelay: Boolean = false
+    ): Out {
         val ctx: Context = svc.applicationContext
 
         if (Prefs.isPaused(ctx)) return err("일시정지 상태입니다. ▶ 재개를 누르면 바로 이어서 해요.", true)
@@ -42,8 +76,9 @@ object ToolExecutor {
         if (FinanceGuard.gate(ctx, pkg)) return err(FinanceGuard.message(), true)
         // Our own window is not something the AI reads or presses: the panel's
         // 보내기 button lives there, and only the owner's finger may press it.
+        // 릴레이 명령만 그 창에서 나가는 길(open_app·go_home)을 쓴다.
         if (pkg == ctx.packageName) {
-            return hint("지금 앞에 링콩 창이 있습니다. 다른 앱으로 돌아간 뒤 다시 시도하세요.")
+            ownWindowBlock(name, fromRelay)?.let { return hint(it) }
         }
 
         return when (name) {
@@ -195,6 +230,39 @@ object ToolExecutor {
                 svc.flashBadge()
                 val done = svc.goHome()
                 Out(JSONObject().put("ok", done).toString(), "홈")
+            }
+
+            /**
+             * 앱을 패키지 이름으로 바로 연다 (v4.4.5).
+             *
+             * 홈허브 릴레이 명령에서만 선언된다([Tools.declarations]). 지금 앞이
+             * 링콩 자신의 창이어도 이 도구는 막지 않는다 — 그게 릴레이가 홈허브
+             * 탭에서 빠져나와 대상 앱을 여는 길이다. 금융 앱은 열지 않는다.
+             */
+            "open_app" -> {
+                if (!fromRelay) {
+                    // 주인의 채팅은 사람식 조작 그대로다(ai_guide.txt). 이 도구는
+                    // 릴레이 명령에만 주어진다.
+                    hint("앱 바로 열기는 홈허브 릴레이 명령에서만 됩니다. 화면에서 찾아 열어 주세요.")
+                } else {
+                    val p = args.optString("package_name", "")
+                        .ifEmpty { args.optString("packageName", "") }
+                        .ifEmpty { args.optString("package", "") }
+                        .trim()
+                    val problem = HomeHubRelay.packageProblem(p)
+                    when {
+                        problem != null -> err(problem)
+                        FinanceGuard.gate(ctx, p) -> err(FinanceGuard.message(), true)
+                        else -> {
+                            svc.flashBadge()
+                            val r = AppLauncher.openForRelay(ctx, svc, p)
+                            Out(
+                                JSONObject().put("ok", r.ok).put("package", p).toString(),
+                                r.short
+                            )
+                        }
+                    }
+                }
             }
 
             // Read only: no screen is touched. The room's send confirmation is

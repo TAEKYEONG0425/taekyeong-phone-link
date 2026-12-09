@@ -157,8 +157,15 @@ object AgentEngine {
      * the 홈허브 릴레이 needs the outcome of a command it did not type, and the
      * owner's own chat keeps passing nothing. A run superseded by newer words
      * still reports its own outcome; the callback of a run is never shared.
+     *
+     * [fromRelay]는 명령이 홈허브 릴레이에서 왔다는 표시(v4.4.5). 그때만 `open_app`
+     * 도구가 선언되고, 지금 앞이 링콩 자신의 창(홈허브 탭)이어도 나가는 길이 열린다.
      */
-    fun submit(command: String, onFinished: ((Boolean, String) -> Unit)? = null) {
+    fun submit(
+        command: String,
+        fromRelay: Boolean = false,
+        onFinished: ((Boolean, String) -> Unit)? = null
+    ) {
         val svc = service
         if (svc == null) {
             ui("⚠️ 접근성 서비스가 꺼져 있습니다. 설정에서 '링콩'을 켜 주세요.")
@@ -207,7 +214,7 @@ object AgentEngine {
             }
             halt = false
             running = true
-            job = scope.launch { runLoop(ctx, command, svc, id, onFinished) }
+            job = scope.launch { runLoop(ctx, command, svc, id, fromRelay, onFinished) }
         }
     }
 
@@ -237,6 +244,7 @@ object AgentEngine {
         "edit_text" -> "글자 입력"
         "go_back" -> "뒤로"
         "go_home" -> "홈"
+        "open_app" -> "앱 열기 · " + args.optString("package_name", "")
         "fetch_office_messages" ->
             "태경비서방 읽기" + (args.optString("keyword", "").takeIf { it.isNotBlank() }?.let { " · '$it'" } ?: "")
         else -> name
@@ -271,6 +279,7 @@ object AgentEngine {
         "drag" -> "끌어 옮기는 중…"
         "go_back" -> "뒤로 가는 중…"
         "go_home" -> "홈으로 가는 중…"
+        "open_app" -> "앱 여는 중…"
         "wait_seconds" -> "잠깐 기다리는 중…"
         "fetch_office_messages" -> "태경비서방 읽는 중…"
         else -> describe(name, args) + " 중…"
@@ -640,6 +649,7 @@ object AgentEngine {
         command: String,
         svc: PhoneLinkAccessibilityService,
         id: Int,
+        fromRelay: Boolean = false,
         onFinished: ((Boolean, String) -> Unit)? = null
     ) {
         val conv = ArrayList<JSONObject>(committed.size)
@@ -655,6 +665,14 @@ object AgentEngine {
         var outcomeOk = false
         var outcomeWhy = ""
         var lastSaid = ""
+        /**
+         * 마지막으로 **무엇인가를 한** 도구의 결과 (v4.4.5).
+         *
+         * 릴레이는 이 값을 그대로 홈허브에 `ok`로 보내고, 홈허브는 그것으로 기기
+         * 타일을 고친다. 그래서 "마지막 누름이 실패했는데 모델이 말로 마무리했다"를
+         * 성공으로 보내면 안 된다 — 실패는 실패로 돌려야 한다.
+         */
+        var lastActionOk: Boolean? = null
         // A status question is answered in words with the tools switched off.
         val talkOnly = isTalkOnly(command)
         // A repeat is a repeat inside one command, not across commands.
@@ -680,7 +698,7 @@ object AgentEngine {
                 sanitizeAndTrim(conv)
                 pruneImages(conv)
                 pruneOldScreenReads(conv)
-                val resp = GeminiClient.generate(ctx, guide, conv, disableTools = talkOnly)
+                val resp = GeminiClient.generate(ctx, guide, conv, disableTools = talkOnly, forRelay = fromRelay)
                 if (resp.notice != null) ui("ℹ️ ${resp.notice}")
                 if (resp.error != null) {
                     // A 400 that comes with pictures is almost always the shape
@@ -748,10 +766,26 @@ object AgentEngine {
                 }
 
                 if (calls.isEmpty() || talkOnly) {
-                    // A question answered in words leaves the last real stop
-                    // reason where it was, for the next "왜 멈췄어?".
-                    outcomeOk = true
-                    if (!talkOnly) noteStop("정상 완료")
+                    // A command answered in words is a success only when the last
+                    // action it took actually worked (v4.4.5). The words alone are
+                    // not proof: the relay reports this as `ok` to the HomeHub.
+                    val actionFailed = !talkOnly && lastActionOk == false
+                    outcomeOk = HomeHubRelay.commandOk(
+                        talkOnly = talkOnly,
+                        actionFailed = actionFailed,
+                        saidSomething = said.isNotEmpty(),
+                        actionTook = lastActionOk == true
+                    )
+                    if (!talkOnly) {
+                        if (actionFailed) {
+                            noteStop("마지막 동작이 실패해서 끝남")
+                            outcomeWhy = "마지막 동작이 실패해서 끝남"
+                        } else {
+                            // A question answered in words leaves the last real stop
+                            // reason where it was, for the next "왜 멈췄어?".
+                            noteStop("정상 완료")
+                        }
+                    }
                     break
                 }
 
@@ -783,10 +817,13 @@ object AgentEngine {
                             } else {
                                 progress(progressLabel(svc, name, args))
                                 val result = try {
-                                    ToolExecutor.execute(svc, name, args)
+                                    ToolExecutor.execute(svc, name, args, fromRelay)
                                 } catch (e: Throwable) {
                                     ToolExecutor.refused("도구 실행 오류: ${e.message}")
                                 }
+                                // 무엇인가를 한 도구의 마지막 결과를 기억한다 —
+                                // 릴레이 결과의 ok가 여기서 갈린다.
+                                if (isActionTool(name)) lastActionOk = okOf(result)
                                 // The chat carries what the owner needs to know:
                                 // a real failure or a stop, never the step log.
                                 if (!okOf(result)) ui("⚠️ " + result.short)
@@ -836,8 +873,13 @@ object AgentEngine {
                     ?.setPetState(if (Prefs.isPaused(ctx)) "paused" else "idle")
             }
             if (onFinished != null) {
-                val message = lastSaid.ifEmpty {
-                    if (outcomeOk) "완료했어요." else outcomeWhy.ifEmpty { lastStopReason }
+                // A failure carries its reason, not just the model's last words:
+                // 홈허브 오피스 기록과 기기 타일이 이 한 줄로 갈린다.
+                val reason = outcomeWhy.ifEmpty { lastStopReason }
+                val message = when {
+                    outcomeOk -> lastSaid.ifEmpty { "완료했어요." }
+                    lastSaid.isEmpty() -> reason
+                    else -> lastSaid + " (" + reason + ")"
                 }
                 try {
                     onFinished(outcomeOk, message)
@@ -847,6 +889,14 @@ object AgentEngine {
             }
         }
     }
+
+    /** 화면을 실제로 바꾸는 도구 — 마지막 결과가 릴레이의 성패를 가른다. */
+    private val ACTION_TOOLS = setOf(
+        "click_node", "click_by_text", "tap_xy", "scroll", "swipe", "drag",
+        "edit_text", "go_home", "go_back", "open_app"
+    )
+
+    private fun isActionTool(name: String): Boolean = name in ACTION_TOOLS
 
     /** Whether a tool call actually did what it was asked, read from its own answer. */
     private fun okOf(out: ToolExecutor.Out): Boolean = try {

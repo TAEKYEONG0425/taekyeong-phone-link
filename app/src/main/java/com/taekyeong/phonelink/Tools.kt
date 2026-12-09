@@ -5,7 +5,12 @@ import org.json.JSONObject
 
 /**
  * The only tools the AI is given. Nothing outside this list is executable:
- * there is no shell, no app-launch-by-package, no clipboard, no location.
+ * there is no shell, no clipboard, no location.
+ *
+ * `open_app` is the one exception to "human-like only", and it is handed out only
+ * to a 홈허브 릴레이 run ([declarations]'s `forRelay`): the command can arrive while
+ * 링콩's own 홈허브 탭 is the screen in front, where there is no app to find. The
+ * owner's own chat never receives it.
  */
 object Tools {
 
@@ -26,8 +31,23 @@ object Tools {
         return o
     }
 
-    fun declarations(): JSONArray {
+    fun declarations(forRelay: Boolean = false): JSONArray {
         val arr = JSONArray()
+
+        if (forRelay) {
+            arr.put(
+                fn(
+                    "open_app",
+                    "앱을 패키지 이름으로 바로 연다. 홈허브 릴레이 명령에서만 준다 — 지금 링콩 화면(홈허브 탭)이 앞에 있어도 다른 앱을 열 수 있다. " +
+                        "금융 앱은 열지 않고, 설치되지 않은 앱은 한 줄 실패로 돌려준다. 열린 뒤에는 get_screen_state로 화면을 읽고 이어간다.",
+                    JSONObject().put(
+                        "package_name",
+                        prop("STRING", "열 앱의 패키지 이름 (예: com.lgeha.nuts — LG ThinQ)")
+                    ),
+                    listOf("package_name")
+                )
+            )
+        }
 
         arr.put(
             fn(
@@ -127,7 +147,7 @@ object Tools {
         )
 
         arr.put(fn("go_back", "뒤로 가기.", null, emptyList()))
-        arr.put(fn("go_home", "홈으로 가기.", null, emptyList()))
+        arr.put(fn("go_home", "홈으로 가기. 앱을 화면에서 찾을 때 맨 바닥부터 시작한다.", null, emptyList()))
 
         arr.put(
             fn(

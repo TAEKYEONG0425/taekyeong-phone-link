@@ -60,6 +60,9 @@ object HomeHubRelayClient {
     /** 명령 하나가 끝나기를 기다리는 시간. 넘으면 실패로 보고한다(큐에 남겨 두지 않는다). */
     private const val EXECUTE_WAIT_MS = 120_000L
 
+    /** 명령을 넘긴 뒤 "루프가 시작되긴 했는지"를 보는 유예 시간. */
+    private const val START_GRACE_MS = 3_000L
+
     /** 주인의 명령이 끝나기를 기다리는 시간. 그 사이에는 `GET`을 보내지 않는다. */
     private const val IDLE_WAIT_MS = 20_000L
 
@@ -220,6 +223,12 @@ object HomeHubRelayClient {
      *
      * [AgentEngine]은 원래 채팅·호명과 같은 루프라, 주인이 도중에 말을 걸면 그 자리에서
      * 멈춘다. 그때는 멈춘 이유가 결과로 돌아간다 — 조용히 성공으로 보고하지 않는다.
+     *
+     * v4.4.5: 명령을 넘기기 전에 대상 앱을 먼저 띄운다. 명령이 들어온 순간 앞에 떠 있는
+     * 화면이 링콩의 홈허브 탭 그 자체일 수 있어, 그 상태로는 첫 화면 읽기부터 자기 창에
+     * 막혔다("지금 링콩 앱 화면에 있어서…"). 패키지를 알면([HomeHubRelay.targetPackage])
+     * 바로 열고, 모르면 루프가 go_home으로 나가 화면에서 찾는다 — 어느 쪽이든 릴레이는
+     * 자기 창에 갖히지 않는다.
      */
     private fun execute(
         ctx: Context,
@@ -234,17 +243,42 @@ object HomeHubRelayClient {
         val text = HomeHubRelay.instruction(command)
         note(svc, "🏠 홈허브 · " + oneLine(text, 70))
 
+        val pkg = HomeHubRelay.targetPackage(command)
+        if (pkg != null) {
+            if (!AppLauncher.canOpen(ctx, pkg)) {
+                // 설치돼 있지 않거나 실행 화면이 없는 앱이다. 60단계를 써 가며 화면에서
+                // 찾아 해맬 이유가 없다 — 바로 실패로 돌려준다(친절한 실패 메시지).
+                val name = FinanceGuard.appName(ctx, pkg)
+                val why = "「$name」 앱을 열 수 없어요. 설치돼 있지 않거나 실행 화면이 없어요(패키지 $pkg)."
+                note(svc, "⚠️ " + why)
+                return false to why
+            }
+            val opened = AppLauncher.openForRelay(ctx, svc, pkg)
+            note(svc, (if (opened.ok) "📱 " else "⚠️ ") + opened.short)
+        }
+
         val latch = CountDownLatch(1)
         val okRef = AtomicBoolean(false)
         val msgRef = AtomicReference("")
-        AgentEngine.submit(text) { ok, message ->
+        AgentEngine.submit(text, fromRelay = true) { ok, message ->
             okRef.set(ok)
             msgRef.set(message)
             latch.countDown()
         }
 
         val finished = try {
-            latch.await(EXECUTE_WAIT_MS, TimeUnit.MILLISECONDS)
+            // 명령이 시작조차 못하는 경우(접근성·키·일시정지)가 있다. 그때는 두 분을
+            // 기다리지 않고 바로 실패로 돌려준다 — 홈허브 기록에 "실패"가 남아야 한다.
+            var waited = 0L
+            while (waited < EXECUTE_WAIT_MS) {
+                if (latch.await(500, TimeUnit.MILLISECONDS)) break
+                waited += 500
+                if (waited >= START_GRACE_MS && !AgentEngine.isRunning()) {
+                    note(svc, "⚠️ 홈허브 명령이 시작되지 못했어요")
+                    return false to "명령이 시작되지 못했어요. 접근성 서비스·Gemini API 키·일시정지를 확인해 주세요."
+                }
+            }
+            latch.count == 0L
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
             false
