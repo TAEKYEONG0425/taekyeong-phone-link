@@ -2164,6 +2164,7 @@ class MainActivity : AppCompatActivity() {
                     fontSp,
                     Prefs.officeBase(this)
                 )
+                card.roomScroll.post { card.roomScroll.fullScroll(View.FOCUS_DOWN) }
             }
         } catch (t: Throwable) {
             CrashCatcher.note(this, "방 미리보기", t)
