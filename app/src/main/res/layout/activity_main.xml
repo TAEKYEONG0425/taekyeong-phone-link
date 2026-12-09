@@ -187,6 +187,15 @@
                 android:orientation="vertical"
                 android:visibility="gone">
 
+                <!-- 방 목록 뷰: 방이 하나라도 카드로 늘어놓는다. 방을 누르면 아래
+                     roomDetail이 이 뷰를 대신한다(v4.4.2) -->
+                <LinearLayout
+                    android:id="@+id/workspaceList"
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -298,6 +307,166 @@
                         android:paddingEnd="8dp"
                         android:paddingBottom="18dp" />
                 </ScrollView>
+                </LinearLayout>
+
+                <!-- 방 상세(대화방) 뷰 (v4.4.2): 목록 대신 워크스페이스 영역을 다 쓴다 -->
+                <LinearLayout
+                    android:id="@+id/roomDetail"
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:layout_weight="1"
+                    android:background="#FFFFFF"
+                    android:orientation="vertical"
+                    android:visibility="gone">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:background="#F8FAFC"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingStart="8dp"
+                        android:paddingTop="8dp"
+                        android:paddingEnd="10dp"
+                        android:paddingBottom="6dp">
+
+                        <TextView
+                            android:id="@+id/btnRoomBack"
+                            android:layout_width="wrap_content"
+                            android:layout_height="32dp"
+                            android:background="@drawable/bg_pill_soft"
+                            android:gravity="center"
+                            android:paddingStart="11dp"
+                            android:paddingEnd="11dp"
+                            android:text="← 방 목록"
+                            android:textColor="#0F172A"
+                            android:textSize="11.5sp" />
+
+                        <TextView
+                            android:id="@+id/tvDetailName"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="9dp"
+                            android:layout_weight="1"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:text="방 이름"
+                            android:textColor="#0F172A"
+                            android:textSize="15sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvDetailState"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="6dp"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:maxWidth="110dp"
+                            android:text=""
+                            android:textColor="#3B82F6"
+                            android:textSize="10sp" />
+
+                        <TextView
+                            android:id="@+id/btnDetailRefresh"
+                            android:layout_width="32dp"
+                            android:layout_height="32dp"
+                            android:layout_marginStart="4dp"
+                            android:background="@drawable/bg_pill_soft"
+                            android:gravity="center"
+                            android:text="↻"
+                            android:textColor="#0F172A"
+                            android:textSize="14sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:id="@+id/roomDetailBadges"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:background="#F8FAFC"
+                        android:orientation="horizontal"
+                        android:paddingStart="14dp"
+                        android:paddingEnd="14dp" />
+
+                    <TextView
+                        android:id="@+id/tvDetailTask"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:background="#F8FAFC"
+                        android:ellipsize="end"
+                        android:maxLines="2"
+                        android:paddingStart="14dp"
+                        android:paddingTop="3dp"
+                        android:paddingEnd="14dp"
+                        android:paddingBottom="8dp"
+                        android:text="담당 업무를 눌러 적어 두세요"
+                        android:textColor="#3B82F6"
+                        android:textSize="11.5sp" />
+
+                    <ScrollView
+                        android:id="@+id/detailScroll"
+                        android:layout_width="match_parent"
+                        android:layout_height="0dp"
+                        android:layout_weight="1"
+                        android:scrollbars="vertical">
+
+                        <TextView
+                            android:id="@+id/tvDetailMessages"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:lineSpacingExtra="3dp"
+                            android:paddingStart="14dp"
+                            android:paddingTop="12dp"
+                            android:paddingEnd="14dp"
+                            android:paddingBottom="12dp"
+                            android:text="최근 대화를 불러오는 중…"
+                            android:textColor="#334155"
+                            android:textSize="13sp" />
+                    </ScrollView>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:background="#F8FAFC"
+                        android:gravity="bottom"
+                        android:orientation="horizontal"
+                        android:paddingStart="8dp"
+                        android:paddingTop="8dp"
+                        android:paddingEnd="8dp"
+                        android:paddingBottom="10dp">
+
+                        <EditText
+                            android:id="@+id/etDetailDraft"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_input"
+                            android:hint="이 방에 보낼 글"
+                            android:inputType="textMultiLine|textCapSentences"
+                            android:maxLines="5"
+                            android:minHeight="46dp"
+                            android:paddingStart="11dp"
+                            android:paddingTop="9dp"
+                            android:paddingEnd="11dp"
+                            android:paddingBottom="9dp"
+                            android:textColor="#0F172A"
+                            android:textColorHint="#94A3B8"
+                            android:textSize="12.5sp" />
+
+                        <Button
+                            android:id="@+id/btnDetailSend"
+                            android:layout_width="wrap_content"
+                            android:layout_height="46dp"
+                            android:layout_marginStart="6dp"
+                            android:backgroundTint="#3B82F6"
+                            android:minWidth="0dp"
+                            android:paddingStart="14dp"
+                            android:paddingEnd="14dp"
+                            android:text="보내기"
+                            android:textColor="#FFFFFF"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+                </LinearLayout>
             </LinearLayout>
 
             <!-- 설정 탭 -->
@@ -906,7 +1075,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="14dp"
-                        android:text="v4.4.0 · taekyeong-phone-link"
+                        android:text="v4.4.2 · taekyeong-phone-link"
                         android:textColor="#94A3B8"
                         android:textSize="10.5sp" />
                 </LinearLayout>

@@ -32,21 +32,29 @@ import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 
 /**
- * 링콩 v4.4.1 — 하단 탭 셋(**홈허브 · 워크스페이스 · 설정**).
+ * 링콩 v4.4.2 — 워크스페이스 **방 들어가기**.
  *
- * v4.4.1은 긴급 수정이다: 설정 저장이 링크(`office_link`)만 저장하고 주소
- * (`office_base`)를 저장하지 않아 오라클 링크를 넣어도 요청이 예전 워커로 나가
- * `403`이 떨어졌다. 이제 저장할 때 링크의 스킴+호스트를 주소로 함께 넣고
- * ([OfficeAddress], [saveOfficeInputs]), 이미 링크만 저장된 폰도
- * [Prefs.officeBase]가 링크 쪽 주소를 먼저 본다. 워크스페이스가 방 목록을
- * 못 볼 때는 오류 문구 아래 「설정에서 주소·열쇠 넣기」로 `3. 태경비서실`까지
- * 바로 내려간다([openOfficeSettings]).
+ * 카드에 세 줄만 잘려 보이던 방을 **진짜 그 방 안으로 들어가** 워크스페이스 영역
+ * 전체(가로 꽉 참 + 세로 전체 높이)를 대화방으로 쓰는 빌드다. 목록↔대화방은
+ * `activeRoomId` 하나로 갈리고(워크스페이스 탭 안의 두 상태), `← 방 목록`·
+ * Android 뒤로가기로 목록에 돌아온다([enterRoom]·[closeRoom]·[setupBackToRoomList]).
+ *
+ * 대화방은 최근 30~50줄([RoomDetail.MAX_LINES])을 스크롤해 읽고, 하단 입력창으로
+ * 바로 답한다. 입력 초안·담당 업무·전송 중 상태는 목록 카드와 **같은 자리**
+ * ([RoomDrafts]·[sending])를 쓰므로, 어디서 쓰다 들어가거나 나와도 글이 유실되거나
+ * 다른 방과 섞이지 않는다. 방이 하나뿐이면 화면이 넓어도 1열로 꽉 채운다
+ * ([WorkspaceLayout.columnsFor]).
+ *
+ * v4.4.1의 긴급 수정 — 링크에서 비서실 주소(`office_base`)를 함께 저장하고 기존
+ * 폰도 링크 쪽 주소를 먼저 보며, 워크스페이스 오류에는 `3. 태경비서실`로 바로
+ * 내려가는 CTA([openOfficeSettings])를 둔다 — 도 그대로다.
  *
  * **홈허브**: 오라클 홈허브(`https://home.168-110-12-217.sslip.io`, 설정에서
  * 바꿀 수 있다)를 WebView로 바로 띄워 집 안을 제어한다. 이 WebView는 https만
@@ -188,6 +196,20 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnWorkspaceRefresh: TextView
     private lateinit var workspaceColumns: LinearLayout
 
+    // ---- 워크스페이스의 두 상태: 방 목록 / 방 상세(대화방) (v4.4.2)
+    private lateinit var workspaceList: View
+    private lateinit var roomDetail: View
+    private lateinit var tvDetailName: TextView
+    private lateinit var tvDetailState: TextView
+    private lateinit var tvDetailTask: TextView
+    private lateinit var roomDetailBadges: LinearLayout
+    private lateinit var detailScroll: ScrollView
+    private lateinit var tvDetailMessages: TextView
+    private lateinit var etDetailDraft: EditText
+    private lateinit var btnDetailSend: Button
+    private lateinit var btnDetailRefresh: TextView
+    private lateinit var btnRoomBack: TextView
+
     private var tab = Tab.HOMEHUB
 
     /** 방 카드의 열 수·순서. 너비가 바뀌면 [applyColumns]가 다시 나눈다. */
@@ -207,6 +229,19 @@ class MainActivity : AppCompatActivity() {
     private var lastRoomListAt = 0L
     private var lastRoomMessagesAt = 0L
 
+    /**
+     * 지금 들어가 있는 방(v4.4.2). null이면 방 목록 — 워크스페이스 탭은 이 값
+     * 하나로 두 화면을 가른다. 목록 카드와 상세 화면이 같은 방을 가리킬 때
+     * 초안·전송 중 상태가 저절로 한 곳으로 모인다.
+     */
+    private var activeRoomId: String? = null
+
+    /** 방 목록이 마지막으로 준 방 정보 — 들어간 방의 이름·배지·인원을 다시 그린다. */
+    private val roomInfos = HashMap<String, RoomInfo>()
+
+    private var detailBusy = false
+    private var lastDetailAt = 0L
+
     /** 초안 저장을 잠깐 미루는 일 — 글자를 칠 때마다 폰에 쓰지 않게. */
     private val saveDraftsSoon = Runnable { persistDrafts() }
 
@@ -220,7 +255,8 @@ class MainActivity : AppCompatActivity() {
         val roomBadges: LinearLayout,
         val tvRoomMessages: TextView,
         val etRoomDraft: EditText,
-        val btnRoomSend: Button
+        val btnRoomSend: Button,
+        val btnRoomOpen: TextView
     )
 
     private lateinit var modelAdapter: ArrayAdapter<String>
@@ -270,6 +306,7 @@ class MainActivity : AppCompatActivity() {
         step("설정 화면") { setupSettings() }
         step("워크스페이스 화면") { setupWorkspace() }
         step("탭 열기") { selectTab(Tab.HOMEHUB) }
+        step("뒤로가기") { setupBackToRoomList() }
         step("버튼 연결") { wireTopBar() }
         step("호출어 연결") { handleIntent(intent) }
 
@@ -311,6 +348,19 @@ class MainActivity : AppCompatActivity() {
         btnNewRoom = findViewById(R.id.btnNewRoom)
         btnWorkspaceRefresh = findViewById(R.id.btnWorkspaceRefresh)
         workspaceColumns = findViewById(R.id.workspaceColumns)
+
+        workspaceList = findViewById(R.id.workspaceList)
+        roomDetail = findViewById(R.id.roomDetail)
+        tvDetailName = findViewById(R.id.tvDetailName)
+        tvDetailState = findViewById(R.id.tvDetailState)
+        tvDetailTask = findViewById(R.id.tvDetailTask)
+        roomDetailBadges = findViewById(R.id.roomDetailBadges)
+        detailScroll = findViewById(R.id.detailScroll)
+        tvDetailMessages = findViewById(R.id.tvDetailMessages)
+        etDetailDraft = findViewById(R.id.etDetailDraft)
+        btnDetailSend = findViewById(R.id.btnDetailSend)
+        btnDetailRefresh = findViewById(R.id.btnDetailRefresh)
+        btnRoomBack = findViewById(R.id.btnRoomBack)
 
         tvStatus = findViewById(R.id.tvStatus)
         tvGuard = findViewById(R.id.tvGuard)
@@ -536,7 +586,7 @@ class MainActivity : AppCompatActivity() {
         s.javaScriptCanOpenWindowsAutomatically = false
         s.setSupportMultipleWindows(false)
         try {
-            s.userAgentString = s.userAgentString + " Linkong/4.4.1"
+            s.userAgentString = s.userAgentString + " Linkong/4.4.2"
         } catch (t: Throwable) {
             CrashCatcher.note(this, "User-Agent", t)
         }
@@ -1349,12 +1399,53 @@ class MainActivity : AppCompatActivity() {
         }
         btnNewRoom.setOnClickListener { createRoomFlow() }
         btnWorkspaceFix.setOnClickListener { openOfficeSettings() }
+        // ---- 방 상세(대화방) (v4.4.2)
+        btnRoomBack.setOnClickListener { closeRoom() }
+        btnDetailRefresh.setOnClickListener {
+            lastDetailAt = 0L
+            refreshDetail(force = true)
+        }
+        btnDetailSend.setOnClickListener { sendDetail() }
+        tvDetailTask.setOnClickListener {
+            val id = activeRoomId ?: return@setOnClickListener
+            editRoomTask(id, tvDetailName.text.toString())
+        }
+        // 상세 입력창도 목록 카드와 **같은** 방별 초안 자리를 쓴다 — 어디서 쓰든
+        // 그 방의 글이고, 나가도 초안이 남는다.
+        etDetailDraft.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                val id = activeRoomId ?: return
+                drafts.put(id, s?.toString().orEmpty())
+                ticker.removeCallbacks(saveDraftsSoon)
+                ticker.postDelayed(saveDraftsSoon, 400L)
+            }
+        })
         // 너비가 바뀌면(폴드 펼침·회전·태블릿) 열을 다시 나눈다. 카드 뷰는 그대로
         // 두고 열 컨테이너만 다시 만들기 때문에 입력창의 글·포커스가 살아 있다.
         workspaceColumns.addOnLayoutChangeListener { _, left, _, right, _, _, _, _, _ ->
             if (right - left > 0) applyColumns()
         }
         updateWorkspaceUsage()
+    }
+
+    /**
+     * Android 뒤로가기 (v4.4.2): 방에 들어가 있으면 앱을 닫지 않고 방 목록으로
+     * 돌아간다. 목록에서는 원래대로 앱을 닫는다(콜백을 잠간 풀고 시스템에 넘긴다).
+     */
+    private fun setupBackToRoomList() {
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (activeRoomId != null) {
+                    closeRoom()
+                    return
+                }
+                isEnabled = false
+                onBackPressedDispatcher.onBackPressed()
+                isEnabled = true
+            }
+        })
     }
 
     /** 워크스페이스 오른쪽 위 — 링콩이 실제로 센 Gemini 사용량만. */
@@ -1464,6 +1555,9 @@ class MainActivity : AppCompatActivity() {
             roomOrder.clear()
             roomOrder.addAll(ids)
 
+            roomInfos.clear()
+            for (info in visible) roomInfos[info.id] = info
+
             // 사라진 방의 카드와 간격 기록을 정리한다(다른 방은 그대로).
             val alive = ids.toSet()
             val gone = roomCards.keys.filter { it !in alive }
@@ -1472,6 +1566,9 @@ class MainActivity : AppCompatActivity() {
                 (card.root.parent as? ViewGroup)?.removeView(card.root)
                 OfficeClient.forgetRoom(id)
             }
+            // 보고 있던 방이 사라졌으면 대화방을 닫고 목록으로 돌아간다.
+            val open = activeRoomId
+            if (open != null && open !in alive) closeRoom()
 
             for (info in visible) ensureCard(info)
             showWorkspaceHint(
@@ -1490,7 +1587,11 @@ class MainActivity : AppCompatActivity() {
         val existing = roomCards[info.id]
         if (existing != null) {
             existing.tvRoomName.text = info.label
-            renderBadges(existing, info)
+            renderBadges(existing.roomBadges, info)
+            if (activeRoomId == info.id) {
+                tvDetailName.text = info.label
+                renderBadges(roomDetailBadges, info)
+            }
             return
         }
         val inflater = LayoutInflater.from(this)
@@ -1504,13 +1605,19 @@ class MainActivity : AppCompatActivity() {
             roomBadges = root.findViewById(R.id.roomBadges),
             tvRoomMessages = root.findViewById(R.id.tvRoomMessages),
             etRoomDraft = root.findViewById(R.id.etRoomDraft),
-            btnRoomSend = root.findViewById(R.id.btnRoomSend)
+            btnRoomSend = root.findViewById(R.id.btnRoomSend),
+            btnRoomOpen = root.findViewById(R.id.btnRoomOpen)
         )
         roomCards[info.id] = card
         card.tvRoomName.text = info.label
-        renderBadges(card, info)
+        renderBadges(card.roomBadges, info)
         card.tvRoomTask.text = WorkspaceText.taskText(tasks.get(info.id))
-        card.tvRoomTask.setOnClickListener { editRoomTask(card) }
+        card.tvRoomTask.setOnClickListener { editRoomTask(card.roomId, card.tvRoomName.text.toString()) }
+
+        // 카드를 누르면 그 방 안으로 들어간다(v4.4.2) — 제목·최근 대화·「들어가기」.
+        card.tvRoomName.setOnClickListener { enterRoom(card.roomId) }
+        card.tvRoomMessages.setOnClickListener { enterRoom(card.roomId) }
+        card.btnRoomOpen.setOnClickListener { enterRoom(card.roomId) }
 
         // 방별 입력창: 이 방의 초안만 넣고, 칠 때마다 이 방의 자리에만 저장한다.
         card.etRoomDraft.setText(drafts.get(info.id))
@@ -1527,10 +1634,13 @@ class MainActivity : AppCompatActivity() {
         renderCachedMessages(card)
     }
 
-    private fun renderBadges(card: RoomCard, info: RoomInfo) {
+    private fun renderBadges(container: LinearLayout, info: RoomInfo?) {
         try {
-            card.roomBadges.removeAllViews()
-            val badges = WorkspaceText.badges(info.people, info.count.toInt())
+            container.removeAllViews()
+            val badges = WorkspaceText.badges(
+                info?.people ?: emptyList(),
+                info?.count?.toInt() ?: 0
+            )
             for (text in badges) {
                 val chip = TextView(this).apply {
                     this.text = text
@@ -1544,9 +1654,9 @@ class MainActivity : AppCompatActivity() {
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 )
                 lp.marginEnd = dp(4)
-                card.roomBadges.addView(chip, lp)
+                container.addView(chip, lp)
             }
-            card.roomBadges.visibility = if (badges.isEmpty()) View.GONE else View.VISIBLE
+            container.visibility = if (badges.isEmpty()) View.GONE else View.VISIBLE
         } catch (t: Throwable) {
             CrashCatcher.note(this, "참여자 배지", t)
         }
@@ -1566,7 +1676,7 @@ class MainActivity : AppCompatActivity() {
                 workspaceColumns.width > 0 -> (workspaceColumns.width / density).toInt()
                 else -> resources.configuration.screenWidthDp
             }
-            val columns = WorkspaceLayout.columnsFor(widthDp)
+            val columns = WorkspaceLayout.columnsFor(widthDp, roomOrder.size)
             val signature = roomOrder.joinToString(",")
             if (columns == currentColumns && signature == layoutSignature &&
                 workspaceColumns.childCount == columns
@@ -1609,9 +1719,17 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** 방마다 마지막 세 줄을 다시 읽어 카드에 채운다(방별 간격은 [RoomGate]가 센다). */
+    /**
+     * 지금 보이는 화면의 글을 다시 읽는다. 방에 들어가 있으면 그 방만
+     * ([activeRoomId] 기준) 최근 50줄을, 목록이면 카드마다 최근 세 줄을 읽는다.
+     */
     private fun refreshRoomMessages(force: Boolean, immediateRoom: String? = null) {
         if (!viewsReady) return
+        if (activeRoomId != null) {
+            if (!force && System.currentTimeMillis() - lastDetailAt < ROOM_REFRESH_MS) return
+            refreshDetail(force = force)
+            return
+        }
         val now = System.currentTimeMillis()
         if (!force && now - lastRoomMessagesAt < ROOM_REFRESH_MS) return
         lastRoomMessagesAt = now
@@ -1669,6 +1787,223 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // ------------------------------------------------------ 방 상세(대화방) v4.4.2
+
+    /**
+     * 방 카드 → 그 방 안으로(v4.4.2). 목록을 숨기고 워크스페이스 영역 전체를
+     * 대화방으로 쓴다. 입장하면 캐시로 먼저 채우고(빈 화면 없이) 새로 읽으며,
+     * 맨 아래로 스크롤해 최근 글에서 시작한다.
+     *
+     * 초안은 목록 카드와 **같은** [RoomDrafts] 자리에서 가져오므로, 카드에서
+     * 쓰다 들어와도 글이 그대로 있다.
+     */
+    private fun enterRoom(roomId: String) {
+        val id = roomId.trim()
+        if (id.isEmpty()) return
+        try {
+            activeRoomId = id
+            workspaceList.visibility = View.GONE
+            roomDetail.visibility = View.VISIBLE
+            val info = roomInfos[id]
+            tvDetailName.text = info?.label ?: Prefs.roomName(this, id).ifEmpty { id }
+            renderBadges(roomDetailBadges, info)
+            tvDetailTask.text = WorkspaceText.taskText(tasks.get(id))
+            tvDetailState.text = ""
+            detailBusy = false
+            btnDetailSend.isEnabled = !isSending(id)
+            btnDetailSend.text = if (isSending(id)) "…" else "보내기"
+            etDetailDraft.setText(drafts.get(id))
+            tvDetailMessages.text = "최근 대화를 불러오는 중…"
+            tvDetailMessages.setTextColor(ContextCompat.getColor(this, R.color.text_dim))
+            renderCachedDetail(id)
+            lastDetailAt = 0L
+            refreshDetail(force = true)
+            scrollDetailToBottom()
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "방 들어가기", t)
+            toastLong("방을 열지 못했습니다")
+        }
+    }
+
+    /** `← 방 목록`·Android 뒤로가기 — 대화방을 닫고 목록으로 돌아간다. */
+    private fun closeRoom() {
+        val id = activeRoomId ?: return
+        activeRoomId = null
+        try {
+            roomDetail.visibility = View.GONE
+            workspaceList.visibility = View.VISIBLE
+            // 상세에서 쓴/지운 글을 카드 입력창에도 맟춘다(같은 초안 자리).
+            syncCardDraft(id)
+            applyColumns()
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "방 목록으로", t)
+        }
+    }
+
+    /** 상세에서 쓴/지운 글을 목록 카드의 입력창에도 맞춘다. */
+    private fun syncCardDraft(roomId: String) {
+        val card = roomCards[roomId] ?: return
+        val text = drafts.get(roomId)
+        if (card.etRoomDraft.text?.toString() != text) card.etRoomDraft.setText(text)
+    }
+
+    /** 대화방의 최근 50줄을 읽어 그린다. [force]면 방별 4초 간격을 건너뛴다. */
+    private fun refreshDetail(force: Boolean) {
+        val id = activeRoomId ?: return
+        if (detailBusy) return
+        detailBusy = true
+        lastDetailAt = System.currentTimeMillis()
+        Bg.start("ws-detail-$id") {
+            val r = try {
+                OfficeClient.chatRoom(
+                    applicationContext,
+                    id,
+                    RoomDetail.MAX_LINES,
+                    ignoreGate = force
+                )
+            } catch (t: Throwable) {
+                CrashCatcher.note(applicationContext, "방 상세 읽기: $id", t)
+                null
+            }
+            runOnUiThread {
+                detailBusy = false
+                // 읽는 동안 다른 방으로 옮겼거나 목록으로 나갔으면 그리지 않는다.
+                if (activeRoomId != id) return@runOnUiThread
+                if (r == null) {
+                    tvDetailState.text = "못 읽음 · ↻"
+                    return@runOnUiThread
+                }
+                renderDetail(r)
+            }
+        }
+    }
+
+    /** 이 폰이 마지막으로 읽은 줄들로 대화방을 먼저 채운다(빈 화면 없이). */
+    private fun renderCachedDetail(roomId: String) {
+        try {
+            val cached = OfficeClient.cachedRoomLines(this, roomId, RoomDetail.MAX_LINES)
+            if (cached.isEmpty()) return
+            tvDetailMessages.text = RoomDetail.render(cached.map { toLineView(it) })
+            tvDetailMessages.setTextColor(0xFF0F172A.toInt())
+            scrollDetailToBottom()
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "방 상세 캐시", t)
+        }
+    }
+
+    private fun toLineView(line: OfficeClient.ChatLine): RoomLineView =
+        RoomLineView(line.who, line.time, line.text, line.mine)
+
+    /**
+     * 대화방 그리기. 주인이 위로 올려 지난 글을 읽는 중이면 맨 아래로 끌어내리지
+     * 않고(읽던 자리를 지키고), 맨 아래에 있을 때만 따라간다.
+     */
+    private fun renderDetail(r: OfficeClient.RoomChat) {
+        try {
+            if (r.roomName.isNotEmpty()) tvDetailName.text = r.roomName
+            val rows = r.lines.map { toLineView(it) }
+            val atBottom = detailAtBottom()
+            if (rows.isEmpty()) {
+                tvDetailMessages.text = r.error
+                    ?: "아직 글이 없습니다 · 아래에 적어 첫 글을 보내 보세요"
+                tvDetailMessages.setTextColor(
+                    ContextCompat.getColor(
+                        this,
+                        if (r.error != null) R.color.danger else R.color.text_dim
+                    )
+                )
+            } else {
+                val text = RoomDetail.render(rows)
+                if (tvDetailMessages.text?.toString() != text) tvDetailMessages.text = text
+                tvDetailMessages.setTextColor(0xFF0F172A.toInt())
+                if (atBottom) scrollDetailToBottom()
+            }
+            tvDetailState.text = when {
+                r.error != null -> "새 글 못 받음"
+                r.stale -> "잠시 뒤"
+                else -> ""
+            }
+            // 목록 카드도 같은 방의 새 글을 가지고 있게.
+            roomCards[r.roomId]?.let { renderCachedMessages(it) }
+            if (isSending(r.roomId)) tvDetailState.text = "보내는 중"
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "방 상세 그리기", t)
+        }
+    }
+
+    /** 대화방이 맨 아래를 보여 주고 있는지(모르면 참 — 새 글을 따라간다). */
+    private fun detailAtBottom(): Boolean {
+        val child = detailScroll.getChildAt(0) ?: return true
+        if (child.height == 0) return true
+        return detailScroll.scrollY + detailScroll.height >= child.bottom - dp(24)
+    }
+
+    private fun scrollDetailToBottom() {
+        detailScroll.post { detailScroll.fullScroll(View.FOCUS_DOWN) }
+    }
+
+    /** 대화방의 「보내기」 — 목록 카드와 같은 [sending] 자리로 이 방만 잠근다. */
+    private fun sendDetail() {
+        val id = activeRoomId ?: return
+        val text = etDetailDraft.text?.toString().orEmpty()
+        if (text.trim().isEmpty()) {
+            toastLong("보낼 글을 적어 주세요")
+            return
+        }
+        synchronized(sending) {
+            if (sending.contains(id)) return
+            sending.add(id)
+        }
+        setSending(id, true)
+        Bg.start("ws-detail-send-$id") {
+            val sent = try {
+                OfficeClient.sendRoom(applicationContext, id, text)
+            } catch (t: Throwable) {
+                CrashCatcher.note(applicationContext, "방 상세 보내기", t)
+                OfficeClient.Sent(false, 0L, "보내지 못했습니다: " + t.javaClass.simpleName)
+            }
+            runOnUiThread {
+                synchronized(sending) { sending.remove(id) }
+                setSending(id, false)
+                if (sent.ok) {
+                    // 보내는 동안 주인이 새로 적은 글은 지우지 않는다.
+                    if (etDetailDraft.text?.toString() == text) etDetailDraft.setText("")
+                    roomCards[id]?.let { card ->
+                        if (card.etRoomDraft.text?.toString() == text) card.etRoomDraft.setText("")
+                    }
+                    toastLong("보냈습니다 · " + tvDetailName.text)
+                    if (activeRoomId == id) {
+                        lastDetailAt = 0L
+                        refreshDetail(force = true)
+                    }
+                } else {
+                    toastLong(sent.error ?: "보내지 못했습니다")
+                }
+            }
+        }
+    }
+
+    /** 이 방이 지금 보내는 중인가(방별 잠금). */
+    private fun isSending(roomId: String): Boolean = synchronized(sending) { sending.contains(roomId) }
+
+    /** 방 하나의 전송 중 표시 — 목록 카드와 대화방이 같은 방의 상태를 함께 보여 준다. */
+    private fun setSending(roomId: String, busy: Boolean) {
+        roomCards[roomId]?.let { card ->
+            card.btnRoomSend.isEnabled = !busy
+            card.btnRoomSend.text = if (busy) "…" else "보내기"
+            card.tvRoomState.text = if (busy) "보내는 중" else ""
+        }
+        if (activeRoomId == roomId) {
+            btnDetailSend.isEnabled = !busy
+            btnDetailSend.text = if (busy) "…" else "보내기"
+            if (busy) {
+                tvDetailState.text = "보내는 중"
+            } else if (tvDetailState.text?.toString() == "보내는 중") {
+                tvDetailState.text = ""
+            }
+        }
+    }
+
     /** 방 카드의 「보내기」 — 이 방의 초안만 보내고, 이 방만 전송 중으로 잠근다. */
     private fun sendRoom(card: RoomCard) {
         val text = card.etRoomDraft.text?.toString().orEmpty()
@@ -1707,11 +2042,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** 카드의 담당 업무 한 줄을 적는다(방별로 따로 저장). */
-    private fun editRoomTask(card: RoomCard) {
+    /** 카드의 담당 업무 한 줄을 적는다(방별로 따로 저장). 대화방 제목줄도 같은 자리다. */
+    private fun editRoomTask(roomId: String, label: String) {
         try {
             val input = EditText(this).apply {
-                setText(tasks.get(card.roomId))
+                setText(tasks.get(roomId))
                 hint = "예: 금콩 링콩 APK 빌드 확인"
                 setSingleLine(false)
                 maxLines = 3
@@ -1719,12 +2054,12 @@ class MainActivity : AppCompatActivity() {
                 textSize = 13f
             }
             AlertDialog.Builder(this)
-                .setTitle("담당 업무 · " + card.tvRoomName.text)
+                .setTitle("담당 업무 · " + label)
                 .setView(input)
                 .setPositiveButton("저장") { _, _ ->
-                    tasks.put(card.roomId, input.text?.toString().orEmpty().trim())
+                    tasks.put(roomId, input.text?.toString().orEmpty().trim())
                     persistTasks()
-                    card.tvRoomTask.text = WorkspaceText.taskText(tasks.get(card.roomId))
+                    showTask(roomId)
                 }
                 .setNegativeButton("취소", null)
                 .show()
@@ -1732,6 +2067,13 @@ class MainActivity : AppCompatActivity() {
             CrashCatcher.note(this, "담당 업무 고치기", t)
             toastLong("담당 업무를 열지 못했습니다")
         }
+    }
+
+    /** 담당 업무 한 줄을 카드와 대화방 양쪽에 반영한다. */
+    private fun showTask(roomId: String) {
+        val text = WorkspaceText.taskText(tasks.get(roomId))
+        roomCards[roomId]?.tvRoomTask?.text = text
+        if (activeRoomId == roomId) tvDetailTask.text = text
     }
 
     /**

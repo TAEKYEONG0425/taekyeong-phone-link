@@ -43,6 +43,28 @@ class WorkspaceTest {
     }
 
     @Test
+    fun `방이 하나면 넓어도 1열`() {
+        assertEquals(1, WorkspaceLayout.columnsFor(360, 1))
+        assertEquals(1, WorkspaceLayout.columnsFor(700, 1))
+        assertEquals(1, WorkspaceLayout.columnsFor(1280, 1))
+    }
+
+    @Test
+    fun `방이 둘 이상이면 너비 규칙 그대로`() {
+        assertEquals(1, WorkspaceLayout.columnsFor(360, 2))
+        assertEquals(2, WorkspaceLayout.columnsFor(700, 2))
+        assertEquals(2, WorkspaceLayout.columnsFor(999, 3))
+        assertEquals(3, WorkspaceLayout.columnsFor(1280, 3))
+        assertEquals(2, WorkspaceLayout.columnsFor(700, 0))
+    }
+
+    @Test
+    fun `방 하나는 1열에 담겨 화면 폭을 다 쓴다`() {
+        val columns = WorkspaceLayout.columnsFor(1280, 1)
+        assertEquals(listOf(listOf("only")), WorkspaceLayout.distribute(listOf("only"), columns))
+    }
+
+    @Test
     fun `1열이면 모든 방이 한 열에`() {
         val ids = listOf("a", "b", "c")
         assertEquals(listOf(ids), WorkspaceLayout.distribute(ids, 1))
@@ -128,6 +150,20 @@ class WorkspaceTest {
         val drafts = RoomDrafts()
         drafts.put("room-1", "글")
         assertEquals("글", drafts.get(" room-1 "))
+    }
+
+    @Test
+    fun `목록과 대화방이 같은 초안을 본다`() {
+        // 카드와 대화방은 같은 RoomDrafts 자리를 쓴다 — 어디서 쓰다 들어가거나
+        // 나가도 글이 유실되거나 다른 방과 섞이지 않는다.
+        val drafts = RoomDrafts()
+        drafts.put("roomA", "카드에서 쓴 글")
+        assertEquals("카드에서 쓴 글", drafts.get("roomA"))
+        drafts.put("roomA", "대화방에서 고친 글")
+        assertEquals("대화방에서 고친 글", drafts.get("roomA"))
+        drafts.clear("roomA")
+        assertEquals("", drafts.get("roomA"))
+        assertEquals("", drafts.get("roomB"))
     }
 
     // -------------------------------------------------------- 방별 쿨다운
