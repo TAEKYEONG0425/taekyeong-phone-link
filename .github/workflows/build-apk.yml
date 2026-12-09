@@ -5,6 +5,9 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -25,7 +28,41 @@ jobs:
           gradle-version: '8.7'
 
       - name: Build debug and release APK
-        run: gradle assembleDebug assembleRelease --no-daemon --stacktrace
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -o pipefail
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
+            if [ ! -s "$RUNNER_TEMP/release.jks" ]; then
+              echo "::error::KEYSTORE_BASE64 시크릿을 풀었지만 파일이 비어 있습니다."
+              exit 1
+            fi
+            export KEYSTORE_FILE="$RUNNER_TEMP/release.jks"
+            echo "KEYSTORE_FILE=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            echo "고정 키스토어를 $KEYSTORE_FILE 에 풀었습니다."
+          else
+            echo "::warning::KEYSTORE_BASE64 시크릿이 없어 release APK는 debug 키로 서명됩니다."
+          fi
+          gradle assembleDebug assembleRelease --no-daemon --stacktrace
+
+      - name: Verify APK signatures
+        if: always()
+        run: |
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          APKSIGNER=$(ls "$SDK"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)
+          if [ -z "$APKSIGNER" ]; then
+            exit 0
+          fi
+          for apk in app/build/outputs/apk/debug/*.apk app/build/outputs/apk/release/*.apk; do
+            [ -f "$apk" ] || continue
+            echo "== $apk"
+            "$APKSIGNER" verify --print-certs "$apk" \
+              | grep -E "Signer #1 certificate (DN|SHA-256)" || true
+          done
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
