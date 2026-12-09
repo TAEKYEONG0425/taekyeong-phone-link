@@ -368,8 +368,7 @@ class HomeHubRelayTest {
     }
 
     @Test
-    fun `모르는 대상도 말로 만들고 아무것도 없으면 화면에서 찾는다`() {
-        val light = HomeHubRelay.instruction(
+    fun `모르는 대상도 말로 만들고 아무것도 없으면 화면에서 찾는다`() {        val light = HomeHubRelay.instruction(
             command(target = "light.living_room", action = "turn_on")
         )
         assertTrue(light.contains("실행해"))
@@ -405,5 +404,158 @@ class HomeHubRelayTest {
         val clock = HomeHubRelay.clock(1_766_000_000_000L)
         assertTrue(Regex("""\d{2}:\d{2}""").matches(clock))
         assertTrue(HomeHubRelay.iso(1_766_000_000_000L).endsWith("Z"))
+    }
+
+    // ------------------------------------------- LG ThinQ · 앱 패키지 (v4.4.5)
+
+    @Test
+    fun `ThinQ는 어떤 이름으로 와도 LG ThinQ 앱 지시가 된다`() {
+        for (name in listOf("thinq", "lg_thinq", "thinq_relay", "THINQ", "LG_ThinQ")) {
+            val text = HomeHubRelay.instruction(
+                command(target = name, action = "", params = params("""{"text":"거실 불 켜 줘"}"""))
+            )
+            assertTrue("$name: $text", text.contains("LG ThinQ 앱에서"))
+            assertTrue("$name: $text", text.contains("거실 불 켜 줘"))
+            // 패키지를 아니 바로 열 수 있다.
+            assertTrue("$name: $text", text.contains("com.lgeha.nuts"))
+            assertTrue("$name: $text", text.contains("open_app"))
+        }
+    }
+
+    @Test
+    fun `ThinQ 대상은 com lgeha nuts 패키지로 풀린다`() {
+        assertEquals("com.lgeha.nuts", HomeHubRelay.targetPackage(command(target = "thinq")))
+        assertEquals("com.lgeha.nuts", HomeHubRelay.targetPackage(command(target = "lg_thinq")))
+        assertEquals("com.lgeha.nuts", HomeHubRelay.targetPackage(command(target = "thinq_relay")))
+        // 패키지를 모르는 대상은 null — 예전처럼 앱 이름으로 말한다.
+        assertNull(HomeHubRelay.targetPackage(command(target = "imaju")))
+        assertNull(HomeHubRelay.targetPackage(command(target = "")))
+    }
+
+    @Test
+    fun `홈허브가 보낸 packageName을 먼저 쓴다`() {
+        val cmd = command(
+            target = "light.living_room",
+            action = "turn_on",
+            params = params("""{"packageName":"com.lgeha.nuts","text":"거실 불 켜 줘"}""")
+        )
+        assertEquals("com.lgeha.nuts", cmd.packageName)
+        assertEquals("com.lgeha.nuts", HomeHubRelay.targetPackage(cmd))
+        val text = HomeHubRelay.instruction(cmd)
+        assertTrue(text.contains("com.lgeha.nuts"))
+        assertTrue(text.contains("open_app"))
+        assertTrue(text.contains("거실 불 켜 줘"))
+
+        // snake_case와 pkg도 받는다.
+        assertEquals(
+            "com.lgeha.nuts",
+            command(params = params("""{"package_name":"com.lgeha.nuts"}""")).packageName
+        )
+        assertEquals(
+            "com.lgeha.nuts",
+            command(params = params("""{"pkg":" com.lgeha.nuts "}""")).packageName
+        )
+    }
+
+    @Test
+    fun `패키지가 틀리면 없는 것으로 보고 앱 이름으로 말한다`() {
+        val cmd = command(target = "imaju", action = "status", params = params("""{"packageName":"홈브레인 열어"}"""))
+        assertNull(HomeHubRelay.targetPackage(cmd))
+        val text = HomeHubRelay.instruction(cmd)
+        assertTrue(text.contains("이마주"))
+        assertFalse(text.contains("open_app"))
+    }
+
+    @Test
+    fun `패키지 이름 형식 검사`() {
+        assertNull(HomeHubRelay.packageProblem("com.lgeha.nuts"))
+        assertNull(HomeHubRelay.packageProblem(" com.taekyeong.phonelink "))
+        assertNull(HomeHubRelay.packageProblem("a.b_c9"))
+        assertTrue(HomeHubRelay.packageProblem("")!!.contains("비어"))
+        assertTrue(HomeHubRelay.packageProblem("   ")!!.contains("비어"))
+        assertTrue(HomeHubRelay.packageProblem("com")!!.contains("형식"))
+        assertTrue(HomeHubRelay.packageProblem("com..lgeha")!!.contains("형식"))
+        assertTrue(HomeHubRelay.packageProblem("com.lgeha.nuts; reboot")!!.contains("형식"))
+        assertTrue(HomeHubRelay.packageProblem("../../etc/passwd")!!.contains("형식"))
+        assertTrue(HomeHubRelay.packageProblem("가전.앱")!!.contains("형식"))
+        assertTrue(HomeHubRelay.packageProblem("a".repeat(160) + ".b")!!.contains("너무"))
+    }
+
+    @Test
+    fun `open_app 과 launch_app 은 앱을 여는 동작이다`() {
+        assertTrue(HomeHubRelay.isOpenAction("open_app"))
+        assertTrue(HomeHubRelay.isOpenAction("LAUNCH_APP"))
+        assertFalse(HomeHubRelay.isOpenAction("turn_on"))
+        assertFalse(HomeHubRelay.isOpenAction(""))
+    }
+
+    @Test
+    fun `앱 열기 명령은 앱을 열라고만 말한다`() {
+        val text = HomeHubRelay.instruction(command(target = "thinq", action = "open_app"))
+        assertTrue(text.startsWith("LG ThinQ 앱을 open_app으로 열어 줘"))
+        assertTrue(text.contains("com.lgeha.nuts"))
+
+        // 패키지만 오고 이름을 모르는 대상은 패키지로 말한다.
+        val byPkg = HomeHubRelay.instruction(
+            command(target = "unknown.thing", action = "launch_app", params = params("""{"packageName":"com.lgeha.nuts"}"""))
+        )
+        assertTrue(byPkg.contains("com.lgeha.nuts"))
+        assertTrue(byPkg.contains("open_app"))
+    }
+
+    // ------------------------------------------- 결과 보고 ok (v4.4.5)
+
+    @Test
+    fun `말로 마무리해도 마지막 동작이 실패했으면 실패로 보고한다`() {
+        // 현장 증상: 앱이 없어 누르지 못했는데 모델이 "했어요"라고 마무리하면 ok:true가 갔다.
+        assertFalse(
+            HomeHubRelay.commandOk(
+                talkOnly = false, actionFailed = true, saidSomething = true, actionTook = false
+            )
+        )
+        assertTrue(
+            HomeHubRelay.commandOk(
+                talkOnly = false, actionFailed = false, saidSomething = true, actionTook = true
+            )
+        )
+    }
+
+    @Test
+    fun `중단과 빈 마무리는 성공이 아니다`() {
+        assertFalse(
+            HomeHubRelay.commandOk(
+                talkOnly = false, actionFailed = false, saidSomething = true,
+                actionTook = true, stopped = true
+            )
+        )
+        // 아무 말도 없이, 아무것도 하지 않고 끝난 턴
+        assertFalse(
+            HomeHubRelay.commandOk(
+                talkOnly = false, actionFailed = false, saidSomething = false, actionTook = false
+            )
+        )
+    }
+
+    @Test
+    fun `상태 질문에 말로 답한 턴은 성공이다`() {
+        assertTrue(
+            HomeHubRelay.commandOk(
+                talkOnly = true, actionFailed = false, saidSomething = true, actionTook = false
+            )
+        )
+        // 동작 없이 읽기만 하고 말로 알린 턴도 성공이다.
+        assertTrue(
+            HomeHubRelay.commandOk(
+                talkOnly = false, actionFailed = false, saidSomething = true, actionTook = false
+            )
+        )
+    }
+
+    @Test
+    fun `ThinQ 문 잠금 동작은 여전히 안전 가드에 걸린다`() {
+        // ThinQ는 가전 앱이지만 문 잠금·해제까지 다루므로, 동작 기준 가드는 그대로다.
+        val unlock = command(target = "thinq", action = "unlock")
+        assertEquals(HomeHubRelay.SENSITIVE_MESSAGE, HomeHubRelay.refusal(unlock))
+        assertNull(HomeHubRelay.refusal(command(target = "thinq", action = "")))
     }
 }

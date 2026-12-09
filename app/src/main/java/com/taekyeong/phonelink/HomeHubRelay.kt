@@ -63,6 +63,20 @@ object HomeHubRelay {
                 val text = params.optString("text", "").trim()
                 return text.ifEmpty { params.optString("speech", "").trim() }
             }
+
+        /**
+         * 홈허브가 함께 보낸 앱 패키지 (v4.4.5).
+         *
+         * 홈허브는 앱 이름만 알고 있었기 때문에 릴레이가 "○○ 앱에서 …"라고 말한 뒤
+         * 화면에서 그 앱을 찾아 헤매야 했다. `params.packageName`(예: `com.lgeha.nuts`)이
+         * 오면 링콩이 그 앱을 바로 띄우고 시작한다. 이름은 `packageName`·`package_name`·
+         * `pkg` 순으로 받는다(홈허브는 camelCase로 보낸다).
+         */
+        val packageName: String
+            get() = params.optString("packageName", "")
+                .ifEmpty { params.optString("package_name", "") }
+                .ifEmpty { params.optString("pkg", "") }
+                .trim()
     }
 
     /** `GET /api/relay/pending` 한 번의 결과. [error]가 있으면 나머지는 비어 있다. */
@@ -253,8 +267,38 @@ object HomeHubRelay {
     // --------------------------------------------------------------- 결과
 
     /**
+     * 이번 실행을 성공으로 보고해도 되는가 (v4.4.5).
+     *
+     * 홈허브는 `POST /api/relay/result`의 `ok`로 기기 타일을 고치고 오피스 기록에
+     * 남긴다. 그런데 모델이 말로 마무리하면 언제나 성공으로 보고되던 탓에, 누름이
+     * 실패했거나 명령이 중간에 멈춰도 홈허브에는 `ok:true`가 갔다 — 현장에서 확인된
+     * 증상이다. 규칙은 이렇다.
+     *
+     * - 중단됐으면([stopped]) 실패. 이유는 부르는 쪽이 따로 붙인다.
+     * - 말로만 답하는 턴([talkOnly])은 그 자체가 답이라 성공.
+     * - 마지막 **동작**이 실패했으면([actionFailed]) 실패.
+     * - 그 밖에는, 말이든 동작이든 무엇인가 남았을 때만([saidSomething]·[actionTook])
+     *   성공 — 아무 말도 없이 조용히 끝난 턴은 성공이 아니다.
+     */
+    fun commandOk(
+        talkOnly: Boolean,
+        actionFailed: Boolean,
+        saidSomething: Boolean,
+        actionTook: Boolean,
+        stopped: Boolean = false
+    ): Boolean {
+        if (stopped) return false
+        if (talkOnly) return true
+        if (actionFailed) return false
+        return saidSomething || actionTook
+    }
+
+    /**
      * `POST /api/relay/result`의 본문. 홈허브는 `id`가 없으면 400, 큐에 없는 id면
      * 404로 답하므로 id는 그대로 옮긴다. `state`는 기기 타일을 바로 고치는 값이다.
+     *
+     * 실패(`ok:false`)에는 [HomeHubRelay.commandOk]가 정한 이유가 message로 함께
+     * 간다 — "실패했는데 무엇이 실패했는지 모르는" 결과를 보내지 않는다.
      */
     fun resultBody(id: String, ok: Boolean, message: String, state: JSONObject?): String {
         val body = JSONObject()
@@ -303,6 +347,59 @@ object HomeHubRelay {
 
     private val AGENTS = setOf("homebrain", "imaju", "knocktown", "nocktown")
 
+    // ------------------------------------------------------- 앱 패키지 (v4.4.5)
+
+    /**
+     * 홈허브 대상 이름 → 앱 패키지. 지금은 확인된 것만 적는다.
+     *
+     * 무신사·쿠팡 같은 쇼핑 앱이 아니라 **집 안 조작 대상**만 둔다. LG ThinQ는
+     * 가전(TV·조명·난방)을 한 앱에서 다루므로 홈허브가 `thinq`·`lg_thinq`·
+     * `thinq_relay` 어느 이름으로 보내도 같은 패키지를 연다.
+     */
+    private val APP_PACKAGES = mapOf(
+        "thinq" to "com.lgeha.nuts",
+        "lg_thinq" to "com.lgeha.nuts",
+        "thinq_relay" to "com.lgeha.nuts"
+    )
+
+    /** 앱을 여는 것만 시키는 동작 이름. 이때는 "앱에서 …해 줘"가 아니라 "앱을 열어 줘". */
+    private val OPEN_ACTIONS = setOf("open_app", "launch_app")
+
+    fun isOpenAction(action: String): Boolean =
+        action.trim().lowercase(Locale.US) in OPEN_ACTIONS
+
+    /**
+     * 패키지 이름의 형식 검사. 문제가 없으면 null.
+     *
+     * 홈허브가 보낸 문자열이 그대로 `getLaunchIntentForPackage`로 들어가므로, 앱
+     * 이름답지 않은 것(명령·공백·경로·너무 긴 값)은 여기서 막는다. 설치 여부는
+     * 기기에서만 알 수 있으니 [AppLauncher]가 확인한다.
+     */
+    fun packageProblem(pkg: String): String? {
+        val p = pkg.trim()
+        if (p.isEmpty()) return "앱 패키지 이름이 비어 있습니다."
+        if (p.length > 150) return "앱 패키지 이름이 너무 깁니다."
+        if (!PACKAGE_PATTERN.matches(p)) {
+            return "앱 패키지 이름의 형식이 맞지 않습니다. 예: com.lgeha.nuts"
+        }
+        return null
+    }
+
+    private val PACKAGE_PATTERN = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$")
+
+    /**
+     * 이 명령이 열어야 할 앱 패키지. 없으면 null.
+     *
+     * 1순위는 홈허브가 함께 보낸 [Command.packageName], 2순위는 대상 이름의
+     * [APP_PACKAGES] 매핑이다. 형식이 틀린 값은 없는 것으로 본다(그때는 예전처럼
+     * 앱 이름으로 말하고 화면에서 찾는다).
+     */
+    fun targetPackage(command: Command): String? {
+        val direct = command.packageName
+        if (direct.isNotEmpty() && packageProblem(direct) == null) return direct
+        return APP_PACKAGES[command.resolvedTarget.lowercase(Locale.US).trim()]
+    }
+
     // --------------------------------------------------------------- 지시문
 
     /**
@@ -312,16 +409,24 @@ object HomeHubRelay {
      * 홈허브에는 앱 패키지가 없다. 그래서 "○○ 앱에서 …"처럼 앱 이름으로 말하고,
      * 앱이 없거나 열리지 않으면 지금 화면에서 할 수 있는 만큼 하라고 덧붙인다 —
      * 명령이 조용히 사라지는 것보다, 못 했다는 결과가 홈허브로 돌아가는 편이 낫다.
+     *
+     * v4.4.5부터는 홈허브가 `params.packageName`(예: `com.lgeha.nuts`)을 함께 보낼 수
+     * 있고, 알려진 대상(`thinq`·`lg_thinq`·`thinq_relay`)은 [APP_PACKAGES]로 패키지를
+     * 안다. 그때는 문장에 패키지를 넣어 "앱이 안 떠 있으면 open_app으로 먼저 열어"라고
+     * 말한다 — 지금 앞에 링콩 화면(홈허브 탭)이 있어도 릴레이가 막히지 않는 길이다.
      */
     fun instruction(command: Command): String {
         val target = command.resolvedTarget.lowercase(Locale.US)
         val said = command.said
         val app = APP_NAMES[target]
+        val pkg = targetPackage(command)
+        val label = app ?: pkg
         val body: String = when {
             target == "vehicle.primary" || target == "bluelink" || target == "블루링크" ->
                 vehicleInstruction(command)
             target in AGENTS -> agentInstruction(app ?: "홈허브 에이전트", command.action, said)
-            app != null -> appSay(app, command.action, said)
+            label != null && isOpenAction(command.action) -> openInstruction(label, pkg)
+            label != null -> appSay(label, command.action, said, pkg)
             else -> {
                 val what = said.ifEmpty {
                     listOf(command.action, target).filter { it.isNotBlank() }.joinToString(" ")
@@ -361,7 +466,7 @@ object HomeHubRelay {
         return "$app 앱을 열어서 $ask. 앱이 없으면 지금 화면에서 찾아서 해 줘."
     }
 
-    private fun appSay(app: String, action: String, said: String): String {
+    private fun appSay(app: String, action: String, said: String, pkg: String?): String {
         val act = action.lowercase(Locale.US)
         val what = if (said.isNotEmpty()) {
             "「$said」"
@@ -371,7 +476,24 @@ object HomeHubRelay {
             "" -> "열어 줘"
             else -> "$act 해 줘"
         }
-        return "$app 앱에서 $what. 앱이 없으면 지금 화면에서 찾아서 해 줘."
+        val head = "$app 앱에서 $what."
+        // 패키지를 알면 open_app으로 바로 띄우게 한다 — 지금 링콩 화면(홈허브 탭)이
+        // 앞에 있어도 릴레이가 막히지 않는 길이 이것이다.
+        return if (pkg != null) {
+            "$head 앱이 안 떠 있으면 open_app으로 패키지 $pkg 를 먼저 열어(지금 링콩 화면이 앞에 있어도 돼). " +
+                "앱이 없으면 지금 화면에서 찾아서 해 줘."
+        } else {
+            "$head 앱이 없으면 지금 화면에서 찾아서 해 줘."
+        }
+    }
+
+    /** 앱을 여는 것만 시키는 명령(`open_app`/`launch_app`). */
+    private fun openInstruction(label: String, pkg: String?): String = when {
+        pkg != null && label != pkg ->
+            "$label 앱을 open_app으로 열어 줘(패키지 $pkg). 열리면 무엇이 보이는지 한 줄로 알려 줘."
+        pkg != null ->
+            "패키지 $pkg 앱을 open_app으로 열어 줘. 열리면 무엇이 보이는지 한 줄로 알려 줘."
+        else -> "$label 앱을 열어 줘. 앱이 없으면 지금 화면에서 찾아서 해 줘."
     }
 
     private val APP_NAMES = mapOf(
@@ -381,7 +503,11 @@ object HomeHubRelay {
         "homebrain" to "홈브레인",
         "imaju" to "이마주",
         "knocktown" to "노크타운",
-        "nocktown" to "노크타운"
+        "nocktown" to "노크타운",
+        // LG ThinQ (가전: TV·조명·난방). 홈허브는 이 셋 중 아무 이름으로 보낸다.
+        "thinq" to "LG ThinQ",
+        "lg_thinq" to "LG ThinQ",
+        "thinq_relay" to "LG ThinQ"
     )
 
     // --------------------------------------------------------- 처리한 명령 기억

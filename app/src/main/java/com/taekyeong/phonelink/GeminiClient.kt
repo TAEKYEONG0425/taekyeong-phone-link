@@ -56,7 +56,8 @@ object GeminiClient {
         ctx: Context,
         systemText: String,
         history: List<JSONObject>,
-        disableTools: Boolean = false
+        disableTools: Boolean = false,
+        forRelay: Boolean = false
     ): Response {
         val key = Prefs.apiKey(ctx)
         if (key.isBlank()) return Response(null, "API 키가 없습니다. 설정에서 입력해 주세요.")
@@ -72,11 +73,11 @@ object GeminiClient {
         var lastCode = 0
         for (model in chain) {
             var thinking = if (Prefs.thinkingOk(ctx)) thinkingModeFor(model) else THINK_NONE
-            var call = callModel(key, model, systemText, history, thinking, disableTools)
+            var call = callModel(key, model, systemText, history, thinking, disableTools, forRelay = forRelay)
             // A model that refuses thinkingConfig answers 400; the same request
             // without it is retried once and the refusal is remembered.
             if (call.code == 400 && thinking != THINK_NONE) {
-                val plain = callModel(key, model, systemText, history, THINK_NONE, disableTools)
+                val plain = callModel(key, model, systemText, history, THINK_NONE, disableTools, forRelay = forRelay)
                 if (plain.error == null) {
                     Prefs.setThinkingOk(ctx, false)
                     thinking = THINK_NONE
@@ -151,6 +152,7 @@ object GeminiClient {
         history: List<JSONObject>,
         thinking: Int,
         disableTools: Boolean,
+        forRelay: Boolean = false,
         omitTools: Boolean = false
     ): Call {
         val url = "$BASE/models/" + Uri.encode(model) + ":generateContent?key=" + Uri.encode(key)
@@ -162,7 +164,7 @@ object GeminiClient {
             JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemText)))
         )
         if (!omitTools) {
-            body.put("tools", JSONArray().put(JSONObject().put("functionDeclarations", Tools.declarations())))
+            body.put("tools", JSONArray().put(JSONObject().put("functionDeclarations", Tools.declarations(forRelay))))
         }
         if (disableTools && !omitTools) {
             // A plain question turn. The declarations stay so the request shape
