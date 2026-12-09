@@ -70,8 +70,9 @@ object HomeHubRelayClient {
     }
 
     @Volatile
-    private var running = false
+    private var started = false
 
+    /** 이 스레드는 접근성 서비스보다 오래 산다 — 서비스가 다시 붙으면 그대로 이어 쓴다. */
     @Volatile
     private var service: PhoneLinkAccessibilityService? = null
 
@@ -83,27 +84,40 @@ object HomeHubRelayClient {
 
     // ------------------------------------------------------------- 수명
 
-    /** 접근성 서비스가 붙을 때 한 번. 이미 돌고 있으면 서비스 참조만 새로 잡는다. */
+    /**
+     * 접근성 서비스가 붙을 때 부른다.
+     *
+     * 폴링 스레드는 **서비스보다 오래 산다**: 서비스가 꺼졌다 다시 붙는 일(설정에서
+     * 껐다 켜기·프로세스 유지)에 스레드를 새로 만들면, 예전 스레드가 잠자기에서
+     * 깨어 두 개가 같이 돌 수 있다 — 같은 명령을 두 번 가져가려는 경쟁이 생긴다.
+     * 그래서 살아 있는 스레드가 있으면 서비스 참조만 갈아 끼우고 그대로 쓴다.
+     */
     fun start(svc: PhoneLinkAccessibilityService) {
         service = svc
-        if (running) return
-        running = true
+        started = true
+        if (worker?.isAlive == true) return
         worker = Bg.start("homehub-relay") { loop() }
     }
 
-    /** 서비스가 사라질 때. 스레드는 다음 잠자기에서 스스로 끝난다. */
+    /**
+     * 서비스가 사라질 때. 스레드는 남겨 둔다(다음 [start]가 이어 쓴다) — 다만
+     * 실행·수신은 [alive]가 거짓이므로 곷바로 멈춘다.
+     */
     fun stop() {
-        running = false
         service = null
-        worker = null
     }
 
-    fun isRunning(): Boolean = running
+    /** 지금 명령을 가져가도 되는 상태인가 — 스레드·서비스·설정 모두. */
+    fun isRunning(): Boolean = alive()
 
     // ------------------------------------------------------------- 루프
 
+    /** 접근성 서비스가 살아 있는가 — 이 스레드는 그 서비스가 만든 것이다. */
+    private fun alive(): Boolean =
+        started && service != null && PhoneLinkAccessibilityService.instance != null
+
     private fun loop() {
-        while (running) {
+        while (true) {
             var wait = IDLE_MS
             try {
                 val svc = service
@@ -159,7 +173,7 @@ object HomeHubRelayClient {
         var failed = 0
         var repeated = 0
         for (command in pending.commands.take(HomeHubRelay.MAX_PER_TICK)) {
-            if (!running) break
+            if (!alive()) break
             // 같은 id가 다시 왔다면 이미 실행한 명령이다 — 다시 실행하지 않고, 그때
             // 남긴 결과만 다시 보고한다(홈허브 큐에서도 그때 빠진다).
             val already = HomeHubRelay.recent.get(command.id)
@@ -249,7 +263,7 @@ object HomeHubRelayClient {
     private fun waitUntilIdle(): Boolean {
         val deadline = System.currentTimeMillis() + IDLE_WAIT_MS
         while (System.currentTimeMillis() < deadline) {
-            if (!running) return false
+            if (!alive()) return false
             if (!AgentEngine.isRunning()) return true
             try {
                 Thread.sleep(500L)
