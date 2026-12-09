@@ -8,11 +8,17 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowManager
@@ -73,6 +79,37 @@ class OverlayController(private val svc: AccessibilityService) {
     private var bubble: FrameLayout? = null
     private var petWeb: WebView? = null
     private var petParams: WindowManager.LayoutParams? = null
+
+    // ---------------------------------------------------- 펫 제스처 (v4.2.0)
+
+    /** 톡·꾹·끌기를 가르는 상태 기계 ([PetDrag], 순수 Kotlin · 테스트 대상). */
+    private val petDrag = PetDrag(
+        longPressMs = ViewConfiguration.getLongPressTimeout().toLong(),
+        slopPx = ViewConfiguration.get(ctx).scaledTouchSlop.toFloat()
+    )
+
+    /** 누르기 시작한 순간 펫 창이 있던 자리 — 끌 때 여기에 손가락 이동량을 더한다. */
+    private var petGrabX = 0
+    private var petGrabY = 0
+
+    /** 지금 손가락이 펫을 들고 있는가(이동 모드). */
+    private var petHeld = false
+
+    /** 롱프레스 타이머의 주인. 취소는 언제나 이 뷰 기준으로 한다. */
+    private var petPressView: View? = null
+
+    /**
+     * 꾹 누르기 타이머. 이 시간이 지나도록 손가락이 slop 안쪽에 있으면 이동
+     * 모드로 바꾸고 짧게 울린다. 손가락이 먼저 움직이면(ACTION_MOVE에서) 취소된다.
+     */
+    private val petPress = Runnable { beginPetHold() }
+
+    /**
+     * 움직이는 중인 글라이드에 붙는 번호. 새 글라이드나 손가락이 들어오면
+     * 올라가고, 옛 글라이드는 자기 번호가 달라진 것을 보고 스스로 멈춘다 —
+     * 산책 중인 펫을 잡았을 때 두 힘이 창 위치를 다투지 않게.
+     */
+    private var glideSeq = 0
 
     private var toastView: LinearLayout? = null
     private var toastParams: WindowManager.LayoutParams? = null
@@ -217,6 +254,7 @@ class OverlayController(private val svc: AccessibilityService) {
                 stopPolling()
                 main.removeCallbacks(roomWatch)
                 main.removeCallbacks(roam)
+                main.removeCallbacks(petPress)
                 main.removeCallbacks(touchSafety)
                 main.removeCallbacks(progressClear)
                 main.removeCallbacks(toastFade)
@@ -478,6 +516,10 @@ class OverlayController(private val svc: AccessibilityService) {
             try {
             if (!on) {
                 main.removeCallbacks(roam)
+                main.removeCallbacks(petPress)
+                petDrag.cancel()
+                petHeld = false
+                petPressView = null
                 removeView(toastView)
                 toastView = null
                 removeView(bubble)
@@ -596,8 +638,10 @@ class OverlayController(private val svc: AccessibilityService) {
                 PixelFormat.TRANSLUCENT
             )
             lp.gravity = Gravity.TOP or Gravity.START
-            lp.x = dp(8)
-            lp.y = (screenHeight() * 0.62f).toInt()
+            // 주인이 마지막에 놓아둔 자리 — 없으면 화면 아래 왼쪽(v4.0부터의 자리).
+            val home = petHome(size)
+            lp.x = home.x
+            lp.y = home.y
             petParams = lp
             attachPetTouch(host)
             // The WebView fills the pet, so it is the child that actually
@@ -627,68 +671,191 @@ class OverlayController(private val svc: AccessibilityService) {
     }
 
     /**
-     * Drag, tap and press on the pet.
+     * 톡 누르기·꾹 눌러 옮기기를 읽는 리스너 (v4.2.0).
      *
-     * The listener may sit on the WebView or the picture that fills the pet,
-     * but a drag moves the *window*: [moveView] is given the window root
-     * (`bubble`) together with the window's own params (`petParams`). Passing
-     * the touched child there — which is what v4.0.0~v4.0.1 did — put
-     * WindowManager.LayoutParams on a FrameLayout child, and the very next
-     * measure pass killed the process with the ClassCastException the black box
-     * recorded.
+     * 어느 뷰에 붙든(WebView 또는 그림) 손가락이 실제로 닿는 곳은 자식이고,
+     * 움직이는 것은 언제나 창 루트다: [moveView]에 창 루트(`bubble`)와 창의
+     * params(`petParams`)만 건넨다. 자식에게 그 params를 넘기면 v4.0.0~v4.0.1의
+     * ClassCastException이 돌아온다.
+     *
+     * - DOWN: 아직 아무것도 정하지 않는다([PetDrag.down]). 롱프레스 타이머를 건다.
+     * - 타이머가 울리면: slop 안쪽이면 진동과 함께 이동 모드([beginPetHold]).
+     * - MOVE: 이동 모드일 때만 손가락 이동량을 창 좌표에 더하고, 화면 안으로
+     *   가둔([PetPlacement.clamp]) 뒤 창을 옮긴다.
+     * - UP: TAP이면 채팅을 열고, DRAGGED면 자리를 저장하고 채팅은 열지 않는다.
      */
     private fun attachPetTouch(v: View) {
-        var downRawX = 0f
-        var downRawY = 0f
-        var startX = 0
-        var startY = 0
-        var moved = false
-
         v.setOnTouchListener { _, event ->
             val lp = petParams
             val win = bubble
             if (lp == null || win == null) return@setOnTouchListener false
-            when (event.action) {
+            when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    downRawX = event.rawX
-                    downRawY = event.rawY
-                    startX = lp.x
-                    startY = lp.y
-                    moved = false
+                    petDrag.down(event.rawX, event.rawY, SystemClock.uptimeMillis())
+                    petGrabX = lp.x
+                    petGrabY = lp.y
+                    petHeld = false
+                    petPressView = v
+                    // 산책·글라이드 중이어도 잡은 순간부터는 손이 주인이 된다.
+                    glideSeq++
+                    main.removeCallbacks(petPress)
+                    main.postDelayed(petPress, petDrag.longPressMs)
                     v.alpha = 0.94f
                     true
                 }
 
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = event.rawX - downRawX
-                    val dy = event.rawY - downRawY
-                    if (Math.abs(dx) > dp(6) || Math.abs(dy) > dp(6)) moved = true
-                    lp.x = startX + dx.toInt()
-                    lp.y = startY + dy.toInt()
-                    // The window moves; the child that took the finger does not.
-                    moveView(win, lp)
-                    // The eyes follow the finger.
-                    val cx = petSize / 2f
-                    val cy = petSize / 2f
-                    petLook(((event.rawX - lp.x) - cx) / cx, ((event.rawY - lp.y) - cy) / cy)
+                    val m = petDrag.move(event.rawX, event.rawY)
+                    if (m.moving) {
+                        if (!petHeld) {
+                            // slop을 넘겨 바로 끄는 손: 롱프레스를 더 기다리지 않는다.
+                            petHeld = true
+                            main.removeCallbacks(petPress)
+                            main.removeCallbacks(roam)
+                        }
+                        val spot = PetPlacement.clamp(
+                            petGrabX + m.dx.toInt(),
+                            petGrabY + m.dy.toInt(),
+                            petSize,
+                            screenWidth(),
+                            screenHeight(),
+                            statusBarHeight(),
+                            navBarHeight()
+                        )
+                        lp.x = spot.x
+                        lp.y = spot.y
+                        // The window moves; the child that took the finger does not.
+                        moveView(win, lp)
+                        // The eyes follow the finger.
+                        val cx = petSize / 2f
+                        val cy = petSize / 2f
+                        petLook(((event.rawX - lp.x) - cx) / cx, ((event.rawY - lp.y) - cy) / cy)
+                    }
                     true
                 }
 
                 MotionEvent.ACTION_UP -> {
+                    main.removeCallbacks(petPress)
                     v.alpha = 1f
                     petLook(0f, 0f)
-                    if (!moved) openPanel()
-                    else scheduleRoam(4_000L)
+                    val release = petDrag.up()
+                    val moved = lp.x != petGrabX || lp.y != petGrabY
+                    petHeld = false
+                    petPressView = null
+                    when (release) {
+                        PetDrag.Release.TAP -> openPanel()
+                        // 옮겼을 때만 기억한다: 제자리에서 꾹 눌렀다 뗀 것은 취소다.
+                        PetDrag.Release.DRAGGED ->
+                            if (moved) rememberPetSpot(lp) else scheduleRoam(4_000L)
+                        PetDrag.Release.NONE -> scheduleRoam(4_000L)
+                    }
                     true
                 }
 
                 MotionEvent.ACTION_CANCEL -> {
+                    main.removeCallbacks(petPress)
+                    petDrag.cancel()
+                    petHeld = false
+                    petPressView = null
                     v.alpha = 1f
+                    scheduleRoam(4_000L)
                     true
                 }
 
-                else -> false
+                // 제스처가 진행 중이면 나머지 손가락·포인터 이벤트도 계속 받는다.
+                else -> petDrag.phase != PetDrag.Phase.IDLE
             }
+        }
+    }
+
+    /**
+     * 주인이 끌어다 놓은 자리를 기억한다. 다음에 펫을 띄울 때([petHome]) 그 자리에
+     * 뜨고, 산책([roam])은 이 자리를 건드리지 않는다.
+     */
+    private fun rememberPetSpot(lp: WindowManager.LayoutParams) {
+        try {
+            Prefs.setPetSpot(ctx, lp.x, lp.y)
+            Prefs.setPetPinned(ctx, true)
+            toast("여기에 둘게요 · 설정에서 「산책」을 다시 켜면 돌아다닙니다")
+        } catch (t: Throwable) {
+            CrashCatcher.note(ctx, "펫 자리 저장", t)
+        }
+    }
+
+    /**
+     * 펫이 나타날 자리: 주인이 마지막으로 놓아둔 곳(이 화면 기준으로 다시 가둔
+     * 값) — 없으면 예전처럼 화면 아래쪽 왼편.
+     */
+    private fun petHome(size: Int): PetPlacement.Spot {
+        val saved = PetPlacement.restore(
+            Prefs.petSpotX(ctx),
+            Prefs.petSpotY(ctx),
+            size,
+            screenWidth(),
+            screenHeight(),
+            statusBarHeight(),
+            navBarHeight()
+        )
+        if (saved != null) return saved
+        return PetPlacement.clamp(
+            dp(8),
+            (screenHeight() * 0.62f).toInt(),
+            size,
+            screenWidth(),
+            screenHeight(),
+            statusBarHeight(),
+            navBarHeight()
+        )
+    }
+
+    /**
+     * 롱프레스가 찼다: 손가락이 아직 slop 안쪽이면 펫을 손에 쥔 것으로 바꾸고
+     * 짧게 울린다. 여기서부터 ACTION_MOVE가 창을 옮긴다.
+     *
+     * `postDelayed`는 밀리초 단위라 타이머가 `longPressMs`보다 **한두 밀리초
+     * 일찍** 울릴 수 있다. 그때 그냥 돌아가면 꾹 누른 손이 한 번에 이동 모드로
+     * 가지 못하고, 주인은 펫이 잡히지 않는다고 느낀다. 아직 누르고 있는 중이면
+     * 조금 있다 한 번 더 부른다(움직여서 이미 이동 모드가 됐으면 위상이 달라 재시도가 없다).
+     */
+    private fun beginPetHold() {
+        val host = bubble ?: return
+        if (petDrag.longPress(SystemClock.uptimeMillis())) {
+            petHeld = true
+            // 잡은 펫은 산책을 멈춘다(손을 떼면 아래에서 다시 정한다).
+            main.removeCallbacks(roam)
+            haptic(petPressView ?: host)
+            return
+        }
+        if (petDrag.phase == PetDrag.Phase.PRESS && bubble != null) {
+            main.removeCallbacks(petPress)
+            main.postDelayed(petPress, 20L)
+        }
+    }
+
+    /**
+     * 꾹 눌러 잡았다는 것을 손으로 먼저 알린다.
+     *
+     * [View.performHapticFeedback]은 기기 설정(진동 꺼짐·무음 모드)에 따라 조용히
+     * false를 돌려줄 수 있다. 그때는 진동기로 짧게 한 번 더 친다 — 잡았다는 감이
+     * 없으면 주인은 펫이 안 잡힌 줄 알고 계속 톡톡 누르게 된다.
+     */
+    private fun haptic(v: View) {
+        try {
+            v.isHapticFeedbackEnabled = true
+            if (v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)) return
+        } catch (t: Throwable) {
+            CrashCatcher.note(ctx, "펫 햅틱", t)
+        }
+        try {
+            val vib = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                (ctx.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)
+                    ?.defaultVibrator
+            } else {
+                ctx.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+            vib?.vibrate(VibrationEffect.createOneShot(35, VibrationEffect.DEFAULT_AMPLITUDE))
+        } catch (t: Throwable) {
+            // 진동이 막힌 기기 — 알림 없이 넘어간다
         }
     }
 
@@ -741,7 +908,7 @@ class OverlayController(private val svc: AccessibilityService) {
     fun petWorkAt(x: Int, y: Int) {
         main.post {
             if (petWeb == null) return@post
-            if (panel == null && Prefs.petWalk(ctx)) {
+            if (panel == null && Prefs.petWalk(ctx) && !Prefs.petPinned(ctx)) {
                 val size = petSize
                 val left = (x - size * 0.78f).toInt().coerceIn(0, screenWidth() - size)
                 val top = (y - size * 0.9f).toInt().coerceIn(statusBarHeight(), screenHeight() - size - navBarHeight())
@@ -756,7 +923,13 @@ class OverlayController(private val svc: AccessibilityService) {
     private val roam = object : Runnable {
         override fun run() {
             if (bubble == null) return
-            if (!screenOn || panel != null || !Prefs.petWalk(ctx) || petState != "idle") {
+            if (!screenOn || panel != null || !Prefs.petWalk(ctx) || petState != "idle" || petHeld) {
+                scheduleRoam(6_000L)
+                return
+            }
+            // 주인이 끌어다 놓은 자리는 산책이 건드리지 않는다 — 옮겨 놓은 자리에
+            // 그대로 있는 것이 그 손짓의 뜻이다. 산책을 다시 켜면(설정) 풀린다.
+            if (Prefs.petPinned(ctx)) {
                 scheduleRoam(6_000L)
                 return
             }
@@ -807,14 +980,17 @@ class OverlayController(private val svc: AccessibilityService) {
         if (fromX == targetX && fromY == targetY) return
         val steps = (durationMs / 16L).coerceAtLeast(1L)
         var i = 0L
+        // A newer glide or a finger on the pet takes over: this one stops at once.
+        val seq = ++glideSeq
         val tick = object : Runnable {
             override fun run() {
+                if (seq != glideSeq) return
                 i++
                 val k = i.toFloat() / steps
                 val e = 1f - (1f - k) * (1f - k)
                 lp.x = (fromX + (targetX - fromX) * e).toInt()
                 lp.y = (fromY + (targetY - fromY) * e).toInt()
-                if (bubble !== host) return
+                if (bubble !== host || seq != glideSeq) return
                 try {
                     if (!host.isAttachedToWindow) return
                     wm.updateViewLayout(host, lp)
@@ -1225,7 +1401,8 @@ class OverlayController(private val svc: AccessibilityService) {
             // covers a bubble or the input row.
             root.post {
                 val ph = root.height
-                if (bubble != null) {
+                // 주인이 놓아둔 자리는 채팅창이 밀지 않는다(패널이 펫 위에 그려진다).
+                if (bubble != null && !Prefs.petPinned(ctx)) {
                     val want = (wlp.y + ph + dp(10))
                         .coerceAtMost(screenHeight() - petSize - navBarHeight() - dp(8))
                     glideTo(dp(10), want, 260L)

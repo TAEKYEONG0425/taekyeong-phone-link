@@ -466,6 +466,16 @@
                 android:textColor="#0F172A"
                 android:textSize="13sp" />
 
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:paddingTop="4dp"
+                android:text="펫을 톡 누르면 채팅 · 꾹 눌러 끌면 그 자리에 둡니다 (놓아둔 자리에서는 산책하지 않고, 이 스위치를 다시 켜면 산책이 돌아옵니다)"
+                android:textColor="#64748B"
+                android:textSize="11sp" />
+
             <Switch
                 android:id="@+id/swPetWeb"
                 android:layout_width="match_parent"
@@ -476,6 +486,27 @@
                 android:text="루미 3D (웹뷰) — 끄면 그림 펫으로 조용히"
                 android:textColor="#0F172A"
                 android:textSize="13sp" />
+
+            <Switch
+                android:id="@+id/swWake"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:background="@drawable/bg_card"
+                android:padding="12dp"
+                android:text="@string/wake_toggle"
+                android:textColor="#0F172A"
+                android:textSize="13sp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:text="켜면 「금콩아」라고 부를 때마다 바로 명령을 받습니다. 마이크는 이 스위치가 켜져 있는 동안만 열리고, 상시 알림의 「끄기」로 언제든 닫을 수 있습니다."
+                android:textColor="#64748B"
+                android:textSize="11sp" />
 
             <LinearLayout
                 android:layout_width="match_parent"

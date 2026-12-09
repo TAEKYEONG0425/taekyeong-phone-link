@@ -23,4 +23,19 @@
     <string name="office_link_hint">비서실 주소 또는 방 링크 (붙이면 방 코드·열쇠 자동)</string>
     <string name="office_key_hint">방 주인 열쇠 48자(hex) · amk_… · 초대링크(#k=…)</string>
     <string name="office_room_hint">방 코드</string>
+
+    <!-- 홈 화면 위젯 -->
+    <string name="widget_label">링콩 위젯</string>
+    <string name="widget_description">링콩 상태와 최근 한 줄을 홈 화면에서 보고, 🎤로 바로 말합니다.</string>
+    <string name="widget_slot_empty">아직 요약이 없습니다 · AI에게 말을 걸어 보세요</string>
+    <string name="widget_title">링콩</string>
+    <string name="widget_status_default">대기 중</string>
+    <string name="widget_hint_default">🎤를 누르면 바로 듣습니다</string>
+    <string name="widget_voice">🎤 음성명령</string>
+    <string name="widget_refresh">🔄 새로고침</string>
+    <string name="widget_open">앱 열기</string>
+
+    <!-- 「금콩아」 호출어 대기 -->
+    <string name="wake_toggle">「금콩아」 호출어 대기 (마이크 상시)</string>
+    <string name="wake_channel">링콩 호출어 대기</string>
 </resources>
