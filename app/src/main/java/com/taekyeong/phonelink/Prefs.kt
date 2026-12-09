@@ -170,6 +170,26 @@ object Prefs {
     fun petWalk(c: Context): Boolean = sp(c).getBoolean("pet_walk", true)
     fun setPetWalk(c: Context, v: Boolean) = sp(c).edit().putBoolean("pet_walk", v).apply()
 
+    // ------------------------------------------------- 펫 자리 (v4.2.0)
+
+    /**
+     * 주인이 펫을 꾹 눌러 끌어다 놓은 자리, 화면 왼쪽 위 기준 픽셀. -1은 "놓아 둔
+     * 적 없다"는 뜻이라 [OverlayController.petHome]이 기본 자리를 쓴다.
+     */
+    fun petSpotX(c: Context): Int = sp(c).getInt("pet_x", -1)
+
+    fun petSpotY(c: Context): Int = sp(c).getInt("pet_y", -1)
+
+    fun setPetSpot(c: Context, x: Int, y: Int) =
+        sp(c).edit().putInt("pet_x", x).putInt("pet_y", y).apply()
+
+    /**
+     * True once the owner has dragged Lumi somewhere: 그 자리를 그대로 두고 산책을
+     * 멈춘다. 설정의 「펫 걸어 다니기」를 다시 켜면 풀려서 산책이 돌아온다.
+     */
+    fun petPinned(c: Context): Boolean = sp(c).getBoolean("pet_pinned", false)
+    fun setPetPinned(c: Context, v: Boolean) = sp(c).edit().putBoolean("pet_pinned", v).apply()
+
     // ------------------------------------------------------- 「금콩아」 호출어
 
     /**

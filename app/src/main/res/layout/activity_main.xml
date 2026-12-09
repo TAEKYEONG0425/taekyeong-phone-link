@@ -466,6 +466,16 @@
                 android:textColor="#0F172A"
                 android:textSize="13sp" />
 
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:paddingTop="4dp"
+                android:text="펫을 톡 누르면 채팅 · 꾹 눌러 끌면 그 자리에 둡니다 (놓아둔 자리에서는 산책하지 않고, 이 스위치를 다시 켜면 산책이 돌아옵니다)"
+                android:textColor="#64748B"
+                android:textSize="11sp" />
+
             <Switch
                 android:id="@+id/swPetWeb"
                 android:layout_width="match_parent"

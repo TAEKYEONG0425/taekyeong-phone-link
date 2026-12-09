@@ -588,6 +588,8 @@ class MainActivity : AppCompatActivity() {
         swPetWalk.setOnCheckedChangeListener { _, checked ->
             if (binding) return@setOnCheckedChangeListener
             Prefs.setPetWalk(this, checked)
+            // 산책을 다시 켜는 것은 "주인이 놓아둔 자리에 계속 두지 말고 돌아다녀라"는 뜻이다.
+            if (checked) Prefs.setPetPinned(this, false)
             Toast.makeText(
                 this,
                 if (checked) "루미가 빈 곳으로 천천히 산책합니다" else "루미가 한자리에 머뭅니다",
