@@ -478,6 +478,40 @@ object Prefs {
     fun setHomehubRelayStatus(c: Context, v: String) =
         sp(c).edit().putString("homehub_relay_status", v.take(200)).apply()
 
+    // ------------------------------------------- 홈허브 로그인 (v4.4.4)
+
+    /**
+     * 홈허브의 HTTP Basic 자격증명. 방 열쇠·릴레이 키와 같은 자리에 두고 **폰에만**
+     * 저장한다(`allowBackup="false"`, 앱 전용 저장소) — 화면에도 되돌려 그리지 않는다.
+     * host+realm마다 따로 두므로, 다른 서버가 같은 아이디를 물어도 섞이지 않는다.
+     */
+    private fun authKey(host: String, realm: String, tail: String): String =
+        "homehub_auth_" + HomehubAuth.storageId(host, realm) + "_" + tail
+
+    /** 저장된 아이디·비밀번호. 없으면 null(부르는 쪽이 로그인 창을 띄운다). */
+    fun homehubAuth(c: Context, host: String, realm: String): Pair<String, String>? {
+        val user = sp(c).getString(authKey(host, realm, "u"), "") ?: ""
+        val pass = sp(c).getString(authKey(host, realm, "p"), "") ?: ""
+        return if (user.isNotBlank() && pass.isNotEmpty()) user to pass else null
+    }
+
+    fun setHomehubAuth(c: Context, host: String, realm: String, user: String, pass: String) =
+        sp(c).edit()
+            .putString(authKey(host, realm, "u"), user.trim())
+            .putString(authKey(host, realm, "p"), pass)
+            .apply()
+
+    /** 「홈허브 로그인 초기화」 — 저장된 자격증명을 모두 지운다. 지운 개수를 돌려준다. */
+    fun clearHomehubAuth(c: Context): Int {
+        val s = sp(c)
+        val keys = s.all.keys.filter { it.startsWith("homehub_auth_") }
+        if (keys.isEmpty()) return 0
+        val edit = s.edit()
+        for (k in keys) edit.remove(k)
+        edit.apply()
+        return keys.count { it.endsWith("_u") }
+    }
+
     // --------------------------------------------------------- 패널 표시 설정
 
     /** Chat panel opacity, 0.55–1.00, applied live and kept between opens. */
