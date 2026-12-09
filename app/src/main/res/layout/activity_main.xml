@@ -262,6 +262,25 @@
                     android:textColor="#64748B"
                     android:textSize="11sp" />
 
+                <!-- 방 목록을 못 볼 때(열쇠 없음·403·주소 오류) 오류 문구 아래에 나오는 버튼 -->
+                <TextView
+                    android:id="@+id/btnWorkspaceFix"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="16dp"
+                    android:layout_marginTop="2dp"
+                    android:layout_marginBottom="6dp"
+                    android:background="@drawable/bg_pill_blue"
+                    android:paddingStart="12dp"
+                    android:paddingTop="7dp"
+                    android:paddingEnd="12dp"
+                    android:paddingBottom="7dp"
+                    android:text="설정에서 주소·열쇠 넣기"
+                    android:textColor="#3B82F6"
+                    android:textSize="11.5sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
+
                 <ScrollView
                     android:id="@+id/workspaceScroll"
                     android:layout_width="match_parent"
@@ -450,6 +469,7 @@
                     </LinearLayout>
 
                     <TextView
+                        android:id="@+id/tvOfficeSection"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="20dp"
