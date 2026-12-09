@@ -196,6 +196,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var workspaceColumns: LinearLayout
 
     // ---- Pickle Desk 도구 모음·사이드바 (v4.4.3)
+    private lateinit var workspaceBody: View
     private lateinit var workspaceSidebar: View
     private lateinit var btnSidebarToggle: TextView
     private lateinit var sidebarRooms: LinearLayout
@@ -412,6 +413,7 @@ class MainActivity : AppCompatActivity() {
         btnRoomBack = findViewById(R.id.btnRoomBack)
 
         // ---- Pickle Desk 도구 모음·사이드바 (v4.4.3)
+        workspaceBody = findViewById(R.id.workspaceBody)
         workspaceSidebar = findViewById(R.id.workspaceSidebar)
         btnSidebarToggle = findViewById(R.id.btnSidebarToggle)
         sidebarRooms = findViewById(R.id.sidebarRooms)
@@ -1529,7 +1531,12 @@ class MainActivity : AppCompatActivity() {
         // 너비가 바뀌면(폴드 펼침·회전·태블릿) 열을 다시 나눈다. 카드 뷰는 그대로
         // 두고 열 컨테이너만 다시 만들기 때문에 입력창의 글·포커스가 살아 있다.
         workspaceColumns.addOnLayoutChangeListener { _, left, _, right, _, _, _, _, _ ->
-            if (right - left > 0) applyColumns()
+            if (right - left > 0) {
+                // 사이드바가 서고 접히면 이 폭이 바뀐다 — 먼저 보이기를 맞추고
+                // (바뀔 때만) 열을 다시 나눈다.
+                applySidebarVisibility()
+                applyColumns()
+            }
         }
         paintToolbar()
         updateWorkspaceUsage()
@@ -1754,17 +1761,24 @@ class MainActivity : AppCompatActivity() {
         if (!viewsReady) return
         try {
             val density = resources.displayMetrics.density
+            // 패널이 이미 측정됐으면 그 폭이 가장 정확하다(폴드 접힘·펼침·분할 화면).
+            // 아직이면 화면 폭으로 어림하고, 다음 레이아웃에서 한 번 더 맞춘다.
             val widthDp = when {
-                workspaceSidebar.parent != null && (workspaceSidebar.parent as View).width > 0 ->
-                    ((workspaceSidebar.parent as View).width / density).toInt()
+                workspaceBody.width > 0 -> (workspaceBody.width / density).toInt()
                 else -> resources.configuration.screenWidthDp
             }
             val wide = DeskSidebar.shows(widthDp)
             val show = wide && !sidebarCollapsed
-            workspaceSidebar.visibility = if (show) View.VISIBLE else View.GONE
-            workspaceChipScroll.visibility = if (show) View.GONE else View.VISIBLE
-            btnSidebarToggle.visibility = if (wide) View.VISIBLE else View.GONE
-            btnSidebarToggle.text = if (sidebarCollapsed) "☰" else "‹︎"
+            val sideWanted = if (show) View.VISIBLE else View.GONE
+            val chipsWanted = if (show) View.GONE else View.VISIBLE
+            val toggleWanted = if (wide) View.VISIBLE else View.GONE
+            // 이미 그 모양이면 건드리지 않는다 — 레이아웃 리스너가 다시 부르므로
+            // 여기서 또 바꾸면 측정이 끝없이 반복된다.
+            if (workspaceSidebar.visibility != sideWanted) workspaceSidebar.visibility = sideWanted
+            if (workspaceChipScroll.visibility != chipsWanted) workspaceChipScroll.visibility = chipsWanted
+            if (btnSidebarToggle.visibility != toggleWanted) btnSidebarToggle.visibility = toggleWanted
+            val toggleText = if (sidebarCollapsed) "☰" else "‹︎"
+            if (btnSidebarToggle.text?.toString() != toggleText) btnSidebarToggle.text = toggleText
         } catch (t: Throwable) {
             CrashCatcher.note(this, "사이드바 폭", t)
         }
