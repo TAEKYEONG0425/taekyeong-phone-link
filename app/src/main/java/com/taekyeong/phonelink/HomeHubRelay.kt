@@ -362,6 +362,18 @@ object HomeHubRelay {
         "thinq_relay" to "com.lgeha.nuts"
     )
 
+    /**
+     * 앱 패키지 → 사람이 읽는 앱 이름 (v4.4.6).
+     *
+     * 홈허브의 `lib/thinq-app.mjs`는 LG ThinQ 앱에만 있는 기기(TV·조명·난방·환기·
+     * 가스밸브)를 **기기 id를 대상으로** 보낸다(`tv`·`light.living`·`heat.bedroom1`
+     * ·`vent`·`gas` …). 그래서 [APP_NAMES]에 없는 대상이지만 `params.packageName`이
+     * `com.lgeha.nuts`로 함께 온다. 이름 없이 패키지만 있으면 지시문이
+     * `"com.lgeha.nuts 앱에서 …"`가 되어 AI가 읽는 문장이 패키지 이름으로 시작했다.
+     * 여기서 이름을 붙여 `"LG ThinQ 앱에서 …"`로 만든다 — 패키지는 열 때 그대로 쓴다.
+     */
+    private val PACKAGE_NAMES = mapOf("com.lgeha.nuts" to "LG ThinQ")
+
     /** 앱을 여는 것만 시키는 동작 이름. 이때는 "앱에서 …해 줘"가 아니라 "앱을 열어 줘". */
     private val OPEN_ACTIONS = setOf("open_app", "launch_app")
 
@@ -420,7 +432,7 @@ object HomeHubRelay {
         val said = command.said
         val app = APP_NAMES[target]
         val pkg = targetPackage(command)
-        val label = app ?: pkg
+        val label = app ?: pkg?.let { PACKAGE_NAMES[it] } ?: pkg
         val body: String = when {
             target == "vehicle.primary" || target == "bluelink" || target == "블루링크" ->
                 vehicleInstruction(command)

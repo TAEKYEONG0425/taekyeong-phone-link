@@ -1,6 +1,7 @@
 package com.taekyeong.phonelink
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -22,6 +23,7 @@ import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.HttpAuthHandler
 import android.webkit.PermissionRequest
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -166,6 +168,52 @@ class MainActivity : AppCompatActivity() {
                 toastLong("알림을 허용하지 않아 '듣는 중' 표시가 보이지 않습니다 · 대기는 계속됩니다")
             }
         }
+
+    /**
+     * 홈허브 웹의 **파일 고르기** 결과 (v4.4.6).
+     *
+     * `<input type="file">`(사진 액자 「사진 올리기」·타임트리 `.ics`)을 누르면
+     * WebView가 [WebChromeClient.onShowFileChooser]로 이 앱에 창을 부탁한다. 그
+     * 요청을 잡아 두고 시스템 파일 창을 띄운 뒤, 고른 파일을 웹에 돌려준다.
+     * 고르지 않고 닫으면 `null`을 보내야 한다 — 답하지 않으면 웹의 파일 칸이
+     * 그대로 멈춰 다음에 또 눌러도 창이 열리지 않는다.
+     */
+    private val homehubFileChooser =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val callback = pendingFileChooser
+            pendingFileChooser = null
+            if (callback == null) return@registerForActivityResult
+            val picked = result.resultCode == Activity.RESULT_OK
+            val uris = if (picked) chosenFiles(result.data) else null
+            try {
+                callback.onReceiveValue(uris)
+            } catch (t: Throwable) {
+                CrashCatcher.note(this, "홈허브 파일 돌려주기", t)
+            }
+            // 그냥 닫은 것(취소)에는 아무 말도 하지 않는다.
+            if (picked && uris == null) toastLong("고른 파일이 없습니다")
+        }
+
+    /** 파일 창을 기다리는 웹의 요청(한 번 쓰고 지운다). */
+    private var pendingFileChooser: ValueCallback<Array<Uri>>? = null
+
+    /**
+     * 잡아 둔 파일 요청을 `null`로 답하고 지운다 (v4.4.6).
+     *
+     * 답하지 않은 요청을 남기면 웹의 파일 칸이 그대로 멈춰 다음에 또 눌러도 창이
+     * 열리지 않는다. 그래서 요청이 사라지는 자리 — 새 요청이 덮어쓸 때, 웹 화면을
+     * 끌 때([toggleOfficeWeb]), 화면이 닫힐 때([onDestroy]) — 는 모두 이 함수를 지난다.
+     */
+    private fun closePendingFileChooser() {
+        val callback = pendingFileChooser
+        pendingFileChooser = null
+        if (callback == null) return
+        try {
+            callback.onReceiveValue(null)
+        } catch (ignored: Throwable) {
+            // already answered
+        }
+    }
 
     /** 마이크 권한을 기다리는 중인 호출어 켜기 요청. */
     private var pendingWake = false
@@ -703,13 +751,18 @@ class MainActivity : AppCompatActivity() {
         s.cacheMode = WebSettings.LOAD_DEFAULT
         s.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         // 홈허브는 집 안 웹 화면이다. 이 WebView는 로그인 쿠키를 들고 있으므로
-        // 로컬 파일·콘텐츠 접근을 열지 않고, 새 창도 만들지 않는다.
+        // 로컬 파일은 열지 않고, 새 창도 만들지 않는다.
         s.allowFileAccess = false
-        s.allowContentAccess = false
+        // 다만 **콘텐츠(content://)는 연다** (v4.4.6). 주인이 「사진 올리기」에서
+        // 시스템 파일 창으로 고른 사진은 content:// 주소로 웹에 건네지는데,
+        // 이 값이 꺼져 있으면 페이지가 그 파일을 읽지 못해 업로드가 실패한다.
+        // 이 앱은 저장소 권한(READ_MEDIA_*/READ_EXTERNAL_STORAGE)을 갖지 않으므로
+        // 열리는 것은 방금 주인이 고른 파일(임시 허용)뿐이다.
+        s.allowContentAccess = true
         s.javaScriptCanOpenWindowsAutomatically = false
         s.setSupportMultipleWindows(false)
         try {
-            s.userAgentString = s.userAgentString + " Linkong/4.4.5"
+            s.userAgentString = s.userAgentString + " Linkong/4.4.6"
         } catch (t: Throwable) {
             CrashCatcher.note(this, "User-Agent", t)
         }
@@ -876,6 +929,66 @@ class MainActivity : AppCompatActivity() {
             override fun onPermissionRequestCanceled(request: PermissionRequest?) {
                 if (request != null && pendingWebAudio === request) pendingWebAudio = null
             }
+
+            /**
+             * 웹의 **파일 고르기**를 받는 자리 (v4.4.6).
+             *
+             * v4.4.5까지 이 함수가 없어서, 홈허브의 「사진 올리기」(사진 액자)와
+             * 타임트리 일정(`.ics`) 가져오기가 폰에서는 **눌러도 아무 일도 일어나지
+             * 않았다** — 안드로이드 WebView는 이 자리가 없으면 파일 창을 열지 않는다.
+             *
+             * 1. 신뢰된 홈허브 페이지일 때만 연다([HomehubFiles.trustedPage]) —
+             *    이 WebView는 로그인 세션을 들고 있다.
+             * 2. `accept`를 MIME으로 옮겨([HomehubFiles.mimeTypes]) 시스템 파일
+             *    창을 띄운다. `multiple`이면 여러 장을 받는다.
+             * 3. 고른 파일은 `content://` 주소 그대로 웹에 돌려준다(웹은 바로 읽어
+             *    줄이고 올린다). 취소·실패는 반드시 `null`로 답한다 — 답하지 않은
+             *    요청은 웹의 파일 칸을 멈춰 세운다.
+             */
+            override fun onShowFileChooser(
+                view: WebView?,
+                filePathCallback: ValueCallback<Array<Uri>>?,
+                fileChooserParams: WebChromeClient.FileChooserParams?
+            ): Boolean {
+                if (filePathCallback == null) return false
+                // 앞선 요청이 남아 있으면 먼저 닫는다(웹이 그대로 멈추지 않게).
+                closePendingFileChooser()
+                val base = Prefs.homehubWebUrl(this@MainActivity)
+                val page = try {
+                    view?.url ?: view?.originalUrl
+                } catch (t: Throwable) {
+                    null
+                }
+                if (isFinishing || isDestroyed || !HomehubFiles.trustedPage(page, base)) {
+                    try {
+                        filePathCallback.onReceiveValue(null)
+                    } catch (t: Throwable) {
+                        // already answered
+                    }
+                    return true
+                }
+                val types = try {
+                    HomehubFiles.mimeTypes(fileChooserParams?.acceptTypes)
+                } catch (t: Throwable) {
+                    emptyList()
+                }
+                val multiple = try {
+                    HomehubFiles.multiple(fileChooserParams?.mode ?: 0)
+                } catch (t: Throwable) {
+                    false
+                }
+                pendingFileChooser = filePathCallback
+                if (!launchFilePicker(types, multiple)) {
+                    pendingFileChooser = null
+                    try {
+                        filePathCallback.onReceiveValue(null)
+                    } catch (t: Throwable) {
+                        // already answered
+                    }
+                    toastLong("이 폰에서 파일 고르기 창을 열지 못했습니다")
+                }
+                return true
+            }
         }
         w.setDownloadListener { url, _, _, _, _ ->
             // 다운로드도 https만 바깥으로 넘긴다.
@@ -889,6 +1002,71 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, "이 파일을 열 수 없습니다", Toast.LENGTH_SHORT).show()
             }
         }
+    }
+
+    /**
+     * 시스템 파일 창을 띄운다 (v4.4.6). 열렸으면 true.
+     *
+     * `ACTION_OPEN_DOCUMENT`를 먼저 쓰고(문서·사진·다운로드를 한 창에서), 이 폰에
+     * 그것을 받는 앱이 없으면 예전 방식(`ACTION_GET_CONTENT`)으로 한 번 더 시도한다.
+     * 둘 다 없으면 false — 부르는 쪽이 웹에 `null`로 답하고 한 줄 안내를 띄운다.
+     */
+    private fun launchFilePicker(types: List<String>, multiple: Boolean): Boolean {
+        for (action in listOf(Intent.ACTION_OPEN_DOCUMENT, Intent.ACTION_GET_CONTENT)) {
+            val intent = try {
+                Intent(action).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = HomehubFiles.intentType(types)
+                    if (HomehubFiles.needsExtraTypes(types)) {
+                        putExtra(Intent.EXTRA_MIME_TYPES, types.toTypedArray())
+                    }
+                    if (multiple) putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            } catch (t: Throwable) {
+                CrashCatcher.note(this, "파일 고르기 창 만들기", t)
+                continue
+            }
+            try {
+                homehubFileChooser.launch(intent)
+                return true
+            } catch (t: Throwable) {
+                // 이 폰에 그 창을 받는 앱이 없다 — 다음 방식으로.
+                CrashCatcher.note(this, "파일 고르기 창 열기($action)", t)
+            }
+        }
+        return false
+    }
+
+    /**
+     * 파일 창의 결과 → 웹에 돌려줄 주소들. 고른 것이 없으면 `null`.
+     *
+     * 여러 장은 `ClipData`로 오고, 한 장은 `data`. 둘 다 없으면 취소다.
+     */
+    private fun chosenFiles(data: Intent?): Array<Uri>? {
+        if (data == null) return null
+        val clip = try {
+            data.clipData
+        } catch (t: Throwable) {
+            null
+        }
+        if (clip != null && clip.itemCount > 0) {
+            val out = ArrayList<Uri>(clip.itemCount)
+            for (i in 0 until clip.itemCount) {
+                try {
+                    clip.getItemAt(i)?.uri?.let { out.add(it) }
+                } catch (t: Throwable) {
+                    // 이 항목만 건너뛴다.
+                }
+            }
+            if (out.isNotEmpty()) return out.toTypedArray()
+        }
+        val one = try {
+            data.data
+        } catch (t: Throwable) {
+            null
+        }
+        return if (one != null) arrayOf(one) else null
     }
 
     /** 웹 권한 요청을 안전하게 거절한다(이미 답한 요청이면 예외가 나므로 삼킨다). */
@@ -1048,6 +1226,8 @@ class MainActivity : AppCompatActivity() {
             // 웹 화면과 함께 사라지는 요청들: 잡아 둔 마이크·로그인 요청을 닫는다.
             pendingWebAudio?.let { denyWebPermission(it) }
             pendingWebAudio = null
+            // 웹 화면이 사라지면 그 웹이 부탁한 파일 창도 답을 받지 못한다.
+            closePendingFileChooser()
             try {
                 authDialog?.dismiss()
             } catch (ignored: Throwable) {
@@ -3173,6 +3353,7 @@ class MainActivity : AppCompatActivity() {
         // 답하지 않은 웹 요청은 화면과 함께 닫는다 — 남겨 두면 웹이 그대로 멈춘다.
         pendingWebAudio?.let { denyWebPermission(it) }
         pendingWebAudio = null
+        closePendingFileChooser()
         try {
             authDialog?.dismiss()
         } catch (ignored: Throwable) {

@@ -458,6 +458,41 @@ class HomeHubRelayTest {
     }
 
     @Test
+    fun `앱 기기 대상도 LG ThinQ 이름으로 말한다`() {
+        // 홈허브 lib/thinq-app.mjs는 TV·조명·난방·환기·가스밸브를 기기 id로 보내고
+        // packageName(com.lgeha.nuts)을 함께 싣는다. 이름이 없으면 지시문이
+        // "com.lgeha.nuts 앱에서 …"로 시작해 AI가 읽는 문장이 패키지 이름이 된다.
+        for (target in listOf("tv", "light.living", "heat.bedroom1", "vent", "gas")) {
+            val cmd = command(
+                target = target,
+                action = if (target == "gas") "turn_off" else "turn_on",
+                params = params(
+                    """{"packageName":"com.lgeha.nuts","device":"TV","text":"앱을 열어 기기를 눌러 줘"}"""
+                )
+            )
+            val text = HomeHubRelay.instruction(cmd)
+            assertTrue("$target: $text", text.startsWith("LG ThinQ 앱에서"))
+            assertFalse("$target: $text", text.startsWith("com.lgeha.nuts"))
+            assertTrue("$target: $text", text.contains("앱을 열어 기기를 눌러 줘"))
+            assertTrue("$target: $text", text.contains("open_app"))
+            assertTrue("$target: $text", text.contains("com.lgeha.nuts"))
+        }
+    }
+
+    @Test
+    fun `이름을 모르는 패키지는 패키지 이름 그대로 말한다`() {
+        val text = HomeHubRelay.instruction(
+            command(
+                target = "some.device",
+                action = "turn_on",
+                params = params("""{"packageName":"com.example.smart","text":"켜 줘"}""")
+            )
+        )
+        assertTrue(text, text.startsWith("com.example.smart 앱에서"))
+        assertTrue(text, text.contains("켜 줘"))
+    }
+
+    @Test
     fun `패키지가 틀리면 없는 것으로 보고 앱 이름으로 말한다`() {
         val cmd = command(target = "imaju", action = "status", params = params("""{"packageName":"홈브레인 열어"}"""))
         assertNull(HomeHubRelay.targetPackage(cmd))
