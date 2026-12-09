@@ -44,6 +44,12 @@ object OfficeClient {
     private const val PAGE_SIZE = 100
 
     /**
+     * 방별 캐시에 남기는 줄 수. 상세 화면이 50줄을 그리므로(RoomDetail.MAX_LINES)
+     * 그보다 넉넉히 둔다 — 방금 읽은 새 글이 오래된 50줄을 밀어내지 않게.
+     */
+    private const val ROOM_CACHE_LINES = 80
+
+    /**
      * 두 요청 사이의 최소 간격. 오라클 방 API에는 429가 없으므로 예전 워커의
      * 30초 제한은 필요 없다. 이 값은 같은 초에 여러 호출자가 겹치지 않게 하는
      * 가벼운 페이싱일 뿐이고, 롱폴이 새 글을 즉시 물어 오므로 체감 지연은 없다.
@@ -450,7 +456,9 @@ object OfficeClient {
         }
         val base = baseUrl(ctx)
         val key = Prefs.officeKey(ctx).trim()
-        val wanted = limit.coerceIn(1, 20)
+        // 상세 화면은 최근 50줄까지 읽는다(RoomDetail.MAX_LINES). 카드의 3줄도
+        // 같은 자리에서 잘라 쓰므로 상한만 넓혔다.
+        val wanted = limit.coerceIn(1, RoomDetail.MAX_LINES)
         var roomName = Prefs.roomName(ctx, room)
         var meName = Prefs.officeMe(ctx)
 
@@ -615,7 +623,7 @@ object OfficeClient {
         cachedRoomLines(ctx, roomId, limit, Prefs.officeMe(ctx))
 
     private fun cachedRoomLines(ctx: Context, roomId: String, limit: Int, me: String): List<ChatLine> =
-        roomCached(ctx, roomId).takeLast(limit.coerceIn(1, 20)).map { line(it, me) }
+        roomCached(ctx, roomId).takeLast(limit.coerceIn(1, RoomDetail.MAX_LINES)).map { line(it, me) }
 
     private fun rememberRoom(ctx: Context, roomId: String, msgs: List<RoomMsg>) {
         if (msgs.isEmpty()) return
@@ -623,7 +631,7 @@ object OfficeClient {
         for (m in roomCached(ctx, roomId)) merged[m.id] = m
         for (m in msgs) merged[m.id] = m
         val arr = JSONArray()
-        for (m in merged.values.toList().takeLast(40)) arr.put(toJson(m))
+        for (m in merged.values.toList().takeLast(ROOM_CACHE_LINES)) arr.put(toJson(m))
         Prefs.setRoomCache(ctx, roomId, arr.toString())
     }
 

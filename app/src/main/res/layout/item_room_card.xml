@@ -36,6 +36,20 @@
             android:textStyle="bold" />
 
         <TextView
+            android:id="@+id/btnRoomOpen"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/bg_pill_blue"
+            android:paddingStart="8dp"
+            android:paddingTop="3dp"
+            android:paddingEnd="8dp"
+            android:paddingBottom="3dp"
+            android:text="들어가기 ›"
+            android:textColor="#3B82F6"
+            android:textSize="10sp" />
+
+        <TextView
             android:id="@+id/tvRoomState"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
@@ -70,6 +84,8 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="8dp"
         android:background="#F8FAFC"
+        android:clickable="true"
+        android:focusable="true"
         android:lineSpacingExtra="2dp"
         android:maxLines="8"
         android:minHeight="42dp"

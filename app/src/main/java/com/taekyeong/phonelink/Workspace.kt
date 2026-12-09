@@ -29,6 +29,16 @@ object WorkspaceLayout {
     }
 
     /**
+     * 방 개수까지 본 열 수 (v4.4.2).
+     *
+     * 방이 **하나뿐**이면 화면이 아무리 넓어도 1열이다. 폴드7을 펼치면 2열이 되어
+     * 카드 한 장이 왼쪽 반만 차지하고 오른쪽이 비었는데, 채울 방이 없으니 그 한
+     * 칸이 화면 폭을 다 쓰는 편이 읽기 좋다. 방이 둘 이상이면 너비 규칙 그대로다.
+     */
+    fun columnsFor(widthDp: Int, roomCount: Int): Int =
+        if (roomCount == 1) 1 else columnsFor(widthDp)
+
+    /**
      * 카드를 열에 나눠 담는다. 읽는 순서가 화면 순서(왼쪽 위 → 오른쪽 아래)와
      * 같도록 위에서 아래로 채운다. 2열·방 5개면 1열에 3개, 2열에 2개다.
      */
@@ -102,6 +112,123 @@ class RoomDrafts(initial: Map<String, String> = emptyMap()) {
             }
             return RoomDrafts(map)
         }
+    }
+}
+
+/**
+ * 방 상세(대화방) 화면이 그리는 한 줄 (v4.4.2).
+ *
+ * [OfficeClient.ChatLine]을 그대로 받지 않고 옮겨 담는 이유는, 상세 화면의 글
+ * 모양을 안드로이드·네트워크 없이 [gradle test][RoomDetail]로 검증하기 위해서다.
+ */
+class RoomLineView(
+    val who: String,
+    val time: String,
+    val text: String,
+    val mine: Boolean = false
+)
+
+/**
+ * 방에 들어갔을 때의 대화방 화면 — 순수한 부분 (v4.4.2).
+ *
+ * 카드가 최근 세 줄만 잘라 보여 주는 것과 달리, 방 상세는 최근 30~50줄을 스크롤해
+ * 읽고 하단 입력창으로 바로 답한다. 여기에는 화면 없이도 셈할 수 있는 것만 둔다:
+ * 몇 줄을 남길지([MAX_LINES]), 한 글의 머리(시간·이름)를 어떻게 쓰는지([head]),
+ * 마크다운 기호를 어떻게 지우는지([clean]).
+ */
+object RoomDetail {
+
+    /** 상세 화면이 남기는 대화 줄 수 — 30~50줄. */
+    const val MAX_LINES = 50
+
+    /** 한 글의 본문 상한. 방 글 8,000자를 다 그리면 화면이 무거워진다. */
+    const val MAX_TEXT = 1_500
+
+    private val CLOCK = Regex("(\\d{1,2}):(\\d{2})")
+    private val HEADING = Regex("^\\s{0,3}#{1,6}\\s+")
+    private val QUOTE = Regex("^\\s{0,3}>\\s?")
+    private val BULLET = Regex("^\\s{0,3}[-*+]\\s+")
+
+    /**
+     * 서버가 주는 시각에서 `02:46`만. `2026-12-10T02:46:02`·`12-10 02:46`·
+     * `2026-12-10 02:46:02` 어느 모양이어도 같게 나오고, 알아볼 수 없으면 빈 값이다.
+     * (원문을 그대로 쓰면 한 줄이 길어져 대화가 읽히지 않는다.)
+     */
+    fun clock(time: String): String {
+        val t = time.trim()
+        if (t.isEmpty()) return ""
+        val at = t.indexOf('T')
+        val tail = if (at >= 0) t.substring(at + 1) else t.substringAfterLast(' ')
+        val m = CLOCK.find(tail) ?: CLOCK.find(t)
+        if (m == null) return ""
+        return (m.groupValues[1].toIntOrNull()?.toString() ?: m.groupValues[1]).padStart(2, '0') +
+            ":" + m.groupValues[2]
+    }
+
+    /** 한 글의 머리: `금콩 · 02:46`. 내 글은 이름 대신 `나`. */
+    fun head(who: String, time: String, mine: Boolean): String {
+        val name = if (mine) "나" else who.trim()
+        val hhmm = clock(time)
+        return when {
+            name.isEmpty() && hhmm.isEmpty() -> ""
+            hhmm.isEmpty() -> name
+            name.isEmpty() -> hhmm
+            else -> "$name · $hhmm"
+        }
+    }
+
+    /**
+     * 마크다운 기호를 지운다. 굵게·기울임·인라인 코드 표시와 제목(`#`)·인용(`>`)
+     * 기호, 목록 기호(`- `, `* `)만 정리하고 **줄바꿈은 그대로 둔다**: 방에서
+     * 코드 조각을 주고받으므로 줄이 붙으면 읽을 수 없다. 코드펜스 줄(\`\`\`)은
+     * 지우고 그 안의 글은 남긴다.
+     */
+    fun clean(text: String): String {
+        if (text.isEmpty()) return ""
+        val lines = text.replace("\r\n", "\n").replace('\r', '\n').split('\n')
+        val out = ArrayList<String>(lines.size)
+        var blanks = 0
+        for (raw in lines) {
+            if (raw.trimStart().startsWith("```")) continue
+            var line = HEADING.replace(raw, "")
+            line = QUOTE.replace(line, "")
+            line = BULLET.replace(line, "· ")
+            line = line.replace("**", "").replace("__", "").replace("~~", "").replace("`", "")
+            line = line.trimEnd()
+            if (line.isBlank()) {
+                blanks++
+                if (blanks > 1) continue
+            } else {
+                blanks = 0
+            }
+            out.add(line)
+        }
+        val joined = out.joinToString("\n").trim()
+        return if (joined.length > MAX_TEXT) joined.take(MAX_TEXT) + " …" else joined
+    }
+
+    /** 최근 [limit]줄만 — 최대 [MAX_LINES]줄. */
+    fun tail(lines: List<RoomLineView>, limit: Int = MAX_LINES): List<RoomLineView> =
+        lines.takeLast(limit.coerceIn(1, MAX_LINES))
+
+    /**
+     * 상세 화면에 그릴 글 한 덩이. 글마다 `이름 · 시각` 머리를 쓰고 본문을 그
+     * 아래에, 글 사이에는 빈 줄 하나를 둔다. 본문이 빈 입장/퇴장 글은 머리만 남긴다.
+     */
+    fun render(lines: List<RoomLineView>, limit: Int = MAX_LINES): String {
+        val sb = StringBuilder()
+        for (line in tail(lines, limit)) {
+            val body = clean(line.text)
+            val head = head(line.who, line.time, line.mine)
+            if (head.isEmpty() && body.isEmpty()) continue
+            if (sb.isNotEmpty()) sb.append("\n\n")
+            if (head.isNotEmpty()) sb.append(head)
+            if (body.isNotEmpty()) {
+                if (head.isNotEmpty()) sb.append('\n')
+                sb.append(body)
+            }
+        }
+        return sb.toString()
     }
 }
 
