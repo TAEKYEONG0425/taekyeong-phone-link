@@ -197,6 +197,24 @@ class MainActivity : AppCompatActivity() {
     /** 파일 창을 기다리는 웹의 요청(한 번 쓰고 지운다). */
     private var pendingFileChooser: ValueCallback<Array<Uri>>? = null
 
+    /**
+     * 잡아 둔 파일 요청을 `null`로 답하고 지운다 (v4.4.6).
+     *
+     * 답하지 않은 요청을 남기면 웹의 파일 칸이 그대로 멈춰 다음에 또 눌러도 창이
+     * 열리지 않는다. 그래서 요청이 사라지는 자리 — 새 요청이 덮어쓸 때, 웹 화면을
+     * 끌 때([toggleOfficeWeb]), 화면이 닫힐 때([onDestroy]) — 는 모두 이 함수를 지난다.
+     */
+    private fun closePendingFileChooser() {
+        val callback = pendingFileChooser
+        pendingFileChooser = null
+        if (callback == null) return
+        try {
+            callback.onReceiveValue(null)
+        } catch (ignored: Throwable) {
+            // already answered
+        }
+    }
+
     /** 마이크 권한을 기다리는 중인 호출어 켜기 요청. */
     private var pendingWake = false
 
@@ -934,14 +952,7 @@ class MainActivity : AppCompatActivity() {
             ): Boolean {
                 if (filePathCallback == null) return false
                 // 앞선 요청이 남아 있으면 먼저 닫는다(웹이 그대로 멈추지 않게).
-                pendingFileChooser?.let { stale ->
-                    pendingFileChooser = null
-                    try {
-                        stale.onReceiveValue(null)
-                    } catch (t: Throwable) {
-                        // 이미 답했다.
-                    }
-                }
+                closePendingFileChooser()
                 val base = Prefs.homehubWebUrl(this@MainActivity)
                 val page = try {
                     view?.url ?: view?.originalUrl
@@ -1215,6 +1226,8 @@ class MainActivity : AppCompatActivity() {
             // 웹 화면과 함께 사라지는 요청들: 잡아 둔 마이크·로그인 요청을 닫는다.
             pendingWebAudio?.let { denyWebPermission(it) }
             pendingWebAudio = null
+            // 웹 화면이 사라지면 그 웹이 부탁한 파일 창도 답을 받지 못한다.
+            closePendingFileChooser()
             try {
                 authDialog?.dismiss()
             } catch (ignored: Throwable) {
@@ -3340,14 +3353,7 @@ class MainActivity : AppCompatActivity() {
         // 답하지 않은 웹 요청은 화면과 함께 닫는다 — 남겨 두면 웹이 그대로 멈춘다.
         pendingWebAudio?.let { denyWebPermission(it) }
         pendingWebAudio = null
-        pendingFileChooser?.let { callback ->
-            pendingFileChooser = null
-            try {
-                callback.onReceiveValue(null)
-            } catch (ignored: Throwable) {
-                // already answered
-            }
-        }
+        closePendingFileChooser()
         try {
             authDialog?.dismiss()
         } catch (ignored: Throwable) {
