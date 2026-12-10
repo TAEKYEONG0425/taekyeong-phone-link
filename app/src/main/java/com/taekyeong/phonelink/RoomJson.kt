@@ -60,15 +60,30 @@ class RoomInfo(
 /**
  * `GET /api/peers?v=2`의 세션 한 줄 — 「+ 새 방」이 초대할 대상을 고르는 데 쓴다.
  * `key`와 `machine`을 그대로 `POST /api/rooms`의 `who[]`에 넣는다.
+ *
+ * v4.4.7: 피클 세션에는 남은 한도(`quota` / `quotaRemainingPct`)와 다리 상태
+ * (`status`, aigit 12-10)가 함께 온다. 피클이 아닌 세션에는 이 필드가 아예
+ * 없으므로 [quotaPct]는 null로 남는다 — 사이드바 한도 상태바가 이 값을 쓴다.
  */
 class PeerInfo(
     val name: String,
     val machine: String,
     val key: String,
-    val mux: String
+    val mux: String,
+    /** 피클 ID(`p3f9a2c1`). 피클이 아니면 빈 값. */
+    val pickleId: String = "",
+    /** `idle`(다리 살아 있음) / `resting`. 모르면 빈 값. */
+    val status: String = "",
+    /** 남은 한도 0~100, 한 번도 못 받았으면 null. */
+    val quotaPct: Int? = null,
+    val quotaExhausted: Boolean = false,
+    val quotaTickets: Int? = null
 ) {
     /** 고르는 목록의 한 줄: `이름 · 종류`. */
     val label: String get() = if (mux.isEmpty()) name else "$name · $mux"
+
+    /** 피클인가 — 초대 목록에서 피클만 골라 한도 상태바로 보낸다. */
+    val isPickle: Boolean get() = machine.trim().lowercase() == "pickle" || pickleId.isNotEmpty()
 }
 
 object RoomJson {
@@ -185,7 +200,25 @@ object RoomJson {
                 if (key.isEmpty() || machine.isEmpty()) continue
                 val name = s.optString("name", "").trim().ifEmpty { "이름 없는 세션" }
                 val mux = s.optString("mux", "").trim()
-                out.add(PeerInfo(name = name, machine = machine, key = key, mux = mux))
+                // 피클이면 한도·다리 상태가 함께 온다(모르면 null — 지어내지 않는다).
+                val quota = QuotaJson.parse(s.optJSONObject("quota"))
+                val pct = quota?.remainingPct
+                    ?: QuotaJson.intOrNull(s, "quotaRemainingPct")?.coerceIn(0, 100)
+                out.add(
+                    PeerInfo(
+                        name = name,
+                        machine = machine,
+                        key = key,
+                        mux = mux,
+                        pickleId = if (machine.equals("pickle", true)) {
+                            s.optString("pickleId", "").trim().ifEmpty { s.optString("id", "").trim() }
+                        } else "",
+                        status = s.optString("status", "").trim(),
+                        quotaPct = if (quota?.exhausted == true) 0 else pct,
+                        quotaExhausted = quota?.exhausted == true,
+                        quotaTickets = quota?.tickets
+                    )
+                )
             }
         }
         return out

@@ -410,6 +410,30 @@ object Prefs {
     fun setWorkspaceFilter(c: Context, v: String) =
         sp(c).edit().putString("ws_filter", DeskFilter.normalize(v)).apply()
 
+    // ------------------------------------- 피클 한도·참가자 (v4.4.7)
+
+    /**
+     * 사이드바 피클 한도 상태바의 마지막 값([PickleBars.encode]).
+     *
+     * 서버에 묻기 전에 이 값을 먼저 그려 "아직 못 받음"으로 깜박이지 않게 한다.
+     * 값은 피클 앱이 알려 준 마지막 한도라 오래됐을 수 있다 — 화면은 숫자만 쓰고
+     * "지금"이라고 말하지 않는다.
+     */
+    fun pickleQuotaCache(c: Context): String = sp(c).getString("ws_pickle_quota", "") ?: ""
+
+    fun setPickleQuotaCache(c: Context, v: String) =
+        sp(c).edit().putString("ws_pickle_quota", v.take(32 * 1024)).apply()
+
+    /** 방 하나의 참가자 목록([RoomPeopleJson.encode]) — 팝업을 바로 채운다. */
+    fun roomPeople(c: Context, roomId: String): String =
+        sp(c).getString("ws_people_" + roomKey(roomId), "") ?: ""
+
+    fun setRoomPeople(c: Context, roomId: String, v: String) {
+        val k = roomKey(roomId)
+        if (k.isEmpty()) return
+        sp(c).edit().putString("ws_people_$k", v.take(64 * 1024)).apply()
+    }
+
     /**
      * Whether the model accepts `thinkingConfig.thinkingLevel`. Learned from the
      * API itself: a 400 on a request that carried it turns it off for good, so

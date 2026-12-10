@@ -393,4 +393,48 @@ class RoomJsonTest {
         assertTrue(RoomJson.parsePeers("nope").isEmpty())
         assertTrue(RoomJson.parsePeers("{}").isEmpty())
     }
+
+    // ------------------------------------- 피클 한도가 붙은 초대 목록 (v4.4.7)
+
+    @Test
+    fun `피클 세션은 남은 한도와 다리 상태를 함께 읽는다`() {
+        val peers = RoomJson.parsePeers(
+            """
+            {"machines":[{"id":"pickle","sessions":[
+              {"id":"p26479b99","key":"pickle:p26479b99","pickleId":"p26479b99","name":"금콩",
+               "status":"idle","machine":"pickle","harness":"pickle","mux":"피클",
+               "quota":{"remainingPct":72,"usedPct":28,"remaining":144,"allowance":200,
+                        "used":56,"tickets":3,"ticketCredits":60,"exhausted":false,
+                        "resetAt":"2026-12-11T00:00:00Z","updatedAt":"2026-12-10T00:42:18.675Z"},
+               "quotaRemainingPct":72},
+              {"id":"p329869ea","key":"pickle:p329869ea","pickleId":"p329869ea","name":"귤콩",
+               "status":"resting","machine":"pickle","mux":"피클",
+               "quota":null,"quotaRemainingPct":null}
+            ]}]}
+            """.trimIndent()
+        )
+        assertEquals(2, peers.size)
+        assertEquals("p26479b99", peers[0].pickleId)
+        assertEquals("idle", peers[0].status)
+        assertEquals(72, peers[0].quotaPct)
+        assertFalse(peers[0].quotaExhausted)
+        assertEquals(3, peers[0].quotaTickets)
+        // 한 번도 못 받은 피클은 null 그대로 — 0%를 지어내지 않는다.
+        assertNull(peers[1].quotaPct)
+        assertEquals("resting", peers[1].status)
+        assertTrue(peers[1].isPickle)
+    }
+
+    @Test
+    fun `피클이 아닌 세션에는 한도 필드가 없다`() {
+        val peers = RoomJson.parsePeers(
+            """{"machines":[{"id":"local","sessions":[
+                 {"id":"s1","name":"오르카","key":"abc","machine":"local","mux":"오르카"}]}]}"""
+        )
+        assertEquals(1, peers.size)
+        assertNull(peers[0].quotaPct)
+        assertFalse(peers[0].quotaExhausted)
+        assertTrue(peers[0].pickleId.isEmpty())
+        assertFalse(peers[0].isPickle)
+    }
 }

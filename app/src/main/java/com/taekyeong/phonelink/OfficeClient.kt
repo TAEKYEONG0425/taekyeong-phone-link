@@ -41,6 +41,12 @@ object OfficeClient {
     private const val LONG_POLL_READ_TIMEOUT_MS = 35_000
 
     private const val MAX_BYTES = 512 * 1024
+
+    /**
+     * `GET /api/rooms/{id}`는 방의 글 전체를 함께 준다 — 참가자 `people[]`를 받으려고
+     * 부르는 이 요청만 상한을 넓게 둔다(폰에서 몇 번 부르지 않으므로 감당된다).
+     */
+    private const val PEOPLE_MAX_BYTES = 4 * 1024 * 1024
     private const val PAGE_SIZE = 100
 
     /**
@@ -116,6 +122,17 @@ object OfficeClient {
 
     /** `GET /api/peers?v=2` — 「+ 새 방」이 초대할 세션 목록. */
     class Peers(val ok: Boolean, val list: List<PeerInfo>, val error: String?)
+
+    /**
+     * `GET /api/rooms/{id}`의 참가자 — 방 상단 「pickle dots +2」를 눌렀을 때(v4.4.7).
+     * [error]가 null인데 [people]이 비었으면 "참가자 목록을 주지 않는 서버"다.
+     */
+    class RoomPeople(
+        val ok: Boolean,
+        val roomId: String,
+        val people: List<RoomPerson>,
+        val error: String?
+    )
 
     /** 「방 고르기」가 보여 줄 목록. */
     class Rooms(val ok: Boolean, val list: List<RoomInfo>, val error: String?)
@@ -573,6 +590,48 @@ object OfficeClient {
     }
 
     /**
+     * 방 하나의 참가자 — 방 상단 참가자 칩(`pickle dots +2`)을 눌렀을 때 부른다(v4.4.7).
+     *
+     * `GET /api/rooms/{id}`는 참가자 `people[]`와 지금 답하는 사람(`typing[]`)을
+     * 함께 준다. 이 응답은 방의 글 전체도 싸므로 상한을 넓게 둔 [PEOPLE_MAX_BYTES]로
+     * 읽고, 방별 4초 간격은 그대로 지킨다([ignoreGate]면 건너뛴다).
+     */
+    fun roomPeople(ctx: Context, roomId: String, ignoreGate: Boolean = false): RoomPeople {
+        val room = roomId.trim()
+        if (room.isEmpty()) {
+            return RoomPeople(false, "", emptyList(), "방 코드가 비어 있습니다.")
+        }
+        val base = baseUrl(ctx)
+        val key = Prefs.officeKey(ctx).trim()
+        baseProblem(base)?.let { return RoomPeople(false, room, emptyList(), it) }
+        if (key.isEmpty()) {
+            return RoomPeople(false, room, emptyList(), "방 주인 열쇠가 없습니다. 설정에서 열쇠를 먼저 넣어 주세요.")
+        }
+        OfficeKey.problem(key)?.let { return RoomPeople(false, room, emptyList(), it) }
+        // 방금 이 방을 읽었으면 기다린다 — 참가자 목록 하나 때문에 글 읽기를 막지 않는다.
+        if (!ignoreGate && roomGates.waitMs(room) > 0L) {
+            return RoomPeople(false, room, emptyList(), null)
+        }
+
+        val url = base + "/api/rooms/" + URLEncoder.encode(room, "UTF-8")
+        val reply = call("GET", url, key, null, READ_TIMEOUT_MS, room, PEOPLE_MAX_BYTES)
+        reply.failure?.let { return RoomPeople(false, room, emptyList(), it) }
+        if (reply.code !in 200..299) {
+            return RoomPeople(false, room, emptyList(), RoomJson.codeError(reply.code, reply.body))
+        }
+        val people = RoomPeopleJson.parse(reply.body)
+        if (people.isEmpty()) {
+            return RoomPeople(
+                false,
+                room,
+                emptyList(),
+                "이 방의 참가자 목록을 받지 못했습니다 · 서버가 참가자 정보를 주지 않습니다"
+            )
+        }
+        return RoomPeople(true, room, people, null)
+    }
+
+    /**
      * `POST /api/rooms` `{kind: "chat", who: [{machine, key}…]}` — 1~10명.
      * 규격과 실제 서버(`server.mjs`)의 "새 대화" 경로 그대로다.
      */
@@ -823,7 +882,8 @@ object OfficeClient {
         key: String,
         body: String?,
         readTimeoutMs: Int,
-        roomId: String? = null
+        roomId: String? = null,
+        maxBytes: Int = MAX_BYTES
     ): Reply {
         if (roomId != null) roomGates.markRead(roomId) else markRead()
         try {
@@ -852,7 +912,7 @@ object OfficeClient {
                 code = conn.responseCode
                 retryAfter = conn.getHeaderField("Retry-After")?.trim()?.toLongOrNull() ?: 0L
                 val stream: InputStream? = if (code in 200..299) conn.inputStream else conn.errorStream
-                text = stream?.let { readCapped(it) } ?: ""
+                text = stream?.let { readCapped(it, maxBytes) } ?: ""
             } finally {
                 try {
                     conn.disconnect()
@@ -933,15 +993,15 @@ object OfficeClient {
 
     private fun longPollSeconds(waitSec: Int): Int = waitSec.coerceIn(1, 50)
 
-    private fun readCapped(input: InputStream): String {
+    private fun readCapped(input: InputStream, maxBytes: Int = MAX_BYTES): String {
         val buf = ByteArrayOutputStream()
         val chunk = ByteArray(8 * 1024)
         var total = 0
         input.use { stream ->
-            while (total < MAX_BYTES) {
+            while (total < maxBytes) {
                 val n = stream.read(chunk)
                 if (n <= 0) break
-                val take = minOf(n, MAX_BYTES - total)
+                val take = minOf(n, maxBytes - total)
                 buf.write(chunk, 0, take)
                 total += take
             }
