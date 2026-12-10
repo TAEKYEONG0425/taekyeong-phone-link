@@ -206,15 +206,20 @@ object PickleBars {
     }
 
     /**
-     * `GET /api/peers?v=2`의 세션 목록에서 피클만 골라 상태바 목록으로.
-     * 피클이 아닌 세션(크루·오르카 등)에는 `quota*` 필드 자체가 없으므로
-     * [QuotaJson.isPickle]로 거른다.
+     * `GET /api/peers?v=2`의 세션 목록에서 한도 상태바 목록을 만든다 (v4.4.9).
+     *
+     * - `machine == "pickle"`인 세션은 한도를 못 받았어도(`null`) 늘 들어간다 — `—`로 표시.
+     * - 그 밖의 세션(`muse`·`tool` 등)은 한도가 있는 것만 들어간다
+     *   (`quotaPct != null || quotaExhausted`). 뮤즈 참가자(`쿵`·`콩`)가 이 길로 붙는다.
+     *   한도가 없는 크루·오르카·웹 손님은 예전처럼 빠진다.
      */
     fun fromPeers(sessions: List<PeerInfo>): List<PickleBar> {
         val seen = LinkedHashSet<String>()
         val out = ArrayList<PickleBar>()
         for (s in sessions) {
-            if (s.machine.trim().lowercase() != "pickle") continue
+            val isPickle = s.machine.trim().equals("pickle", ignoreCase = true)
+            // 피클은 늘, 피클이 아니면 한도를 받은 것만 — 참가자 목록에 뮤즈가 섞여 와도 된다.
+            if (!isPickle && s.quotaPct == null && !s.quotaExhausted) continue
             val name = s.name.trim()
             if (name.isEmpty()) continue
             val key = s.pickleId.trim().ifEmpty { name }
