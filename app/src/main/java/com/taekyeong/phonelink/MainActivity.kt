@@ -102,6 +102,12 @@ class MainActivity : AppCompatActivity() {
 
         /** 방 목록을 다시 부르는 최소 간격(탭을 오갈 때 매번 부르지 않게). */
         private const val ROOM_LIST_GAP_MS = 5_000L
+
+        /** 피클 한도를 다시 물어보는 간격 — 피클 앱이 알려 주는 마지막 값이다(v4.4.7). */
+        private const val PICKLE_QUOTA_GAP_MS = 60_000L
+
+        /** 참가자 목록을 다시 읽는 최소 간격(칩을 여러 번 눌러도 방 API를 쏟지 않게). */
+        private const val PEOPLE_GAP_MS = 8_000L
     }
 
     /** 하단 탭. 화면 셋은 같은 자리(contentHost)를 나눠 쓴다. */
@@ -299,6 +305,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvSidebarUsageTokens: TextView
     private lateinit var tvSidebarUsageCost: TextView
     private lateinit var tvSidebarQuota: TextView
+
+    // ---- 피클 한도 상태바·참가자 팝업 (v4.4.7)
+    private lateinit var pickleQuotaBox: View
+    private lateinit var pickleQuotaBars: LinearLayout
+    private lateinit var btnPickleQuotaRefresh: TextView
+    private lateinit var pickleQuotaStrip: View
+    private lateinit var pickleQuotaChips: LinearLayout
     private lateinit var workspaceChipScroll: View
     private lateinit var workspaceChipBar: LinearLayout
     private lateinit var workspaceScroll: ScrollView
@@ -365,6 +378,17 @@ class MainActivity : AppCompatActivity() {
     /** 방별 한도 소진 보고 여부 — 사이드바·홈 요약에만 쓴다(카드에는 %도 한도도 없다). */
     private val roomQuota = HashMap<String, Boolean>()
     private var quotaRooms = 0
+
+    /** 피클별 남은 한도 — 마지막으로 받은 값(v4.4.7). 비어 있으면 상태바를 숨긴다. */
+    private var pickleBars: List<PickleBar> = emptyList()
+    private var pickleQuotaBusy = false
+    private var lastPickleQuotaAt = 0L
+
+    /** 방별 참가자 목록을 마지막으로 읽은 때(방 코드 → ms). */
+    private val lastPeopleAt = HashMap<String, Long>()
+
+    /** 한도 상태바를 마지막으로 그린 모양 — 같은 내용이면 다시 그리지 않는다. */
+    private var pickleQuotaSignature = ""
 
     /** 도구 모음 상태 — 글자 크기·열 수·상태 필터 (v4.4.3). */
     private var fontSp = DeskFont.DEFAULT
@@ -516,6 +540,11 @@ class MainActivity : AppCompatActivity() {
         tvSidebarUsageTokens = findViewById(R.id.tvSidebarUsageTokens)
         tvSidebarUsageCost = findViewById(R.id.tvSidebarUsageCost)
         tvSidebarQuota = findViewById(R.id.tvSidebarQuota)
+        pickleQuotaBox = findViewById(R.id.pickleQuotaBox)
+        pickleQuotaBars = findViewById(R.id.pickleQuotaBars)
+        btnPickleQuotaRefresh = findViewById(R.id.btnPickleQuotaRefresh)
+        pickleQuotaStrip = findViewById(R.id.pickleQuotaStrip)
+        pickleQuotaChips = findViewById(R.id.pickleQuotaChips)
         workspaceChipScroll = findViewById(R.id.workspaceChipScroll)
         workspaceChipBar = findViewById(R.id.workspaceChipBar)
         workspaceScroll = findViewById(R.id.workspaceScroll)
@@ -762,7 +791,7 @@ class MainActivity : AppCompatActivity() {
         s.javaScriptCanOpenWindowsAutomatically = false
         s.setSupportMultipleWindows(false)
         try {
-            s.userAgentString = s.userAgentString + " Linkong/4.4.6"
+            s.userAgentString = s.userAgentString + " Linkong/4.4.7"
         } catch (t: Throwable) {
             CrashCatcher.note(this, "User-Agent", t)
         }
@@ -1915,6 +1944,8 @@ class MainActivity : AppCompatActivity() {
         fontSp = Prefs.messageFontSize(this)
         columnChoice = Prefs.workspaceColumns(this)
         filterChoice = Prefs.workspaceFilter(this)
+        // v4.4.7 피클 한도 — 마지막으로 받은 값을 먼저 그려 두고, 새 값을 곧 물어본다.
+        pickleBars = PickleBars.decode(Prefs.pickleQuotaCache(this))
     }
 
     private fun persistDrafts() {
@@ -1937,6 +1968,7 @@ class MainActivity : AppCompatActivity() {
         btnRefreshAll.setOnClickListener { refreshEverything() }
         btnNewRoom.setOnClickListener { createRoomFlow() }
         btnSidebarNew.setOnClickListener { createRoomFlow() }
+        btnPickleQuotaRefresh.setOnClickListener { loadPickleQuotas(force = true) }
         btnWorkspaceFix.setOnClickListener { openOfficeSettings() }
         btnSidebarToggle.setOnClickListener {
             sidebarCollapsed = !sidebarCollapsed
@@ -1997,6 +2029,7 @@ class MainActivity : AppCompatActivity() {
         paintToolbar()
         updateWorkspaceUsage()
         renderSidebar()
+        renderPickleQuotas()
     }
 
     /**
@@ -2235,6 +2268,8 @@ class MainActivity : AppCompatActivity() {
             if (btnSidebarToggle.visibility != toggleWanted) btnSidebarToggle.visibility = toggleWanted
             val toggleText = if (sidebarCollapsed) "☰" else "‹︎"
             if (btnSidebarToggle.text?.toString() != toggleText) btnSidebarToggle.text = toggleText
+            // 사이드바가 숨으면 피클 한도는 상단 가로 줄로, 서면 왼쪽 상태바로 보인다.
+            renderPickleQuotas()
         } catch (t: Throwable) {
             CrashCatcher.note(this, "사이드바 폭", t)
         }
@@ -2366,6 +2401,8 @@ class MainActivity : AppCompatActivity() {
             applySidebarVisibility()
             renderSidebar()
             refreshRoomMessages(force = true)
+            // 연결된 피클이 바뀌었을 수 있다 — 방 목록을 받을 때 한도도 같이 본다.
+            loadPickleQuotas(force = false)
         } catch (t: Throwable) {
             CrashCatcher.note(this, "방 카드 그리기", t)
             showWorkspaceHint("방 카드를 그리지 못했습니다 · ↻로 다시 시도해 주세요")
@@ -2450,9 +2487,16 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    /**
+     * 참여자 칩(`pickle dots +2`) 줄 — 카드 머리·대화방 머리 모두 같은 곳을 그린다.
+     *
+     * v4.4.7부터 **누를 수 있다**: 누르면 이 방의 전체 참가자·연결 상태 팝업
+     * ([openParticipants])이 열린다. `+2`가 누구인지 보이지 않던 자리다.
+     */
     private fun renderBadges(container: LinearLayout, info: RoomInfo?) {
         try {
             container.removeAllViews()
+            val roomId = info?.id ?: activeRoomId.orEmpty()
             val badges = WorkspaceText.badges(
                 info?.people ?: emptyList(),
                 info?.count?.toInt() ?: 0
@@ -2472,10 +2516,234 @@ class MainActivity : AppCompatActivity() {
                 lp.marginEnd = dp(4)
                 container.addView(chip, lp)
             }
+            if (badges.isNotEmpty()) {
+                // 누를 수 있다는 표시 — 오른쪽 꺽쇠 하나.
+                val more = TextView(this).apply {
+                    this.text = "›"
+                    textSize = 11f
+                    setTextColor(0xFF94A3B8.toInt())
+                    setPadding(dp(2), 0, dp(4), dp(2))
+                }
+                container.addView(more)
+            }
             container.visibility = if (badges.isEmpty()) View.GONE else View.VISIBLE
+            if (badges.isNotEmpty() && roomId.isNotEmpty()) {
+                container.isClickable = true
+                container.contentDescription = "참가자 목록 보기"
+                container.setOnClickListener { openParticipants(roomId) }
+            } else {
+                container.isClickable = false
+                container.contentDescription = null
+                container.setOnClickListener(null)
+            }
         } catch (t: Throwable) {
             CrashCatcher.note(this, "참여자 배지", t)
         }
+    }
+
+    // ---------------------------------------------- 참가자 팝업 (v4.4.7)
+
+    /** 저장해 둔 참가자 목록 — 팝업을 바로 채운다(빈 화면 없이). */
+    private fun cachedPeople(roomId: String): List<RoomPerson> =
+        RoomPeopleJson.decode(Prefs.roomPeople(this, roomId))
+
+    /**
+     * 방 상단 참가자 칩을 누르면 여는 팝업.
+     *
+     * 지난번에 읽은 목록을 바로 보여 주고, 8초가 지났으면 새로 읽어 고친다.
+     * 각 줄은 아이콘·이름·종류(`pickle`/`dots`)·상태(`돌고 있음`/`연결됨`/`초대 대기`)
+     * 이고, 피클이면 `남음 72%`(또는 `한도 소진`) 배지가 붙는다.
+     */
+    private fun openParticipants(roomId: String) {
+        val id = roomId.trim()
+        if (id.isEmpty()) return
+        try {
+            val label = roomInfos[id]?.label ?: Prefs.roomName(this, id).ifEmpty { id }
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(18), dp(4), dp(18), dp(6))
+            }
+            val cached = cachedPeople(id)
+            val dialog = AlertDialog.Builder(this)
+                .setTitle(label + " · 참가자")
+                .setView(ScrollView(this).apply { addView(box) })
+                .setPositiveButton("닫기", null)
+                .setNeutralButton("↻ 새로고침", null)
+                .create()
+            dialog.setOnShowListener {
+                renderPeopleRows(box, cached, if (cached.isEmpty()) "참가자를 불러오는 중…" else null)
+                dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener {
+                    loadPeople(dialog, box, id, force = true)
+                }
+            }
+            dialog.show()
+            val now = System.currentTimeMillis()
+            val fresh = now - (lastPeopleAt[id] ?: 0L) <= PEOPLE_GAP_MS
+            if (!fresh) loadPeople(dialog, box, id, force = false)
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "참가자 팝업", t)
+            toastLong("참가자 목록을 열지 못했습니다")
+        }
+    }
+
+    /** 방 하나의 참가자를 읽어 팝업을 고친다. 팝업이 닫혔으면 아무것도 하지 않는다. */
+    private fun loadPeople(dialog: AlertDialog, box: LinearLayout, roomId: String, force: Boolean) {
+        Bg.start("ws-people-$roomId") {
+            val r = try {
+                OfficeClient.roomPeople(applicationContext, roomId, ignoreGate = force)
+            } catch (t: Throwable) {
+                CrashCatcher.note(applicationContext, "참가자 읽기: $roomId", t)
+                null
+            }
+            runOnUiThread {
+                if (!dialog.isShowing) return@runOnUiThread
+                if (r != null && r.ok) {
+                    lastPeopleAt[roomId] = System.currentTimeMillis()
+                    try {
+                        Prefs.setRoomPeople(this, roomId, RoomPeopleJson.encode(r.people))
+                    } catch (t: Throwable) {
+                        CrashCatcher.note(this, "참가자 저장", t)
+                    }
+                    dialog.setTitle(dialogTitle(roomId) + " · 참가자 " + r.people.size + "명")
+                    renderPeopleRows(box, r.people, null)
+                    return@runOnUiThread
+                }
+                val cached = cachedPeople(roomId)
+                val why = r?.error
+                when {
+                    cached.isNotEmpty() -> renderPeopleRows(box, cached, why ?: "잠시 뒤 ↻로 다시 읽습니다")
+                    why != null -> renderPeopleRows(box, emptyList(), why)
+                    else -> renderPeopleRows(box, emptyList(), "참가자를 불러오는 중…")
+                }
+            }
+        }
+    }
+
+    private fun dialogTitle(roomId: String): String =
+        roomInfos[roomId]?.label ?: Prefs.roomName(this, roomId).ifEmpty { roomId }
+
+    /** 참가자 줄들을 [box]에 그린다. [note]는 맨 아래 회색 한 줄. */
+    private fun renderPeopleRows(box: LinearLayout, people: List<RoomPerson>, note: String?) {
+        try {
+            box.removeAllViews()
+            for (person in people) box.addView(peopleRow(person))
+            if (note != null) {
+                box.addView(
+                    TextView(this).apply {
+                        text = note
+                        textSize = 11f
+                        setTextColor(0xFF94A3B8.toInt())
+                        setPadding(dp(2), dp(8), dp(2), dp(2))
+                    }
+                )
+            }
+            if (people.any { it.isPickle }) {
+                box.addView(
+                    TextView(this).apply {
+                        text = "한도는 피클 앱이 알려 준 마지막 값입니다"
+                        textSize = 10f
+                        setTextColor(0xFF94A3B8.toInt())
+                        setPadding(dp(2), dp(10), dp(2), dp(2))
+                    }
+                )
+            }
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "참가자 그리기", t)
+        }
+    }
+
+    /** 참가자 한 줄 — [원형 아이콘] 이름·종류 / 상태·남은 한도. */
+    private fun peopleRow(person: RoomPerson): View {
+        val speaker = DeskSpeakers.of(person.name)
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(0, dp(7), 0, dp(7))
+        }
+        val avatar = TextView(this).apply {
+            text = speaker.label
+            textSize = 13f
+            gravity = android.view.Gravity.CENTER
+            background = circle(speaker.color)
+        }
+        row.addView(avatar, LinearLayout.LayoutParams(dp(30), dp(30)))
+
+        val texts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(9), 0, 0, 0)
+        }
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+        }
+        head.addView(
+            TextView(this).apply {
+                text = person.name
+                textSize = 12.5f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                setTextColor(speaker.color)
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        if (person.typeLabel.isNotEmpty()) {
+            head.addView(
+                TextView(this).apply {
+                    text = person.typeLabel
+                    textSize = 9f
+                    setTextColor(0xFF64748B.toInt())
+                    background = rounded(0xFFF1F5F9.toInt(), 6)
+                    setPadding(dp(6), dp(1), dp(6), dp(2))
+                }
+            )
+        }
+        texts.addView(head)
+
+        val state = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(0, dp(3), 0, 0)
+        }
+        val label = person.stateLabel
+        state.addView(
+            TextView(this).apply {
+                text = label
+                textSize = 10f
+                setTextColor(peopleStateColor(label))
+                maxLines = 1
+            }
+        )
+        val quota = person.quotaText
+        if (quota != null) {
+            val color = if (person.exhausted) 0xFFB91C1C.toInt() else speaker.color
+            state.addView(
+                TextView(this).apply {
+                    text = quota
+                    textSize = 9.5f
+                    setTypeface(null, android.graphics.Typeface.BOLD)
+                    setTextColor(color)
+                    val alpha = (color and 0x00FFFFFF) or 0x1F000000
+                    background = rounded(alpha, 6)
+                    setPadding(dp(6), dp(1), dp(6), dp(2))
+                },
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { marginStart = dp(6) }
+            )
+        }
+        texts.addView(state)
+        row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        return row
+    }
+
+    /** 상태 색 — 돌고/연결은 초록, 대기·응답 없음은 주황, 나감은 회색. */
+    private fun peopleStateColor(label: String): Int = when {
+        label.startsWith("돌고") || label.startsWith("연결") -> 0xFF15803D.toInt()
+        label.startsWith("초대") || label.startsWith("응답") -> 0xFFB45309.toInt()
+        label.startsWith("나감") -> 0xFF64748B.toInt()
+        else -> 0xFFB91C1C.toInt()
     }
 
     /**
@@ -2716,6 +2984,214 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
+
+    // ---------------------------------------------- 피클 한도 상태바 (v4.4.7)
+
+    /**
+     * 피클별 남은 한도를 다시 물어본다 — `GET /api/peers?v=2`의 피클 세션.
+     *
+     * 한 요청으로 연결된 피클이 **전부** 오므로 새로 연결한 피클도 저절로 목록에
+     * 붙는다. 서버가 `null`을 주면 그대로 `null`로 두고 `—`(회색 트랙)로 그린다.
+     * [force]가 아니면 60초에 한 번만 부른다(탭 틱이 2초마다 돌기 때문).
+     */
+    private fun loadPickleQuotas(force: Boolean = false) {
+        if (!viewsReady) return
+        if (Prefs.officeKey(this).isEmpty()) {
+            renderPickleQuotas()
+            return
+        }
+        val now = System.currentTimeMillis()
+        if (!force && (pickleQuotaBusy || now - lastPickleQuotaAt < PICKLE_QUOTA_GAP_MS)) return
+        pickleQuotaBusy = true
+        lastPickleQuotaAt = now
+        Bg.start("ws-pickle-quota") {
+            val peers = try {
+                OfficeClient.listPeers(applicationContext)
+            } catch (t: Throwable) {
+                CrashCatcher.note(applicationContext, "피클 한도 읽기", t)
+                null
+            }
+            runOnUiThread {
+                pickleQuotaBusy = false
+                if (!viewsReady) return@runOnUiThread
+                if (peers != null && peers.ok) {
+                    val bars = PickleBars.fromPeers(peers.list)
+                    if (bars.isNotEmpty()) {
+                        pickleBars = bars
+                        try {
+                            Prefs.setPickleQuotaCache(this, PickleBars.encode(bars))
+                        } catch (t: Throwable) {
+                            CrashCatcher.note(this, "피클 한도 저장", t)
+                        }
+                    }
+                }
+                renderPickleQuotas()
+            }
+        }
+    }
+
+    /** 값을 못 받은 때도 있다 — 지난 값을 지우지 않고 그대로 둔다(있으면). */
+    private fun renderPickleQuotas() {
+        if (!viewsReady) return
+        try {
+            val sidebarShown = workspaceSidebar.visibility == View.VISIBLE
+            val signature = pickleBars.joinToString("|") {
+                it.name + ":" + it.text + ":" + it.stateText
+            } + "#" + sidebarShown
+            if (signature == pickleQuotaSignature) return
+            pickleQuotaSignature = signature
+
+            pickleQuotaBox.visibility = if (pickleBars.isEmpty()) View.GONE else View.VISIBLE
+            pickleQuotaBars.removeAllViews()
+            for (bar in pickleBars) pickleQuotaBars.addView(sidebarQuotaRow(bar))
+
+            // 좁은 화면·접힌 사이드바에서는 같은 값을 상단 가로 줄로 보여 준다.
+            pickleQuotaStrip.visibility =
+                if (pickleBars.isEmpty() || sidebarShown) View.GONE else View.VISIBLE
+            pickleQuotaChips.removeAllViews()
+            if (!sidebarShown) for (bar in pickleBars) pickleQuotaChips.addView(quotaStripChip(bar))
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "피클 한도 그리기", t)
+        }
+    }
+
+    /** 사이드바 한 줄 — [피클 이름] [72%] / 그 아래 100%→0% 바. */
+    private fun sidebarQuotaRow(bar: PickleBar): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(3), 0, dp(3))
+        }
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+        }
+        val dot = View(this).apply { background = circle(bar.color) }
+        head.addView(dot, LinearLayout.LayoutParams(dp(7), dp(7)))
+        head.addView(
+            TextView(this).apply {
+                text = bar.name
+                textSize = 10f
+                setTextColor(0xFFE2E8F0.toInt())
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setPadding(dp(6), 0, dp(4), 0)
+            },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        head.addView(
+            TextView(this).apply {
+                text = bar.text
+                textSize = 9.5f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                setTextColor(
+                    when {
+                        bar.exhausted -> 0xFFFCA5A5.toInt()
+                        bar.pct == null -> 0xFF64748B.toInt()
+                        else -> bar.color
+                    }
+                )
+                maxLines = 1
+            }
+        )
+        row.addView(head)
+        row.addView(
+            quotaTrack(bar, trackColor = 0xFF1E293B.toInt(), heightDp = 5),
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(5)
+            ).apply { topMargin = dp(4) }
+        )
+        return row
+    }
+
+    /** 좁은 화면의 가로 칩 하나 — 같은 값(이름·%)과 짧은 바. */
+    private fun quotaStripChip(bar: PickleBar): View {
+        val chip = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(0xFFF1F5F9.toInt(), 9)
+            setPadding(dp(8), dp(5), dp(8), dp(6))
+        }
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+        }
+        head.addView(View(this).apply { background = circle(bar.color) }, LinearLayout.LayoutParams(dp(6), dp(6)))
+        head.addView(
+            TextView(this).apply {
+                text = bar.name
+                textSize = 9.5f
+                setTextColor(0xFF334155.toInt())
+                maxLines = 1
+                setPadding(dp(5), 0, dp(6), 0)
+            }
+        )
+        head.addView(
+            TextView(this).apply {
+                text = bar.text
+                textSize = 9.5f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                setTextColor(
+                    when {
+                        bar.exhausted -> 0xFFB91C1C.toInt()
+                        bar.pct == null -> 0xFF94A3B8.toInt()
+                        else -> bar.color
+                    }
+                )
+                maxLines = 1
+            }
+        )
+        chip.addView(head)
+        chip.addView(
+            quotaTrack(bar, trackColor = 0xFFE2E8F0.toInt(), heightDp = 4),
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(4)).apply {
+                topMargin = dp(4)
+            }
+        )
+        val lp = LinearLayout.LayoutParams(dp(112), ViewGroup.LayoutParams.WRAP_CONTENT)
+        lp.marginEnd = dp(5)
+        chip.layoutParams = lp
+        return chip
+    }
+
+    /**
+     * 100%→0% 바. [PickleBar.fill]이 null이면(아직 못 받음) 트랙만 남긴다 —
+     * 0%나 100%를 지어내지 않는다.
+     */
+    private fun quotaTrack(bar: PickleBar, trackColor: Int, heightDp: Int): View {
+        val track = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = rounded(trackColor, heightDp)
+        }
+        val fill = bar.fill
+        if (fill != null && fill > 0f) {
+            val parts = 1000
+            val used = (fill * parts).toInt().coerceIn(1, parts - 1)
+            track.addView(
+                View(this).apply { background = rounded(bar.color, heightDp) },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, used.toFloat())
+            )
+            track.addView(
+                View(this),
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, (parts - used).toFloat())
+            )
+        }
+        return track
+    }
+
+    /** 둥근 사각형 배경([radiusDp]가 절반이면 알약). */
+    private fun rounded(color: Int, radiusDp: Int): android.graphics.drawable.GradientDrawable =
+        android.graphics.drawable.GradientDrawable().apply {
+            shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+            cornerRadius = dp(radiusDp).toFloat()
+            setColor(color)
+        }
+
+    /** 원형 배경 — 참가자 아바타·점. */
+    private fun circle(color: Int): android.graphics.drawable.GradientDrawable =
+        android.graphics.drawable.GradientDrawable().apply {
+            shape = android.graphics.drawable.GradientDrawable.OVAL
+            setColor(color)
+        }
 
     // ------------------------------------------------------ 방 상세(대화방) v4.4.2
 
@@ -3187,7 +3663,10 @@ class MainActivity : AppCompatActivity() {
         updateWorkspaceUsage()
         // 워크스페이스가 보이는 동안만 방의 새 글을 다시 물어본다 — 다른 탭에서
         // 몇 초마다 방 API를 부르지 않게.
-        if (tab == Tab.WORKSPACE) refreshRoomMessages(force = false)
+        if (tab == Tab.WORKSPACE) {
+            refreshRoomMessages(force = false)
+            loadPickleQuotas(force = false)
+        }
 
         val sb = StringBuilder()
         sb.append(if (paused) "⏸ 일시정지 — 헤더의 ▶로 다시 시작" else "● 활성 — 접근성이 켜져 있는 동안 계속 동작")
