@@ -334,6 +334,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvDetailState: TextView
     private lateinit var tvDetailTask: TextView
     private lateinit var roomDetailBadges: LinearLayout
+    /** 참가자 칩 + 담당 업무 한 줄 — 키보드가 올라와 있는 동안 접는다 (v4.4.10). */
+    private lateinit var detailSubRow: View
     private lateinit var detailScroll: ScrollView
     private lateinit var detailMessages: LinearLayout
     private lateinit var tvDetailEmpty: TextView
@@ -400,6 +402,16 @@ class MainActivity : AppCompatActivity() {
 
     private var detailBusy = false
     private var lastDetailAt = 0L
+
+    /**
+     * 대화방이 맨 아래(최근 글)를 보고 있는가 — 키보드가 올라와 창이 줄어도
+     * 최근 글을 따라갈지 정한다 (v4.4.10). 위로 올려 지난 글을 읽는 중이면
+     * 거짓이 되어 읽던 자리를 지킨다.
+     */
+    private var detailFollowing = true
+
+    /** 키보드가 올라와 있는가 — 올라와 있는 동안 상단 둘째 줄을 접는다 (v4.4.10). */
+    private var detailImeUp = false
 
     /** 초안 저장을 잠깐 미루는 일 — 글자를 칠 때마다 폰에 쓰지 않게. */
     private val saveDraftsSoon = Runnable { persistDrafts() }
@@ -517,6 +529,7 @@ class MainActivity : AppCompatActivity() {
         tvDetailState = findViewById(R.id.tvDetailState)
         tvDetailTask = findViewById(R.id.tvDetailTask)
         roomDetailBadges = findViewById(R.id.roomDetailBadges)
+        detailSubRow = findViewById(R.id.detailSubRow)
         detailScroll = findViewById(R.id.detailScroll)
         detailMessages = findViewById(R.id.detailMessages)
         tvDetailEmpty = findViewById(R.id.tvDetailEmpty)
@@ -791,7 +804,7 @@ class MainActivity : AppCompatActivity() {
         s.javaScriptCanOpenWindowsAutomatically = false
         s.setSupportMultipleWindows(false)
         try {
-            s.userAgentString = s.userAgentString + " Linkong/4.4.9"
+            s.userAgentString = s.userAgentString + " Linkong/4.4.10"
         } catch (t: Throwable) {
             CrashCatcher.note(this, "User-Agent", t)
         }
@@ -2004,6 +2017,27 @@ class MainActivity : AppCompatActivity() {
             val id = activeRoomId ?: return@setOnClickListener
             editRoomTask(id, tvDetailName.text.toString())
         }
+        // ---- 키보드 (v4.4.10)
+        // 창이 키보드만큼 줄면(adjustResize) 이 스크롤의 높이도 줄어든다. 그때
+        // ① 맨 아래를 보고 있었으면 최근 글로 따라 올리고 ② 상단 둘째 줄을 접어
+        // 대화가 보이는 자리를 넓힌다. 지난 글을 읽는 중이면 자리를 지킨다.
+        detailScroll.setOnScrollChangeListener { v, _, scrollY, _, _ ->
+            val sv = v as? ScrollView ?: return@setOnScrollChangeListener
+            detailFollowing = ChatKeyboard.atBottom(
+                scrollY,
+                sv.height,
+                sv.getChildAt(0)?.height ?: 0,
+                dp(ChatKeyboard.BOTTOM_SLOP_DP)
+            )
+        }
+        detailScroll.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+            onDetailResized(bottom - top, oldBottom - oldTop)
+        }
+        // 입력창을 누르면 키보드가 올라온다 — 그 순간 이미 맨 아래로 붙여 두면
+        // 창이 줄어들 때 최근 글이 가려지지 않는다.
+        etDetailDraft.setOnFocusChangeListener { _, hasFocus ->
+            if (hasFocus) pinDetailToBottom()
+        }
         // 상세 입력창도 목록 카드와 **같은** 방별 초안 자리를 쓴다 — 어디서 쓰든
         // 그 방의 글이고, 나가도 초안이 남는다.
         etDetailDraft.addTextChangedListener(object : TextWatcher {
@@ -2470,6 +2504,17 @@ class MainActivity : AppCompatActivity() {
                 ticker.postDelayed(saveDraftsSoon, 400L)
             }
         })
+        // 목록 카드의 입력창을 누르면 키보드가 올라온다 (v4.4.10). 바깥
+        // ScrollView가 카드를 통째로 보여 줄 수는 없으니(카드가 화면보다 크다)
+        // 입력창이 보이는 자리까지 스크롤해, 키보드 밑에 깔리지 않게 한다.
+        card.etRoomDraft.setOnFocusChangeListener { v, hasFocus ->
+            if (hasFocus) {
+                v.requestRectangleOnScreen(
+                    android.graphics.Rect(0, 0, v.width, v.height + dp(10)),
+                    true
+                )
+            }
+        }
         card.btnRoomSend.setOnClickListener { sendRoom(card) }
         renderCachedMessages(card)
     }
@@ -2902,7 +2947,7 @@ class MainActivity : AppCompatActivity() {
                     fontSp,
                     Prefs.officeBase(this)
                 )
-                card.roomScroll.post { card.roomScroll.fullScroll(View.FOCUS_DOWN) }
+                pinToBottom(card.roomScroll)
             }
         } catch (t: Throwable) {
             CrashCatcher.note(this, "방 미리보기", t)
@@ -2954,7 +2999,7 @@ class MainActivity : AppCompatActivity() {
                     fontSp,
                     Prefs.officeBase(this)
                 )
-                card.roomScroll.post { card.roomScroll.fullScroll(View.FOCUS_DOWN) }
+                pinToBottom(card.roomScroll)
             }
             card.tvRoomState.text = when {
                 isSending(roomId) -> "보내는 중"
@@ -3226,8 +3271,13 @@ class MainActivity : AppCompatActivity() {
             detailMessages.removeAllViews()
             renderCachedDetail(id)
             lastDetailAt = 0L
+            // 방을 새로 열면 키보드 상태도 처음부터 — 둘째 줄은 펴 두고,
+            // 들어오자마자 최근 글을 따라가게 한다 (v4.4.10).
+            detailFollowing = true
+            detailImeUp = false
+            applyDetailChrome()
             refreshDetail(force = true)
-            scrollDetailToBottom()
+            pinDetailToBottom()
             renderSidebar()
         } catch (t: Throwable) {
             CrashCatcher.note(this, "방 들어가기", t)
@@ -3302,7 +3352,7 @@ class MainActivity : AppCompatActivity() {
                 fontSp,
                 Prefs.officeBase(this)
             )
-            scrollDetailToBottom()
+            pinDetailToBottom()
         } catch (t: Throwable) {
             CrashCatcher.note(this, "방 상세 캐시", t)
         }
@@ -3338,7 +3388,7 @@ class MainActivity : AppCompatActivity() {
                     fontSp,
                     Prefs.officeBase(this)
                 )
-                if (atBottom) scrollDetailToBottom()
+                if (atBottom) pinDetailToBottom()
             }
             tvDetailState.text = when {
                 r.error != null -> "새 글 못 받음"
@@ -3358,12 +3408,73 @@ class MainActivity : AppCompatActivity() {
     /** 대화방이 맨 아래를 보여 주고 있는지(모르면 참 — 새 글을 따라간다). */
     private fun detailAtBottom(): Boolean {
         val child = detailScroll.getChildAt(0) ?: return true
-        if (child.height == 0) return true
-        return detailScroll.scrollY + detailScroll.height >= child.bottom - dp(24)
+        return ChatKeyboard.atBottom(
+            detailScroll.scrollY,
+            detailScroll.height,
+            child.height,
+            dp(ChatKeyboard.BOTTOM_SLOP_DP)
+        )
     }
 
-    private fun scrollDetailToBottom() {
-        detailScroll.post { detailScroll.fullScroll(View.FOCUS_DOWN) }
+    /**
+     * 스크롤 뷰를 맨 아래(최근 글)로 — 포커스는 건드리지 않는다 (v4.4.10).
+     *
+     * 예전에는 `fullScroll(FOCUS_DOWN)`을 썼는데, 그 함수는 범위 안의 포커스
+     * 받을 수 있는 뷰로 **포커스를 옮긴다**. 그래서 4초마다 새 글을 그릴 때마다
+     * 입력창의 커서를 빼앗아 키보드가 내려갈 수 있었다. 스크롤 위치만 끝으로
+     * 옮기면 커서도 키보드도 그대로다(목록 카드 대화창도 같은 규칙).
+     */
+    private fun pinToBottom(scroll: View) {
+        scroll.post {
+            try {
+                val child = (scroll as? ViewGroup)?.getChildAt(0) ?: return@post
+                val max = (child.height - scroll.height).coerceAtLeast(0)
+                scroll.scrollTo(0, max)
+            } catch (t: Throwable) {
+                CrashCatcher.note(this, "대화 맨 아래로", t)
+            }
+        }
+    }
+
+    /** 대화방을 맨 아래(최근 글)로 붙인다. [pinToBottom]의 대화방 판. */
+    private fun pinDetailToBottom() = pinToBottom(detailScroll)
+
+    /**
+     * 대화방 스크롤 높이가 바뀌었다 (v4.4.10).
+     *
+     * `adjustResize`(매니페스트)로 창이 키보드 높이만큼 줄면 이 높이가 줄어든다.
+     * 줄어든 만큼 `ScrollView`는 `scrollY`를 그대로 두므로, 아무것도 하지 않으면
+     * 보던 최근 글이 입력창 밑으로 밀려난다. 그래서
+     * ① 맨 아래를 보고 있었으면(또는 입력창에 커서가 있으면) 맨 아래로 다시 붙이고
+     * ② 키보드가 올라와 있으면 상단 둘째 줄(참가자·담당 업무)을 접어 대화가
+     *    보이는 자리를 넓힌다. 키보드가 내려가면 둘째 줄을 다시 편다.
+     *
+     * 문턱([ChatKeyboard.IME_MIN_DP])보다 작은 변화는 키보드가 아니다 — 둘째 줄을
+     * 접어 생기는 20dp 남짓의 변화가 "키보드가 내려왔다"로 읽혀 깜빡이지 않는다.
+     */
+    private fun onDetailResized(newHeight: Int, oldHeight: Int) {
+        if (activeRoomId == null || newHeight <= 0 || oldHeight <= 0) return
+        try {
+            val min = dp(ChatKeyboard.IME_MIN_DP)
+            val follow = ChatKeyboard.follow(detailFollowing, etDetailDraft.hasFocus())
+            val up = ChatKeyboard.keyboardUp(detailImeUp, oldHeight, newHeight, min)
+            if (up != detailImeUp) {
+                detailImeUp = up
+                applyDetailChrome()
+            }
+            if (follow) pinDetailToBottom()
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "대화방 높이 변화", t)
+        }
+    }
+
+    /** 키보드가 올라와 있는 동안 상단 둘째 줄을 접는다 (v4.4.10). */
+    private fun applyDetailChrome() {
+        try {
+            detailSubRow.visibility = if (detailImeUp) View.GONE else View.VISIBLE
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "대화방 머리 접기", t)
+        }
     }
 
     /** 대화방의 「보내기」 — 목록 카드와 같은 [sending] 자리로 이 방만 잠근다. */
