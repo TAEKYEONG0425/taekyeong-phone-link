@@ -21,18 +21,24 @@ import android.os.VibratorManager
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.media.ToneGenerator
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import java.util.Locale
 
 /**
  * 「금콩아」 호출어 대기 — 포그라운드 서비스(`microphone`).
  *
  * 두 가지를 한다.
- *  1. **상시 대기**([ACTION_START]): 음성 인식을 계속 다시 걸어 두고, 부분 결과에서
- *     "금콩아"가 보이면 짧게 울리고(진동+삑) 그다음 말을 명령으로 받아
- *     [AgentEngine]에 넘긴다. 한숨에 "금콩아 유튜브 틀어줘"라고 하면 같은 인식
- *     안에서 명령까지 받는다.
+ *  1. **상시 대기**([ACTION_START]): 음성 인식을 계속 다시 걸어 두고, 결과 후보
+ *     목록에서 "금콩아"(와 흔한 오인식)가 보이면 짧게 울리고(진동+삑) 그다음 말을
+ *     명령으로 받아 [AgentEngine]에 넘긴다. 한숨에 "금콩아 유튜브 틀어줘"라고 하면
+ *     같은 인식 안에서 명령까지 받는다.
+ *     - **"금콩아"만 불렀을 때**는 `"네, 말씀하세요"`를 TTS로 먼저 들려주고, 그 말이
+ *       **끝난 뒤에** 명령 듣기를 건다(v4.4.8). 말하는 동안에는 인식기를 닫아 두어
+ *       마이크가 자기 목소리를 명령으로 받지 않게 한다.
  *  2. **한 번 듣기**([ACTION_ONCE]): 홈 화면 위젯의 🎤가 부르는 길. 대기 토글이
  *     꺼져 있어도 이때만 마이크를 열고, 명령 하나를 받고 스스로 끝난다.
  *
@@ -67,6 +73,9 @@ class WakeWordService : Service() {
         /** 말이 없을 때 다시 거는 간격 — 짧게 유지해 반응을 빠르게. */
         private const val RETRY_MS = 420L
 
+        /** 한 번 인식에 받을 후보 수 — 1순위가 틀려도 다음 후보에서 호출어를 찾는다. */
+        private const val MAX_RESULTS = 5
+
         /** 연속 실패(권한·서버·인식기 오류) 허용 횟수. */
         private const val MAX_FAILS = 6
 
@@ -83,6 +92,24 @@ class WakeWordService : Service() {
 
         /** 주인이 ⏸를 눌렀다 — 마이크를 닫고 ▶를 기다리는 상태. */
         private const val MODE_PAUSED = 3
+
+        /** 호출어만 들었을 때의 음성 응답. */
+        private const val REPLY_TEXT = "네, 말씀하세요"
+
+        /**
+         * 응답이 끝났다는 콜백이 오지 않아도(멈춘 TTS 엔진) 이만큼 지나면 명령
+         * 듣기를 건다 — 응답 하나 때문에 호출어가 먹통이 되면 안 된다.
+         */
+        private const val REPLY_TIMEOUT_MS = 2_500L
+
+        /** 응답 한 줄의 발화 id — 늦게 도착한 다른 발화의 콜백을 걸러 낸다. */
+        private const val REPLY_UTTERANCE = "linkong-wake-reply"
+
+        /** TTS 상태: 아직 안 만듦 / 만드는 중 / 쓸 수 있음 / 이 기기에서는 못 씀. */
+        private const val TTS_NONE = 0
+        private const val TTS_INIT = 1
+        private const val TTS_READY = 2
+        private const val TTS_BROKEN = 3
 
         /** 일시정지 동안 ▶가 눌렸는지 보는 간격. */
         private const val PAUSE_WATCH_MS = 3_000L
@@ -146,6 +173,18 @@ class WakeWordService : Service() {
     private var rec: SpeechRecognizer? = null
     private var gen = 0
     private var tone: ToneGenerator? = null
+
+    /** "네, 말씀하세요"를 말하는 TTS. 처음 필요할 때 만들고, 서비스가 끝나면 정리한다. */
+    private var tts: TextToSpeech? = null
+    private var ttsState = TTS_NONE
+
+    /** TTS가 준비되는 동안 기다리는 응답 글. */
+    private var pendingReply: String? = null
+
+    /** 응답이 끝나면 할 일(명령 듣기 시작). null이면 기다리는 응답이 없다. */
+    private var replyDone: (() -> Unit)? = null
+
+    private val replyTimeout = Runnable { finishReply() }
 
     private val timeout = Runnable { onTimeout() }
     private val retry = Runnable { if (!destroyed && mode == MODE_WAKE) listen() }
@@ -218,6 +257,7 @@ class WakeWordService : Service() {
         live = null
         main.removeCallbacksAndMessages(null)
         releaseRecognizer()
+        releaseTts()
         releaseTone()
         try {
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -302,7 +342,8 @@ class WakeWordService : Service() {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ko-KR")
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "ko-KR")
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, mode == MODE_WAKE)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            // 후보를 여러 개 받아 1순위가 틀려도 2·3순위에서 호출어를 찾는다.
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, MAX_RESULTS)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
         }
         try {
@@ -324,10 +365,10 @@ class WakeWordService : Service() {
 
         override fun onPartialResults(partialResults: Bundle?) {
             if (mine != gen || mode != MODE_WAKE || wakeHeard) return
-            val text = firstText(partialResults) ?: return
+            // 후보 전체를 본다 — 1순위를 틀려도 2·3순위에서 호출어를 찾는다.
             // "금콩아"가 보이는 순간 바로 알려 준다 — 말이 끝날 때까지 기다리면
             // 주인은 자기가 불린 게 들렸는지 모른 채 다시 부른다.
-            if (WakeWord.called(text)) {
+            if (WakeWord.calledIn(texts(partialResults))) {
                 wakeHeard = true
                 feedback()
                 updateNotification()
@@ -336,10 +377,9 @@ class WakeWordService : Service() {
 
         override fun onResults(results: Bundle?) {
             if (mine != gen) return
-            val text = firstText(results).orEmpty()
             when (mode) {
-                MODE_WAKE -> onWakeText(text)
-                MODE_COMMAND -> onCommandText(text)
+                MODE_WAKE -> onWakeResults(results)
+                MODE_COMMAND -> onCommandResults(results)
                 else -> Unit
             }
         }
@@ -350,37 +390,39 @@ class WakeWordService : Service() {
         }
     }
 
-    /** 상시 대기 중에 들린 한 줄. */
-    private fun onWakeText(text: String) {
+    /** 상시 대기 중에 들린 결과 — 후보 목록 전체에서 호출어를 찾는다. */
+    private fun onWakeResults(results: Bundle?) {
         main.removeCallbacks(timeout)
-        val hit = WakeWord.match(text)
+        val hit = firstHit(results)
+        val heard = wakeHeard
+        wakeHeard = false
         when {
             // 한숨에 "금콩아 유튜브 틀어줘" — 같은 인식 안에서 명령까지 받았다.
             hit != null && hit.hasCommand -> {
-                if (!wakeHeard) feedback()
-                wakeHeard = false
+                if (!heard) feedback()
                 fails = 0
                 softFails = 0
                 submit(hit.command)
                 afterCommand()
             }
-            // "금콩아"만 — 이어서 명령을 받는다.
-            hit != null || wakeHeard -> {
-                if (!wakeHeard) feedback()
+            // "금콩아"만 — "네, 말씀하세요"로 답한 뒤 이어서 명령을 받는다.
+            hit != null || heard -> {
+                if (!heard) feedback()
                 fails = 0
                 softFails = 0
-                beginCommand()
+                replyThenCommand()
             }
             else -> idle()
         }
     }
 
-    /** 호출어 뒤에 이어진 명령. */
-    private fun onCommandText(text: String) {
+    /** 호출어 뒤에 이어진 명령 — 후보 중 처음 호출어가 걸리는 것을 쓴다. */
+    private fun onCommandResults(results: Bundle?) {
         main.removeCallbacks(timeout)
-        val spoken = text.trim()
+        val candidates = texts(results)
         // "금콩아"를 다시 붙여 말해도 명령만 남긴다.
-        val command = WakeWord.match(spoken)?.command ?: spoken
+        val command = WakeWord.firstMatch(candidates)?.command
+            ?: candidates.firstOrNull().orEmpty()
         if (command.isEmpty()) {
             note("무슨 말인지 못 알아들었어요")
         } else {
@@ -389,6 +431,25 @@ class WakeWordService : Service() {
             submit(command)
         }
         afterCommand()
+    }
+
+    /**
+     * "금콩아"만 불렀을 때 — 마이크를 닫고 `"네, 말씀하세요"`를 말한 뒤, **말이
+     * 끝난 다음** 명령을 듣는다. TTS가 자기 목소리를 명령으로 받지 않게 하는
+     * 지점이 여기다: 말하는 동안 인식기는 destroy 되어 있다.
+     */
+    private fun replyThenCommand() {
+        if (destroyed) return
+        main.removeCallbacks(timeout)
+        releaseRecognizer()
+        mode = MODE_COMMAND
+        wakeHeard = false
+        updateNotification(REPLY_TEXT)
+        speakReply(REPLY_TEXT) {
+            if (destroyed || mode != MODE_COMMAND) return@speakReply
+            updateNotification() // "듣고 있습니다 · 말씀하세요"
+            listen()
+        }
     }
 
     private fun onRecognitionError(error: Int) {
@@ -538,8 +599,9 @@ class WakeWordService : Service() {
         mode = MODE_NONE
         main.removeCallbacksAndMessages(null)
         releaseRecognizer()
-        releaseTone()
         destroyed = true
+        releaseTts()
+        releaseTone()
         try {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } catch (t: Throwable) {
@@ -584,6 +646,129 @@ class WakeWordService : Service() {
             t.startTone(ToneGenerator.TONE_PROP_BEEP, 120)
         } catch (t: Throwable) {
             // 소리가 막힌 기기 — 알림 고지는 남아 있다
+        }
+    }
+
+    // ------------------------------------------------------------- 음성 응답(TTS)
+
+    /**
+     * 짧은 음성 응답([REPLY_TEXT])을 말하고, **말이 끝난 뒤에** [onDone]을 부른다.
+     *
+     * TTS가 없거나 초기화에 실패한 기기에서는 기다리지 않고 바로 [onDone] — 응답
+     * 하나 때문에 명령 듣기가 늦어지는 일은 없다. 말이 끝났다는 콜백이 오지 않는
+     * 경우까지 대비해 [REPLY_TIMEOUT_MS] 안전 타임아웃을 함께 건다.
+     */
+    private fun speakReply(text: String, onDone: () -> Unit) {
+        if (destroyed) return
+        replyDone = onDone
+        main.removeCallbacks(replyTimeout)
+        main.postDelayed(replyTimeout, REPLY_TIMEOUT_MS)
+        when (ttsState) {
+            TTS_READY -> utter(text)
+            TTS_BROKEN -> finishReply()
+            else -> {
+                pendingReply = text
+                if (ttsState == TTS_NONE) startTts()
+            }
+        }
+    }
+
+    private fun utter(text: String) {
+        pendingReply = null
+        val t = tts
+        val started = try {
+            t != null && t.speak(text, TextToSpeech.QUEUE_FLUSH, null, REPLY_UTTERANCE) ==
+                TextToSpeech.SUCCESS
+        } catch (e: Throwable) {
+            false
+        }
+        if (!started) finishReply()
+    }
+
+    private fun startTts() {
+        ttsState = TTS_INIT
+        try {
+            tts = TextToSpeech(applicationContext) { status -> onTtsInit(status) }
+        } catch (t: Throwable) {
+            ttsState = TTS_BROKEN
+            CrashCatcher.note(this, "음성 응답 준비", t)
+            finishReply()
+        }
+    }
+
+    private fun onTtsInit(status: Int) {
+        if (destroyed) {
+            releaseTts()
+            return
+        }
+        if (status != TextToSpeech.SUCCESS) {
+            ttsState = TTS_BROKEN
+            finishReply()
+            return
+        }
+        val t = tts
+        val lang = try {
+            t?.setLanguage(Locale.KOREA)
+        } catch (e: Throwable) {
+            null
+        }
+        if (t == null || lang == TextToSpeech.LANG_MISSING_DATA || lang == TextToSpeech.LANG_NOT_SUPPORTED) {
+            ttsState = TTS_BROKEN
+            finishReply()
+            return
+        }
+        t.setOnUtteranceProgressListener(ttsListener)
+        ttsState = TTS_READY
+        pendingReply?.let { utter(it) }
+    }
+
+    private val ttsListener = object : UtteranceProgressListener() {
+        override fun onStart(utteranceId: String?) {}
+
+        override fun onDone(utteranceId: String?) {
+            if (utteranceId != REPLY_UTTERANCE) return
+            main.post { finishReply() }
+        }
+
+        @Deprecated("TTS 엔진의 옛 콜백") // 인터페이스가 요구한다 — onError(id, code)와 함께 온다.
+        override fun onError(utteranceId: String?) {
+            if (utteranceId != REPLY_UTTERANCE) return
+            main.post { finishReply() }
+        }
+
+        override fun onError(utteranceId: String?, errorCode: Int) {
+            if (utteranceId != REPLY_UTTERANCE) return
+            main.post { finishReply() }
+        }
+    }
+
+    /** 기다리던 응답을 끝내고 다음 할 일(명령 듣기)로 넘어간다 — 두 번 불러도 한 번만. */
+    private fun finishReply() {
+        main.removeCallbacks(replyTimeout)
+        val done = replyDone
+        replyDone = null
+        if (done == null || destroyed) return
+        done()
+    }
+
+    /** TTS를 반납한다 — 서비스가 끝나거나 인식이 꺼질 때 반드시 부른다. */
+    private fun releaseTts() {
+        main.removeCallbacks(replyTimeout)
+        pendingReply = null
+        replyDone = null
+        ttsState = TTS_NONE
+        val t = tts
+        tts = null
+        if (t == null) return
+        try {
+            t.stop()
+        } catch (e: Throwable) {
+            // 이미 멈춤
+        }
+        try {
+            t.shutdown()
+        } catch (e: Throwable) {
+            // 이미 반납
         }
     }
 
@@ -694,11 +879,16 @@ class WakeWordService : Service() {
 
     // ------------------------------------------------------------- helpers
 
-    private fun firstText(bundle: Bundle?): String? = try {
+    /** 인식 결과 번들의 후보들 — 빈 문자열은 버리고 순서는 인식기가 준 그대로 둔다. */
+    private fun texts(bundle: Bundle?): List<String> = try {
         bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-            ?.firstOrNull { it.isNotBlank() }
-            ?.trim()
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?: emptyList()
     } catch (t: Throwable) {
-        null
+        emptyList()
     }
+
+    /** 후보들 중 호출어가 처음 걸리는 것. */
+    private fun firstHit(bundle: Bundle?): WakeWord.Hit? = WakeWord.firstMatch(texts(bundle))
 }
