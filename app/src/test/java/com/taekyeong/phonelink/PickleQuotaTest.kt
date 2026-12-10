@@ -47,6 +47,43 @@ class PickleQuotaTest {
         }
     """.trimIndent()
 
+    /**
+     * v4.4.9 — 뮤즈 참가자(`쿵`·`콩`)가 피클 셋과 한 목록에 섞여 오는 응답.
+     * 뮤즈는 `machine`이 `muse`지만 `quota`/`quotaRemainingPct`를 실어 온다.
+     */
+    private val musePeersBody = """
+        {
+          "ok": true,
+          "machines": [
+            {"id":"pickle","label":"피클","error":null,"sessions":[
+              {"id":"p26479b99","key":"pickle:p26479b99","pickleId":"p26479b99","name":"금콩",
+               "status":"idle","machine":"pickle","harness":"pickle","mux":"피클",
+               "quota":$quotaFull,"quotaRemainingPct":72},
+              {"id":"p1a2b3c4d","key":"pickle:p1a2b3c4d","pickleId":"p1a2b3c4d","name":"태콩",
+               "status":"idle","machine":"pickle","harness":"pickle","mux":"피클",
+               "quota":{"remainingPct":41,"usedPct":59,"exhausted":false},"quotaRemainingPct":41},
+              {"id":"p329869ea","key":"pickle:p329869ea","pickleId":"p329869ea","name":"귤콩",
+               "status":"resting","machine":"pickle","harness":"pickle","mux":"피클",
+               "quota":null,"quotaRemainingPct":null}
+            ]},
+            {"id":"muse","label":"뮤즈","error":null,"sessions":[
+              {"id":"m1","key":"muse:m1","name":"쿵","status":"idle","machine":"muse",
+               "harness":"muse","mux":"뮤즈","quotaRemainingPct":82},
+              {"id":"m2","key":"muse:m2","name":"콩","status":"resting","machine":"muse",
+               "harness":"muse","mux":"뮤즈",
+               "quota":{"remainingPct":91,"allowance":200,"used":18,"exhausted":false},
+               "quotaRemainingPct":91}
+            ]},
+            {"id":"local","label":"로컬","error":null,"sessions":[
+              {"id":"s1","key":"local:1","name":"오르카","status":"idle","machine":"local",
+               "harness":"codex","mux":"코덱스"},
+              {"id":"s2","key":"tool:web","name":"웹 손님","status":"resting","machine":"tool",
+               "harness":"web","mux":"웹","quota":null,"quotaRemainingPct":null}
+            ]}
+          ]
+        }
+    """.trimIndent()
+
     private val roomBody = """
         {
           "ok": true, "id": "ae9a0f", "title": "비서방", "title2": "비서방",
@@ -211,6 +248,85 @@ class PickleQuotaTest {
         assertFalse(other.isPickle)
         assertNull(other.quotaPct)
         assertTrue(other.pickleId.isEmpty())
+    }
+
+    // ------------------------------------- 뮤즈 참가자가 섞인 목록 (v4.4.9)
+
+    @Test
+    fun `뮤즈 참가자도 한도가 있으면 피클 셋 아래에 함께 붙는다`() {
+        val bars = PickleBars.fromPeers(RoomJson.parsePeers(musePeersBody))
+        // 피클 셋 + 뮤즈 둘. 한도가 없는 오르카·움 손님은 빠진다.
+        assertEquals(5, bars.size)
+        assertEquals(listOf("금콩", "태콩", "귤콩", "콩", "쿵"), bars.map { it.name })
+        assertEquals(listOf(72, 41, null, 91, 82), bars.map { it.pct })
+        assertEquals("72%", bars[0].text)
+        assertEquals("—", bars[2].text)
+        assertEquals("91%", bars[3].text)
+        assertEquals("82%", bars[4].text)
+        // 한도는 기계 종류와 상관없이 읽힌다.
+        assertEquals("muse", RoomJson.parsePeers(musePeersBody).first { it.name == "쿵" }.machine)
+    }
+
+    @Test
+    fun `한도가 없는 피클이 아닌 세션은 상태바에 넣지 않는다`() {
+        val bars = PickleBars.fromPeers(RoomJson.parsePeers(musePeersBody))
+        assertFalse(bars.any { it.name == "오르카" })
+        assertFalse(bars.any { it.name == "움 손님" })
+        // 같은 목록에서는 피클 셋 중 한도가 null인 귤콩이 늘 남는다 — 피클은 한도가 없어도 자리 있다.
+        assertTrue(bars.any { it.name == "귤콩" && it.pct == null })
+    }
+
+    @Test
+    fun `한도 소진만 온 피클이 아닌 세션도 붙는다`() {
+        val body = """
+            {"ok":true,"machines":[{"id":"muse","sessions":[
+              {"id":"m3","key":"muse:m3","name":"쿵","status":"idle","machine":"muse",
+               "quota":{"remainingPct":3,"allowance":200,"used":200,"exhausted":true}}
+            ]}]}
+        """.trimIndent()
+        val bars = PickleBars.fromPeers(RoomJson.parsePeers(body))
+        assertEquals(1, bars.size)
+        assertEquals("쿵", bars[0].name)
+        assertEquals(0, bars[0].pct)
+        assertTrue(bars[0].exhausted)
+        assertEquals("한도 소진", bars[0].text)
+        assertEquals(0f, bars[0].fill!!, 0.001f)
+    }
+
+    @Test
+    fun `금콩 태콩 귤콩이 뮤즈보다 앞서고 뮤즈끼리는 이름순이다`() {
+        assertEquals(0, PickleBars.rankOf("금콩"))
+        assertEquals(1, PickleBars.rankOf("태콩"))
+        assertEquals(2, PickleBars.rankOf("귤콩"))
+        assertEquals(3, PickleBars.rankOf("콩"))
+        assertEquals(3, PickleBars.rankOf("쿵"))
+        // 입력 순서를 뒤집어도 정렬 결과는 같다 — 순위 먼저, 그 다음 이름순.
+        val shuffled = RoomJson.parsePeers(musePeersBody).reversed()
+        val bars = PickleBars.fromPeers(shuffled)
+        assertEquals(listOf("금콩", "태콩", "귤콩", "콩", "쿵"), bars.map { it.name })
+    }
+
+    @Test
+    fun `뮤즈도 정해진 세 가지 색을 빼고 제 색을 받는다`() {
+        val bars = PickleBars.fromPeers(RoomJson.parsePeers(musePeersBody))
+        val fixed = setOf(PickleBars.GREEN, PickleBars.SKY, PickleBars.PINK)
+        assertEquals(PickleBars.GREEN, bars[0].color)
+        assertEquals(PickleBars.SKY, bars[1].color)
+        assertEquals(PickleBars.PINK, bars[2].color)
+        for (bar in bars.drop(3)) {
+            assertFalse("${bar.name} 색이 피클 셋과 같다", bar.color in fixed)
+            assertEquals(PickleBars.colorOf(bar.name), bar.color) // 이름이 같으면 늘 같은 색
+        }
+        assertFalse(bars[3].color == bars[4].color)
+    }
+
+    @Test
+    fun `뮤즈가 섞인 목록도 저장했다가 그대로 살아난다`() {
+        val bars = PickleBars.fromPeers(RoomJson.parsePeers(musePeersBody))
+        val back = PickleBars.decode(PickleBars.encode(bars))
+        assertEquals(bars.map { it.name }, back.map { it.name })
+        assertEquals(bars.map { it.text }, back.map { it.text })
+        assertEquals(bars.map { it.color }, back.map { it.color })
     }
 
     @Test

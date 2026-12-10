@@ -62,8 +62,9 @@ class RoomInfo(
  * `key`와 `machine`을 그대로 `POST /api/rooms`의 `who[]`에 넣는다.
  *
  * v4.4.7: 피클 세션에는 남은 한도(`quota` / `quotaRemainingPct`)와 다리 상태
- * (`status`, aigit 12-10)가 함께 온다. 피클이 아닌 세션에는 이 필드가 아예
- * 없으므로 [quotaPct]는 null로 남는다 — 사이드바 한도 상태바가 이 값을 쓴다.
+ * (`status`, aigit 12-10)가 함께 온다. v4.4.9: 뮤즈 참가자(`쿵`·`콩`)처럼
+ * `machine`이 `pickle`이 아닌 세션도 한도를 실어 오므로, 한도는 기계 종류와
+ * 상관없이 모든 세션에서 읽는다 — 피클이 아닌 세션에 이 필드가 없으면 [quotaPct]는 null.
  */
 class PeerInfo(
     val name: String,
@@ -201,6 +202,7 @@ object RoomJson {
                 val name = s.optString("name", "").trim().ifEmpty { "이름 없는 세션" }
                 val mux = s.optString("mux", "").trim()
                 // 피클이면 한도·다리 상태가 함께 온다(모르면 null — 지어내지 않는다).
+                // v4.4.9: 뮤즈(`muse`) 같은 다른 기계도 한도를 실어 오므로 기계를 가리지 않고 읽는다.
                 val quota = QuotaJson.parse(s.optJSONObject("quota"))
                 val pct = quota?.remainingPct
                     ?: QuotaJson.intOrNull(s, "quotaRemainingPct")?.coerceIn(0, 100)
