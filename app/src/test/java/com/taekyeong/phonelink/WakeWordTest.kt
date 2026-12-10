@@ -75,8 +75,57 @@ class WakeWordTest {
     }
 
     @Test
+    fun 실기기에서_자주_틀리는_발음도_받아_준다() {
+        // v4.4.8 — 인식기가 "금콩"을 이렇게 적어 준다.
+        assertEquals("불 꺼", WakeWord.match("김공아 불 꺼")!!.command)
+        assertEquals("", WakeWord.match("김공이")!!.command)
+        assertEquals("카톡 열어", WakeWord.match("김공 카톡 열어")!!.command)
+        assertEquals("", WakeWord.match("금고아")!!.command)
+        assertEquals("", WakeWord.match("금코아")!!.command)
+        assertEquals("유튜브 틀어줘", WakeWord.match("긍콩아 유튜브 틀어줘")!!.command)
+        assertEquals("", WakeWord.match("궁콩아")!!.command)
+        assertEquals("", WakeWord.match("근콩아")!!.command)
+        assertEquals("날씨 알려줘", WakeWord.match("금광아 날씨 알려줘")!!.command)
+    }
+
+    @Test
     fun 마침표_뒤에_이어_말해도_명령으로_남는다() {
         assertEquals("체험단 신청해", WakeWord.match("금콩아. 체험단 신청해")!!.command)
+    }
+
+    // ------------------------------------------------------------- 후보 목록
+
+    @Test
+    fun 후보_2번째에_호출어가_있으면_그_후보를_쓴다() {
+        // 1순위는 틀린 호출어, 2순위에 진짜 호출어 + 명령.
+        val hit = WakeWord.firstMatch(listOf("금강아 유튜브", "금콩아 유튜브 틀어줘"))
+        assertNotNull(hit)
+        assertEquals("금콩아", hit!!.word)
+        assertEquals("유튜브 틀어줘", hit.command)
+    }
+
+    @Test
+    fun 후보_3번째의_유사_발음도_찾는다() {
+        val hit = WakeWord.firstMatch(listOf("금광산 가자", "금요일 회의", "김공아 불 꺼"))
+        assertNotNull(hit)
+        assertEquals("김공아", hit!!.word)
+        assertEquals("불 꺼", hit.command)
+    }
+
+    @Test
+    fun 후보_중_처음_걸리는_후보가_이긴다() {
+        val hit = WakeWord.firstMatch(listOf("김공아 유튜브", "금콩아 카톡"))
+        assertNotNull(hit)
+        assertEquals("유튜브", hit!!.command)
+        assertEquals("김공아", hit.word)
+    }
+
+    @Test
+    fun 후보_어디에도_호출어가_없으면_null() {
+        assertNull(WakeWord.firstMatch(listOf("유튜브 틀어줘", "오늘 날씨 알려줘")))
+        assertNull(WakeWord.firstMatch(emptyList()))
+        assertFalse(WakeWord.calledIn(listOf("콩나물 사야지", "금요일 회의")))
+        assertTrue(WakeWord.calledIn(listOf("오늘 뭐 해", "금콩아")))
     }
 
     @Test
