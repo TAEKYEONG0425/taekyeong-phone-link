@@ -33,7 +33,7 @@ import javax.net.ssl.SSLException
  */
 object OfficeClient {
 
-    private const val UA = "Linkong/4.1.0 (Android)"
+    private const val UA = "Linkong/4.5.1 (Android)"
     private const val CONNECT_TIMEOUT_MS = 8_000
     private const val READ_TIMEOUT_MS = 15_000
 

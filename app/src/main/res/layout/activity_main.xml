@@ -1615,7 +1615,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="14dp"
-                        android:text="v4.5.0 · taekyeong-phone-link"
+                        android:text="v4.5.1 · taekyeong-phone-link"
                         android:textColor="#94A3B8"
                         android:textSize="10.5sp" />
                 </LinearLayout>

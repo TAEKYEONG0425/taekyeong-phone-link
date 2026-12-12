@@ -322,7 +322,7 @@ object Prefs {
     /** Whether the office WebView may be built at all (see CrashCatcher.safeMode). */
     fun officeWeb(c: Context): Boolean = sp(c).getBoolean("office_web", true)
     fun setOfficeWeb(c: Context, v: Boolean) =
-        sp(c).edit().putBoolean("office_web", v).commit()
+        sp(c).edit().putBoolean("office_web", v).apply()
 
     /**
      * The last message list this phone read, as the room JSON API gives it. The

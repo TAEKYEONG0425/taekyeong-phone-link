@@ -3777,6 +3777,8 @@ class MainActivity : AppCompatActivity() {
      * — 주소를 적거나 값을 넣는 중에도 화면을 옮길 수 있어야 한다.
      */
     private fun applyTabBar() {
+        // 뿌리 높이 변화는 화면을 다 찾기 전에도 올 수 있다 — 그때는 아직 탭이 없다(v4.5.1).
+        if (!viewsReady) return
         try {
             val hide = ChatKeyboard.hideTabBar(tab == Tab.WORKSPACE, imeUp)
             tabBar.visibility = if (hide) View.GONE else View.VISIBLE

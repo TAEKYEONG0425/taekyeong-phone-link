@@ -148,7 +148,7 @@ object DeskUi {
 object Avatars {
 
     private const val MAX_PX = 128
-    private const val UA = "Linkong/4.4.3 (Android)"
+    private const val UA = "Linkong/4.5.1 (Android)"
 
     private val cache = LruCache<String, Bitmap>(64)
     private val pool = Executors.newFixedThreadPool(3)

@@ -38,6 +38,15 @@ AI는 **Gemini API 직결**(`generativelanguage.googleapis.com`)로 동작하며
 - **홈허브 릴레이 수신 (v4.3.0)**: 홈허브(`Taekyeong_Homehub`)가 큐에 넣은 명령(거실 조명 같은 집 안 조작·홈브레인·이마주·노크타운·LG ThinQ)을 접근성이 켜져 있는 동안 4초마다 가져가 기존 AI 루프로 실행하고 결과를 `POST /api/relay/result`로 돌려준다. 차량·도어락은 기본 거절, 같은 명령 id는 한 번만 실행. **v4.4.5**: 대상 앱 패키지(`packageName`·ThinQ)가 오면 앱을 직접 띄우고, 앞에 링콩 화면이 있어도 막히지 않으며, 실패·중단은 `ok:false`로 보고한다
 - 시스템 프롬프트: `app/src/main/assets/ai_guide.txt`
 
+## v4.5.1 변경 (versionCode 33) — 전체 점검 · 끊김 보완
+`v4.5.0`(PR #20)을 `main`에 합친 뒤 앱 전체를 한 번 훑고, 손에 잡히는 것만 고친 빌드입니다.
+
+- **버전·UA**: `versionName 4.5.1` / `versionCode 33`. 비서실(`OfficeClient`)·데스크(`DeskUi`)가 보내는 `User-Agent`가 각각 `Linkong/4.1.0`·`Linkong/4.4.3`에 멈춰 있어 `Linkong/4.5.1 (Android)` 하나로 맞췄다. 설정 화면 아래 버전 표기도 `v4.5.1`
+- **그리기 가속 명시**: `AndroidManifest`의 `<application>`에 `android:hardwareAccelerated="true"`를 적어 두었다(기본값이지만 기기·롬에 따라 꺼지는 경우를 막는다)
+- **하단 탭 높이 감시 안전**: `applyTabBar`가 화면을 다 찾기 전(`viewsReady == false`)에 불리면 `tabBar`(lateinit) 접근으로 조용한 크래시 기록이 남았다 — 그때는 그냥 돌아간다
+- **설정 I/O**: `Prefs.setOfficeWeb`의 `commit()`(디스크 동기 쓰기)을 `apply()`로 바꿔 화면 스레드에서 디스크를 기다리지 않는다. `pet_web_tried`의 `commit()`은 **일부러 남겼다** — 펫 WebView를 만들기 직전에 표시를 확실히 남겨야 다음 시작에서 "3D를 못 그리는 기기"를 알아낸다
+- **점검 결과 (고칠 것 없음)**: 홈허브 주소(`https://home.168-110-12-217.sslip.io`)·비서실 기본 주소(`https://taekyeong-office.xorud8584000.workers.dev`) 정상, 탭 전환 시 `WebView.reload()` 없음(`loadHomehub`의 `loadedUrl` 가드), 한도 게이지 참가자(금콩·태콩·귤콩·쿵·콩)와 「@태경님」 알림 경로 정상, StayOps·해밀 주소는 링콩에 없음(해당 없음)
+
 ## v4.5.0 변경 (versionCode 32) — 「링콩아」 · 마이크 양보 · 탭 숨김 · 「@태경님」 알림 · 웹 음성 다리
 대표님 지시(12-12): **"링콩 5가지 일괄 업데이트"**. `v4.4.10`(versionCode 31)에서 이어지는 빌드입니다.
 
