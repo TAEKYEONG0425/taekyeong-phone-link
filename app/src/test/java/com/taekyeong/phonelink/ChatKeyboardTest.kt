@@ -1,5 +1,6 @@
 package com.taekyeong.phonelink
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -130,5 +131,31 @@ class ChatKeyboardTest {
         assertTrue(ChatKeyboard.keyboardUp(false, before, after, px(ChatKeyboard.IME_MIN_DP)))
         // 줄어든 화면에서 다시 맨 아래로 붙이면 그 자리에서도 맨 아래다 — 새 글도 따라온다.
         assertTrue(ChatKeyboard.atBottom(content - after, after, content, 0))
+    }
+
+    // ------------------------------------------------- 하단 탭 숨기기 (v4.5.0)
+
+    @Test
+    fun `워크스페이스에서 키보드가 올라오면 하단 탭을 숨긴다`() {
+        assertTrue(ChatKeyboard.hideTabBar(workspace = true, imeUp = true))
+    }
+
+    @Test
+    fun `키보드가 내려가면 하단 탭을 다시 보인다`() {
+        assertFalse(ChatKeyboard.hideTabBar(workspace = true, imeUp = false))
+    }
+
+    @Test
+    fun `홈허브와 설정에서는 키보드가 올라와도 탭을 둔다`() {
+        // 주소·값을 적는 중에도 화면을 옮길 수 있어야 한다.
+        assertFalse(ChatKeyboard.hideTabBar(workspace = false, imeUp = true))
+        assertFalse(ChatKeyboard.hideTabBar(workspace = false, imeUp = false))
+    }
+
+    @Test
+    fun `탭 바 높이는 58dp`() {
+        // 레이아웃(activity_main.xml의 @id/tabBar)과 같은 값 — 다르면 숨길 때
+        // 대화가 그만큼 넓어지지 않는다.
+        assertEquals(58, ChatKeyboard.TAB_BAR_DP)
     }
 }

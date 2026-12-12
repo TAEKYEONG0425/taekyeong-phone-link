@@ -6,7 +6,7 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- The 🎤 button: the phone's own speech recogniser, nothing is recorded here. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <!-- 「금콩아」 호출어 대기: 마이크를 쓰는 포그라운드 서비스 (Android 14+ 타입 권한) -->
+    <!-- 「링콩아」 호출어 대기: 마이크를 쓰는 포그라운드 서비스 (Android 14+ 타입 권한) -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <!-- 호출어 대기 중임을 알리는 상시 알림 (Android 13+) -->
@@ -81,7 +81,7 @@
         </service>
 
         <!--
-            「금콩아」 호출어 대기 — 마이크를 쓰는 포그라운드 서비스.
+            「링콩아」 호출어 대기 — 마이크를 쓰는 포그라운드 서비스.
             타입(microphone)은 Android 14+에서 필수이고, 이 선언이 없으면
             startForeground가 SecurityException으로 죽는다.
         -->

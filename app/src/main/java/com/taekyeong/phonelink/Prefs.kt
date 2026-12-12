@@ -207,10 +207,10 @@ object Prefs {
     fun petPinned(c: Context): Boolean = sp(c).getBoolean("pet_pinned", false)
     fun setPetPinned(c: Context, v: Boolean) = sp(c).edit().putBoolean("pet_pinned", v).apply()
 
-    // ------------------------------------------------------- 「금콩아」 호출어
+    // ------------------------------------------------------- 「링콩아」 호출어
 
     /**
-     * True while the 「금콩아」 wake-word loop should be listening. It is the
+     * True while the 「링콩아」 wake-word loop should be listening. It is the
      * owner's switch, not a record of whether the service happens to be alive:
      * a phone that reboots or a service the system kills finds this still true
      * and arms itself again (see WakeWordService / MainActivity).
@@ -373,6 +373,22 @@ object Prefs {
         val k = roomKey(roomId)
         if (k.isEmpty()) return
         sp(c).edit().putString("ws_cache_$k", v.take(200 * 1024)).apply()
+    }
+
+    /**
+     * 이 방에서 「@태경님」 알림으로 본 마지막 글 번호 (v4.5.0).
+     *
+     * [MentionNotice]가 이 값보다 큰 글만 새 것으로 보고 알린다 — 같은 글을 두 번
+     * 알리지 않고, 앱을 껐다 켜도 마찬가지다. 0이면 이 방을 아직 모른다는 뜻이라
+     * 처음 읽을 때는 알리지 않고 경계만 적는다.
+     */
+    fun mentionSeen(c: Context, roomId: String): Long =
+        sp(c).getLong("ws_mention_" + roomKey(roomId), 0L)
+
+    fun setMentionSeen(c: Context, roomId: String, v: Long) {
+        val k = roomKey(roomId)
+        if (k.isEmpty()) return
+        sp(c).edit().putLong("ws_mention_$k", v.coerceAtLeast(0L)).apply()
     }
 
     /** 방별 입력 초안 한 벌([RoomDrafts.encode]). */

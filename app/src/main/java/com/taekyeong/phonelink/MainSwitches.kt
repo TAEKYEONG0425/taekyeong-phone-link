@@ -52,7 +52,7 @@ object MainSwitches {
         MicResult(startWake = granted && pending, pending = false)
 
     /**
-     * 「금콩아」 호출어 스위치가 보여야 하는 값 (v4.2.2).
+     * 「링콩아」 호출어 스위치가 보여야 하는 값 (v4.2.2).
      *
      * 스위치를 켰는데 마이크 권한이 없으면 [MainActivity]는 권한 창을 띄우고
      * `pendingWake`를 세운다. 그런데 스위치 그림은 주인이 누른 그대로 켜져 있어서,

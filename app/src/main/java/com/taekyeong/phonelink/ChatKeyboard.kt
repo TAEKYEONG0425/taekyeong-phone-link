@@ -71,4 +71,22 @@ object ChatKeyboard {
      * 지금 쓰려는 것이므로 따라간다.
      */
     fun follow(atBottom: Boolean, draftFocused: Boolean): Boolean = atBottom || draftFocused
+
+    /**
+     * 하단 탭 바의 높이(dp) — 레이아웃(`@id/tabBar`)과 같은 값 (v4.5.0).
+     *
+     * 대표님 보고(12-12): "키보드가 있으면 보이는 양이 너무 작다". 키보드가
+     * 올라온 워크스페이스·대화방에서는 이 58dp를 대화에 내준다.
+     */
+    const val TAB_BAR_DP = 58
+
+    /**
+     * 하단 탭 바를 숨길까 (v4.5.0).
+     *
+     * **워크스페이스(방 목록·대화방)** 에서 키보드가 올라와 있으면 숨긴다 —
+     * 대화가 그만큼 더 보이고, 탭을 옮길 일은 키보드를 내린 뒤의 일이다.
+     * 홈허브·설정에서는 주소를 적거나 값을 넣는 중에도 화면을 옮길 수 있어야
+     * 하므로 그대로 둔다. 키보드가 내려가면 [imeUp]이 거짓이 되어 다시 보인다.
+     */
+    fun hideTabBar(workspace: Boolean, imeUp: Boolean): Boolean = workspace && imeUp
 }
