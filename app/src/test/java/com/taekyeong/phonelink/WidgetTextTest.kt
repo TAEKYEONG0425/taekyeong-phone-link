@@ -57,7 +57,7 @@ class WidgetTextTest {
     fun 상태_한_마디() {
         assertEquals("일시정지", WidgetText.status(paused = true, listening = true, working = true))
         assertEquals("일하는 중…", WidgetText.status(paused = false, listening = true, working = true))
-        assertEquals("「금콩아」 대기", WidgetText.status(paused = false, listening = true, working = false))
+        assertEquals("「링콩아」 대기", WidgetText.status(paused = false, listening = true, working = false))
         assertEquals("대기 중", WidgetText.status(paused = false, listening = false, working = false))
     }
 }

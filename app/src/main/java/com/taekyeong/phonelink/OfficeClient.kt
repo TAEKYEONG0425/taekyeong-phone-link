@@ -140,8 +140,21 @@ object OfficeClient {
     /**
      * 펫이 한 번 훑어본 결과. [mention]은 `@내이름`이 든 글이 있었다는 뜻이고,
      * [preview]는 그런 글이 있으면 그 글, 없으면 마지막 글의 앞부분이다.
+     *
+     * v4.5.0: 부름을 **알림 창**에도 남기려고 그 글의 방·번호·보낸 사람·본문을 그대로
+     * 들고 온다([roomId]·[id]·[who]·[text]). 번호가 0이면 서버가 글 번호를 주지 않은
+     * 것이므로 알림 쪽은 아무것도 하지 않는다(같은 글을 두 번 알릴 수 없게).
      */
-    class NewPosts(val room: String, val count: Int, val preview: String, val mention: Boolean)
+    class NewPosts(
+        val room: String,
+        val count: Int,
+        val preview: String,
+        val mention: Boolean,
+        val roomId: String = "",
+        val id: Long = 0L,
+        val who: String = "",
+        val text: String = ""
+    )
 
     // -------------------------------------------------- 요청 간격·429 보호
 
@@ -456,7 +469,16 @@ object OfficeClient {
         val called = others.lastOrNull { RoomJson.mentions(it.text, me) }
         val last = called ?: others.last()
         val preview = bodyText(last).replace('\n', ' ').take(60)
-        return NewPosts(name.ifEmpty { room }, others.size, preview, called != null)
+        return NewPosts(
+            room = name.ifEmpty { room },
+            count = others.size,
+            preview = preview,
+            mention = called != null,
+            roomId = room,
+            id = last.id,
+            who = last.who,
+            text = bodyText(last)
+        )
     }
 
     /**

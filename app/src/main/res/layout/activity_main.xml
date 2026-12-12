@@ -1460,7 +1460,7 @@
                         android:layout_marginTop="2dp"
                         android:paddingStart="12dp"
                         android:paddingEnd="12dp"
-                        android:text="켜면 「금콩아」라고 부를 때마다 바로 명령을 받습니다. 마이크는 이 스위치가 켜져 있는 동안만 열리고, 상시 알림의 「끄기」로 언제든 닫을 수 있습니다."
+                        android:text="켜면 「링콩아」라고 부를 때마다 바로 명령을 받습니다. 마이크는 이 스위치가 켜져 있는 동안만 열리고, 상시 알림의 「끄기」로 언제든 닫을 수 있습니다."
                         android:textColor="#64748B"
                         android:textSize="11sp" />
 
@@ -1615,7 +1615,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="14dp"
-                        android:text="v4.4.2 · taekyeong-phone-link"
+                        android:text="v4.5.0 · taekyeong-phone-link"
                         android:textColor="#94A3B8"
                         android:textSize="10.5sp" />
                 </LinearLayout>

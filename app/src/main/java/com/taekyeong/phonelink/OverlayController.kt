@@ -1179,6 +1179,17 @@ class OverlayController(private val svc: AccessibilityService) {
                     if (panel == null) {
                         val head = if (posts.mention) "🏢 $where · 나를 부름" else "🏢 $where · 새 글 ${posts.count}건"
                         petNote("$head\n$preview", "office")
+                        // 「@태경님」 부름은 알림 창에도 남긴다(v4.5.0) — 말풍선은 6초면
+                        // 사라지고, 주인이 다른 앱을 보고 있을 때가 바로 이 알림의 차례다.
+                        // 글 번호를 모르면 알리지 않는다(같은 글을 두 번 알릴 수 없게).
+                        if (posts.mention && posts.id > 0L) {
+                            MentionNotifier(ctx).observe(
+                                posts.roomId,
+                                where,
+                                listOf(MentionNotice.Line(posts.id, posts.who, posts.text)),
+                                notify = true
+                            )
+                        }
                     }
                 }
             }

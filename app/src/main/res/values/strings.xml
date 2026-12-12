@@ -40,7 +40,7 @@
     <string name="widget_refresh">🔄 새로고침</string>
     <string name="widget_open">앱 열기</string>
 
-    <!-- 「금콩아」 호출어 대기 -->
-    <string name="wake_toggle">「금콩아」 호출어 대기 (마이크 상시)</string>
+    <!-- 「링콩아」 호출어 대기 -->
+    <string name="wake_toggle">「링콩아」 호출어 대기 (마이크 상시)</string>
     <string name="wake_channel">링콩 호출어 대기</string>
 </resources>

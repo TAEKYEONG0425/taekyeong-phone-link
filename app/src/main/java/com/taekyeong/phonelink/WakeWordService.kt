@@ -29,14 +29,14 @@ import androidx.core.app.NotificationManagerCompat
 import java.util.Locale
 
 /**
- * 「금콩아」 호출어 대기 — 포그라운드 서비스(`microphone`).
+ * 「링콩아」 호출어 대기 — 포그라운드 서비스(`microphone`).
  *
  * 두 가지를 한다.
  *  1. **상시 대기**([ACTION_START]): 음성 인식을 계속 다시 걸어 두고, 결과 후보
- *     목록에서 "금콩아"(와 흔한 오인식)가 보이면 짧게 울리고(진동+삑) 그다음 말을
- *     명령으로 받아 [AgentEngine]에 넘긴다. 한숨에 "금콩아 유튜브 틀어줘"라고 하면
+ *     목록에서 "링콩아"(와 흔한 오인식)가 보이면 짧게 울리고(진동+삑) 그다음 말을
+ *     명령으로 받아 [AgentEngine]에 넘긴다. 한숨에 "링콩아 유튜브 틀어줘"라고 하면
  *     같은 인식 안에서 명령까지 받는다.
- *     - **"금콩아"만 불렀을 때**는 `"네, 말씀하세요"`를 TTS로 먼저 들려주고, 그 말이
+ *     - **"링콩아"만 불렀을 때**는 `"네, 말씀하세요"`를 TTS로 먼저 들려주고, 그 말이
  *       **끝난 뒤에** 명령 듣기를 건다(v4.4.8). 말하는 동안에는 인식기를 닫아 두어
  *       마이크가 자기 목소리를 명령으로 받지 않게 한다.
  *  2. **한 번 듣기**([ACTION_ONCE]): 홈 화면 위젯의 🎤가 부르는 길. 대기 토글이
@@ -53,6 +53,12 @@ import java.util.Locale
  * 붙는 세션 수가 제한돼 있어, 재사용하거나 남겨 두면 몇 시간 뒤 조용히 죽는다
  * (ERROR_CLIENT만 돌아온다). 연속 실패가 [MAX_FAILS]번 이어지면 스스로 멈추고
  * 토글이 꺼졌음을 알린다 — 주인이 "켜져 있는 줄 알았는데 아닌" 상태를 만들지 않는다.
+ *
+ * v4.5.0 — **마이크 양보**([MODE_YIELD]): 홈허브 탭의 웹이 마이크를 잡으면
+ * ([MicYield]) 이 서비스는 인식기를 닫고 물러난다. 마이크는 하나뿐이라, 둘이 같이
+ * 잡으면 웹의 음성 인식과 호출어가 번갈아 `ERROR_RECOGNIZER_BUSY`로 죽는다.
+ * 웹이 끝나면(또는 임차 시간이 지나면) 스스로 다시 듣는다 — 주인이 토글을 다시
+ * 켜야 하는 일은 없다.
  */
 class WakeWordService : Service() {
 
@@ -92,6 +98,12 @@ class WakeWordService : Service() {
 
         /** 주인이 ⏸를 눌렀다 — 마이크를 닫고 ▶를 기다리는 상태. */
         private const val MODE_PAUSED = 3
+
+        /** 다른 앱(홈허브 웹)이 마이크를 쓰는 중 — 인식기를 닫고 비켜 준다(v4.5.0). */
+        private const val MODE_YIELD = 4
+
+        /** 양보 중에 마이크가 풀렸는지 보는 간격. */
+        private const val YIELD_WATCH_MS = 600L
 
         /** 호출어만 들었을 때의 음성 응답. */
         private const val REPLY_TEXT = "네, 말씀하세요"
@@ -196,6 +208,19 @@ class WakeWordService : Service() {
      */
     private val pauseWatch: Runnable = Runnable { watchPause() }
 
+    /** 양보 중에 마이크가 풀렸는지 보는 감시(v4.5.0). */
+    private val yieldWatch = Runnable { watchYield() }
+
+    /** 홈허브 웹이 마이크를 잡았다/놓았다는 신호 — [MicYield]가 부른다. */
+    private val micListener = object : MicYield.Listener {
+        override fun onMicYield(held: Boolean) {
+            main.post { onMicYieldChange(held) }
+        }
+    }
+
+    /** 양보가 끝나면 돌아갈 곳 — MODE_WAKE 또는 MODE_COMMAND. */
+    private var yieldResume = MODE_WAKE
+
     private fun watchPause() {
         if (destroyed || !armed) return
         if (Prefs.isPaused(this)) {
@@ -211,6 +236,7 @@ class WakeWordService : Service() {
         super.onCreate()
         live = this
         createChannel()
+        MicYield.addListener(micListener)
         startAsForeground(notificationText())
     }
 
@@ -255,6 +281,7 @@ class WakeWordService : Service() {
     override fun onDestroy() {
         destroyed = true
         live = null
+        MicYield.removeListener(micListener)
         main.removeCallbacksAndMessages(null)
         releaseRecognizer()
         releaseTts()
@@ -304,6 +331,60 @@ class WakeWordService : Service() {
     }
 
     /**
+     * 다른 앱이 마이크를 쓰는 동안 — 인식기를 닫고 조용히 기다린다 (v4.5.0).
+     *
+     * 홈허브 웹의 🎤가 마이크를 잡으면 그쪽이 먼저다. 이 서비스는 인식기를
+     * release하고 [MODE_YIELD]로 물러서며, [YIELD_WATCH_MS]마다 풀렸는지 본다.
+     * 웹 페이지가 `LinkongVoice.micStop()`을 부르거나 임차 시간([MicYield.LEASE_MS])이
+     * 지나면 [yieldResume]이 가리키던 곳(상시 대기 / 한 번 듣기)으로 돌아간다.
+     */
+    private fun holdForMic() {
+        if (destroyed) return
+        if (mode != MODE_YIELD) {
+            // 돌아갈 곳을 기억해 둔다 — 한 번 듣기(위젯 🎤)였으면 그 길로 돌아간다.
+            yieldResume = if (mode == MODE_COMMAND) MODE_COMMAND else MODE_WAKE
+        }
+        mode = MODE_YIELD
+        main.removeCallbacks(timeout)
+        main.removeCallbacks(retry)
+        main.removeCallbacks(yieldWatch)
+        releaseRecognizer()
+        updateNotification()
+        main.postDelayed(yieldWatch, YIELD_WATCH_MS)
+    }
+
+    /** 양보 중 감시 — 마이크가 풀렸으면 원래 하던 일로 돌아간다. */
+    private fun watchYield() {
+        if (destroyed || mode != MODE_YIELD) return
+        if (Prefs.isPaused(this)) {
+            holdForPause()
+            return
+        }
+        if (MicYield.isHeld()) {
+            main.postDelayed(yieldWatch, YIELD_WATCH_MS)
+            return
+        }
+        if (yieldResume == MODE_COMMAND) beginCommand() else beginWake()
+    }
+
+    /** [MicYield]의 신호 — 잡히면 즉시 비켜 주고, 놓이면 다시 듣는다. */
+    private fun onMicYieldChange(held: Boolean) {
+        if (destroyed) return
+        if (held) {
+            // 한 번 듣기(armed=false)도 양보한다 — 그 순간 웹이 마이크를 쓰고 있다.
+            if (mode == MODE_PAUSED || mode == MODE_YIELD || mode == MODE_NONE) return
+            holdForMic()
+            return
+        }
+        if (mode != MODE_YIELD) return
+        if (Prefs.isPaused(this)) {
+            holdForPause()
+            return
+        }
+        if (yieldResume == MODE_COMMAND) beginCommand() else beginWake()
+    }
+
+    /**
      * 인식기를 새로 만들어 한 번 건다. [gen]이 이 인식기의 세대 번호라서, 늦게
      * 도착한 이전 콜백은 전부 버려진다(정지 뒤 onError가 와서 루프가 꼬이는 것을
      * 막는 장치).
@@ -316,6 +397,13 @@ class WakeWordService : Service() {
 
         if (Prefs.isPaused(this)) {
             holdForPause()
+            return
+        }
+
+        // 다른 앱(홈허브 웹)이 마이크를 쓰는 중이면 먼저 비켜 준다 — 여기서 인식기를
+        // 열면 웹의 인식과 서로를 죽인다(v4.5.0).
+        if (MicYield.isHeld()) {
+            holdForMic()
             return
         }
 
@@ -366,7 +454,7 @@ class WakeWordService : Service() {
         override fun onPartialResults(partialResults: Bundle?) {
             if (mine != gen || mode != MODE_WAKE || wakeHeard) return
             // 후보 전체를 본다 — 1순위를 틀려도 2·3순위에서 호출어를 찾는다.
-            // "금콩아"가 보이는 순간 바로 알려 준다 — 말이 끝날 때까지 기다리면
+            // "링콩아"가 보이는 순간 바로 알려 준다 — 말이 끝날 때까지 기다리면
             // 주인은 자기가 불린 게 들렸는지 모른 채 다시 부른다.
             if (WakeWord.calledIn(texts(partialResults))) {
                 wakeHeard = true
@@ -397,7 +485,7 @@ class WakeWordService : Service() {
         val heard = wakeHeard
         wakeHeard = false
         when {
-            // 한숨에 "금콩아 유튜브 틀어줘" — 같은 인식 안에서 명령까지 받았다.
+            // 한숨에 "링콩아 유튜브 틀어줘" — 같은 인식 안에서 명령까지 받았다.
             hit != null && hit.hasCommand -> {
                 if (!heard) feedback()
                 fails = 0
@@ -405,7 +493,7 @@ class WakeWordService : Service() {
                 submit(hit.command)
                 afterCommand()
             }
-            // "금콩아"만 — "네, 말씀하세요"로 답한 뒤 이어서 명령을 받는다.
+            // "링콩아"만 — "네, 말씀하세요"로 답한 뒤 이어서 명령을 받는다.
             hit != null || heard -> {
                 if (!heard) feedback()
                 fails = 0
@@ -420,7 +508,7 @@ class WakeWordService : Service() {
     private fun onCommandResults(results: Bundle?) {
         main.removeCallbacks(timeout)
         val candidates = texts(results)
-        // "금콩아"를 다시 붙여 말해도 명령만 남긴다.
+        // "링콩아"를 다시 붙여 말해도 명령만 남긴다.
         val command = WakeWord.firstMatch(candidates)?.command
             ?: candidates.firstOrNull().orEmpty()
         if (command.isEmpty()) {
@@ -434,7 +522,7 @@ class WakeWordService : Service() {
     }
 
     /**
-     * "금콩아"만 불렀을 때 — 마이크를 닫고 `"네, 말씀하세요"`를 말한 뒤, **말이
+     * "링콩아"만 불렀을 때 — 마이크를 닫고 `"네, 말씀하세요"`를 말한 뒤, **말이
      * 끝난 다음** 명령을 듣는다. TTS가 자기 목소리를 명령으로 받지 않게 하는
      * 지점이 여기다: 말하는 동안 인식기는 destroy 되어 있다.
      */
@@ -795,6 +883,7 @@ class WakeWordService : Service() {
 
     private fun notificationText(): String = when {
         Prefs.isPaused(this) -> "일시정지 — ▶를 누르면 다시 들어요"
+        mode == MODE_YIELD -> "홈허브가 마이크를 쓰는 중 · 끝나면 다시 들어요"
         mode == MODE_COMMAND -> "듣고 있습니다 · 말씀하세요"
         armed -> "「${WakeWord.DISPLAY}」 부르면 듣습니다"
         else -> "한 번 듣는 중…"

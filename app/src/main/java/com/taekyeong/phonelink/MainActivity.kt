@@ -14,6 +14,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.speech.tts.TextToSpeech
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
@@ -22,6 +23,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.HttpAuthHandler
+import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -44,6 +46,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import java.util.Locale
 
 /**
  * 링콩 v4.4.2 — 워크스페이스 **방 들어가기**.
@@ -76,7 +79,7 @@ import androidx.core.content.ContextCompat
  * **설정**: 접근성·Gemini 키·모델·비서실 주소·열쇠, 홈허브(웹 주소·릴레이),
  * 루미·호출어, 사용량 카드, 마지막 크래시 — v4.3.0의 설정 그대로다.
  *
- * v4.3.0의 펫 오버레이·짧은 클릭/꾹 눌러 이동·「금콩아」 호출어·홈 위젯·홈허브
+ * v4.3.0의 펫 오버레이·짧은 클릭/꾹 눌러 이동·「링콩아」 호출어·홈 위젯·홈허브
  * 릴레이는 그대로 동작한다. 오버레이 루트의 `layoutParams`는 여전히 건드리지
  * 않는다([OverlayController]의 `WindowManager.LayoutParams` 크래시 방지).
  *
@@ -97,6 +100,9 @@ class MainActivity : AppCompatActivity() {
         /** 위젯이 마이크 권한이 없어 앱을 열었을 때 — 권한 창을 바로 띄운다. */
         const val EXTRA_ASK_MIC = "ask_mic"
 
+        /** 「@태경님」 알림을 눌렀을 때 — 그 방을 바로 연다(v4.5.0). */
+        const val EXTRA_ROOM = "room"
+
         /** 워크스페이스가 방의 새 글을 다시 물어보는 간격. */
         private const val ROOM_REFRESH_MS = 20_000L
 
@@ -108,6 +114,9 @@ class MainActivity : AppCompatActivity() {
 
         /** 참가자 목록을 다시 읽는 최소 간격(칩을 여러 번 눌러도 방 API를 쏟지 않게). */
         private const val PEOPLE_GAP_MS = 8_000L
+
+        /** 웹이 시킨 말의 발화 id — 다른 발화와 섞이지 않게(v4.5.0). */
+        private const val WEB_UTTERANCE = "linkong-web-speech"
     }
 
     /** 하단 탭. 화면 셋은 같은 자리(contentHost)를 나눠 쓴다. */
@@ -154,6 +163,8 @@ class MainActivity : AppCompatActivity() {
             try {
                 if (granted) {
                     request.grant(HomehubAuth.audioOnly(request.resources))
+                    // 웹이 마이크를 잡았다 — 호출어 대기가 비켜 준다(v4.5.0).
+                    MicYield.acquire(MicYield.OWNER_HOMEHUB)
                     toastLong("홈허브 화면의 마이크를 허용했습니다")
                 } else {
                     request.deny()
@@ -280,6 +291,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tabHomehub: TextView
     private lateinit var tabWorkspace: TextView
     private lateinit var tabSettings: TextView
+    /** 하단 탭 셋을 담은 58dp 줄 — 키보드가 올라오면 숨긴다(v4.5.0). */
+    private lateinit var tabBar: LinearLayout
+    /** 화면 전체 높이를 가진 뿌리 — 창이 키보드만큼 줄었는지 여기서 본다(v4.5.0). */
+    private lateinit var mainRoot: View
     private lateinit var workspacePanel: View
     private lateinit var tvWorkspaceUsage: TextView
     private lateinit var tvWorkspaceHint: TextView
@@ -345,6 +360,20 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnRoomBack: TextView
 
     private var tab = Tab.HOMEHUB
+
+    /** 키보드가 올라와 있는가 — [mainRoot]의 높이 변화로 판단한다(v4.5.0). */
+    private var imeUp = false
+
+    /** 「@태경님」을 부른 글을 알림 창에 남기는 쪽 — 방 하나가 한 번만(v4.5.0). */
+    private val mentionNotifier by lazy { MentionNotifier(this) }
+
+    /** 홈허브·NORR 웹이 부르는 음성 다리 `window.LinkongVoice` (v4.5.0). */
+    private val voiceBridge by lazy { VoiceBridge() }
+
+    /** 웹이 시킨 말을 하는 TTS — 상태는 0 없음 / 1 만드는 중 / 2 쓸 수 있음 / 3 이 기기에서 못 씀. */
+    private var webTts: TextToSpeech? = null
+    private var webTtsState = 0
+    private var pendingWebSpeech: String? = null
 
     /** 방 카드의 열 수·순서. 너비가 바뀌면 [applyColumns]가 다시 나눈다. */
     private var currentColumns = 0
@@ -515,6 +544,8 @@ class MainActivity : AppCompatActivity() {
         tabHomehub = findViewById(R.id.tabHomehub)
         tabWorkspace = findViewById(R.id.tabWorkspace)
         tabSettings = findViewById(R.id.tabSettings)
+        tabBar = findViewById(R.id.tabBar)
+        mainRoot = findViewById(R.id.mainRoot)
         workspacePanel = findViewById(R.id.workspacePanel)
         tvWorkspaceUsage = findViewById(R.id.tvWorkspaceUsage)
         tvWorkspaceHint = findViewById(R.id.tvWorkspaceHint)
@@ -646,6 +677,8 @@ class MainActivity : AppCompatActivity() {
             CrashCatcher.note(this, "탭 바꾸기", th)
             return
         }
+        // 탭이 바뀌면 아래 탭 줄도 다시 정한다 — 워크스페이스에서만 키보드에 비켜 준다(v4.5.0).
+        applyTabBar()
         when (t) {
             Tab.HOMEHUB -> {
                 if (ensureWeb() != null) loadHomehub()
@@ -804,7 +837,7 @@ class MainActivity : AppCompatActivity() {
         s.javaScriptCanOpenWindowsAutomatically = false
         s.setSupportMultipleWindows(false)
         try {
-            s.userAgentString = s.userAgentString + " Linkong/4.4.10"
+            s.userAgentString = s.userAgentString + " Linkong/" + HomehubVoice.VERSION
         } catch (t: Throwable) {
             CrashCatcher.note(this, "User-Agent", t)
         }
@@ -817,9 +850,19 @@ class MainActivity : AppCompatActivity() {
 
         w.setBackgroundColor(0xFFFFFFFF.toInt())
         w.isVerticalScrollBarEnabled = true
+        // 음성 다리 (v4.5.0): 페이지는 `window.LinkongVoice`로 폰의 TTS·한 번 듣기를
+        // 쓰고, 마이크를 쓸 때는 `micStart()/micStop()`으로 호출어 대기에 알린다.
+        // 다리는 같은 사이트의 페이지만 쓸 수 있다([HomehubVoice.trusted]).
+        try {
+            w.addJavascriptInterface(voiceBridge, HomehubVoice.NAME)
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "음성 다리 연결", t)
+        }
         w.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
+                // 다른 화면으로 넘어갔다 — 그 페이지가 잡고 있던 마이크는 끝났다(v4.5.0).
+                MicYield.release(MicYield.OWNER_HOMEHUB)
             }
 
             override fun shouldOverrideUrlLoading(
@@ -859,6 +902,12 @@ class MainActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 if (viewsReady) tvTitle.text = titleFor(Tab.HOMEHUB)
+                // 페이지가 다리를 알아보게 이름표를 남긴다(v4.5.0). 실패해도 그만이다.
+                try {
+                    view?.evaluateJavascript(HomehubVoice.announceScript(), null)
+                } catch (t: Throwable) {
+                    CrashCatcher.note(this@MainActivity, "음성 다리 알림", t)
+                }
             }
 
             /**
@@ -950,6 +999,8 @@ class MainActivity : AppCompatActivity() {
                 if (granted) {
                     try {
                         request.grant(audio)
+                        // 웹이 마이크를 잡았다 — 호출어 대기가 비켜 준다(v4.5.0).
+                        MicYield.acquire(MicYield.OWNER_HOMEHUB)
                     } catch (t: Throwable) {
                         CrashCatcher.note(this@MainActivity, "홈허브 마이크 허용", t)
                     }
@@ -970,6 +1021,8 @@ class MainActivity : AppCompatActivity() {
             /** 페이지가 이동해 요청이 사라졌으면 잡아 둔 것도 버린다(누수 방지). */
             override fun onPermissionRequestCanceled(request: PermissionRequest?) {
                 if (request != null && pendingWebAudio === request) pendingWebAudio = null
+                // 취소된 요청이 마이크를 쥐고 있던 것이면 호출어가 다시 들어도 된다(v4.5.0).
+                MicYield.release(MicYield.OWNER_HOMEHUB)
             }
 
             /**
@@ -1043,6 +1096,173 @@ class MainActivity : AppCompatActivity() {
             } catch (e: Throwable) {
                 Toast.makeText(this, "이 파일을 열 수 없습니다", Toast.LENGTH_SHORT).show()
             }
+        }
+    }
+
+    // --------------------------------------------------- 웹 음성 다리 (v4.5.0)
+
+    /**
+     * 홈허브·NORR 웹 페이지가 부르는 음성 다리 — `window.LinkongVoice` (v4.5.0).
+     *
+     * 웹에서는 지금까지 마이크 권한만 받아 쓸 수 있었다. 이 다리는 반대 방향을
+     * 연다: 폰의 TTS로 말하기(`speak`/`stop`), 위젯 🎤와 같은 한 번 듣기(`listen`),
+     * 그리고 마이크를 잡고 있다는 신호(`micStart`/`micStop`) — 그 신호로 호출어
+     * 대기가 비켜 준다([MicYield]).
+     *
+     * 지키는 선:
+     * - **같은 사이트의 페이지만** ([HomehubVoice.trusted]) — 이 WebView는 로그인
+     *   쿠키를 들고 있고, 다른 사이트는 여기 머물지 않는다.
+     * - 웹이 보낸 글은 다듬어 300자까지만 말한다([HomehubVoice.speech]). 페이지 하나가
+     *   폰에게 끝없는 말을 시키지 못하게.
+     * - `@JavascriptInterface`는 **UI 스레드가 아닌 곳**에서 불린다. 화면·WebView를
+     *   건드리는 일은 모두 `runOnUiThread`로 넘긴다.
+     */
+    inner class VoiceBridge {
+
+        /** 이 페이지가 다리를 써도 되는가 — 홈허브와 같은 사이트(또는 그 하위 도메인)만. */
+        private fun trusted(): Boolean = try {
+            val url = web?.url ?: web?.originalUrl
+            HomehubVoice.trusted(url, Prefs.homehubWebUrl(this@MainActivity))
+        } catch (t: Throwable) {
+            false
+        }
+
+        /** 다리가 있는지 — 페이지가 먼저 확인하고 없으면 예전처럼 동작하게. */
+        @JavascriptInterface
+        fun available(): Boolean = true
+
+        @JavascriptInterface
+        fun version(): String = HomehubVoice.VERSION
+
+        /** 폰의 TTS로 말한다. 빈 말·너무 긴 말은 다듬어지고 잘린다. */
+        @JavascriptInterface
+        fun speak(text: String?) {
+            val line = HomehubVoice.speech(text)
+            if (line.isEmpty()) return
+            runOnUiThread {
+                if (trusted()) speakWeb(line)
+            }
+        }
+
+        /** 하던 말을 멈춘다. */
+        @JavascriptInterface
+        fun stop() {
+            runOnUiThread { stopWebSpeech() }
+        }
+
+        /** 위젯 🎤와 같은 한 번 듣기 — 대기 토글과 상관없이 이번 한 번만. */
+        @JavascriptInterface
+        fun listen() {
+            runOnUiThread {
+                if (!trusted()) return@runOnUiThread
+                if (!VoiceInput.permitted(this@MainActivity)) {
+                    toastLong("마이크 권한이 없습니다 · 설정의 🎤로 허용해 주세요")
+                    return@runOnUiThread
+                }
+                if (!WakeWordService.command(this@MainActivity)) {
+                    toastLong("음성 인식을 열지 못했습니다")
+                }
+            }
+        }
+
+        /** "내가 마이크를 쓴다" — 호출어 대기가 인식기를 닫고 비켜 준다. */
+        @JavascriptInterface
+        fun micStart() {
+            runOnUiThread {
+                if (trusted()) MicYield.acquire(MicYield.OWNER_HOMEHUB)
+            }
+        }
+
+        /** "이제 마이크를 놓는다" — 호출어 대기가 다시 듣는다. */
+        @JavascriptInterface
+        fun micStop() {
+            // 놓는 신호는 페이지를 가리지 않고 받아들인다 — 덜 잡고 있는 편이 안전하다.
+            MicYield.release(MicYield.OWNER_HOMEHUB)
+        }
+    }
+
+    /** 웹이 시킨 한 줄을 말한다 — TTS는 처음 필요할 때 만들고 화면이 끝나면 정리한다. */
+    private fun speakWeb(line: String) {
+        when (webTtsState) {
+            2 -> utterWeb(line)
+            3 -> Unit // 이 기기에서는 TTS를 못 쓴다 — 조용히 넘어간다
+            else -> {
+                pendingWebSpeech = line
+                if (webTtsState == 0) startWebTts()
+            }
+        }
+    }
+
+    private fun utterWeb(line: String) {
+        pendingWebSpeech = null
+        val t = webTts
+        try {
+            if (t == null || t.speak(line, TextToSpeech.QUEUE_FLUSH, null, WEB_UTTERANCE) != TextToSpeech.SUCCESS) {
+                // 말을 못 걸었으면 다음에 다시 만들지 않는다(상태는 그대로).
+            }
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "웹 음성 응답", t)
+        }
+    }
+
+    private fun startWebTts() {
+        webTtsState = 1
+        try {
+            webTts = TextToSpeech(this) { status ->
+                if (isFinishing || isDestroyed) {
+                    releaseWebTts()
+                    return@TextToSpeech
+                }
+                if (status != TextToSpeech.SUCCESS) {
+                    webTtsState = 3
+                    pendingWebSpeech = null
+                    return@TextToSpeech
+                }
+                val t = webTts
+                val lang = try {
+                    t?.setLanguage(Locale.KOREA)
+                } catch (e: Throwable) {
+                    null
+                }
+                if (t == null || lang == TextToSpeech.LANG_MISSING_DATA || lang == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    webTtsState = 3
+                    pendingWebSpeech = null
+                    return@TextToSpeech
+                }
+                webTtsState = 2
+                pendingWebSpeech?.let { utterWeb(it) }
+            }
+        } catch (t: Throwable) {
+            webTtsState = 3
+            pendingWebSpeech = null
+            CrashCatcher.note(this, "웹 음성 응답 준비", t)
+        }
+    }
+
+    private fun stopWebSpeech() {
+        pendingWebSpeech = null
+        try {
+            webTts?.stop()
+        } catch (t: Throwable) {
+            // already stopped
+        }
+    }
+
+    private fun releaseWebTts() {
+        pendingWebSpeech = null
+        webTtsState = 0
+        val t = webTts
+        webTts = null
+        if (t == null) return
+        try {
+            t.stop()
+        } catch (ignored: Throwable) {
+            // already stopped
+        }
+        try {
+            t.shutdown()
+        } catch (ignored: Throwable) {
+            // already released
         }
     }
 
@@ -1268,6 +1488,9 @@ class MainActivity : AppCompatActivity() {
             // 웹 화면과 함께 사라지는 요청들: 잡아 둔 마이크·로그인 요청을 닫는다.
             pendingWebAudio?.let { denyWebPermission(it) }
             pendingWebAudio = null
+            // 웹이 잡고 있던 마이크도 이 화면과 함께 놓는다(v4.5.0).
+            MicYield.release(MicYield.OWNER_HOMEHUB)
+            stopWebSpeech()
             // 웹 화면이 사라지면 그 웹이 부탁한 파일 창도 답을 받지 못한다.
             closePendingFileChooser()
             try {
@@ -1702,7 +1925,7 @@ class MainActivity : AppCompatActivity() {
     // ------------------------------------------------------------- 호출어 대기
 
     /**
-     * 「금콩아」 스위치.
+     * 「링콩아」 스위치.
      *
      * 켜는 순서가 중요하다: 마이크 권한 → (Android 13+) 알림 권한 안내 → 서비스.
      * 권한이 없는데 스위치만 켜 두면 서비스가 즉시 죽어 "켜진 줄 알았는데 아닌"
@@ -1724,7 +1947,7 @@ class MainActivity : AppCompatActivity() {
         }
         if (!VoiceInput.permitted(this)) {
             pendingWake = true
-            toastLong("마이크를 허용하면 바로 「금콩아」 대기가 시작됩니다")
+            toastLong("마이크를 허용하면 바로 「${WakeWord.DISPLAY}」 대기가 시작됩니다")
             micPermission.launch(android.Manifest.permission.RECORD_AUDIO)
             refresh()
             return
@@ -1732,7 +1955,7 @@ class MainActivity : AppCompatActivity() {
         askNotifyOnce()
         if (WakeWordService.start(this)) {
             Prefs.setWakeOn(this, true)
-            toastLong("「금콩아」라고 부르면 듣습니다 · 알림에서 끌 수 있습니다")
+            toastLong("「${WakeWord.DISPLAY}」라고 부르면 듣습니다 · 알림에서 끌 수 있습니다")
         } else {
             Prefs.setWakeOn(this, false)
             toastLong("지금은 마이크 서비스를 열 수 없습니다 · 앱을 화면에 두고 다시 켜 주세요")
@@ -1767,8 +1990,16 @@ class MainActivity : AppCompatActivity() {
         if (intent == null) return
         val askMic = intent.getBooleanExtra(EXTRA_ASK_MIC, false)
         val listenOnce = intent.getBooleanExtra(EXTRA_LISTEN_ONCE, false)
+        // 「@태경님」 알림을 눌러 들어온 경우 — 그 방을 바로 연다(v4.5.0).
+        val room = intent.getStringExtra(EXTRA_ROOM).orEmpty().trim()
         intent.removeExtra(EXTRA_ASK_MIC)
         intent.removeExtra(EXTRA_LISTEN_ONCE)
+        intent.removeExtra(EXTRA_ROOM)
+
+        if (room.isNotEmpty()) {
+            openRoomFromNotice(room)
+            return
+        }
 
         if (askMic && !VoiceInput.permitted(this)) {
             micPermission.launch(android.Manifest.permission.RECORD_AUDIO)
@@ -1797,6 +2028,22 @@ class MainActivity : AppCompatActivity() {
             handleIntent(intent)
         } catch (t: Throwable) {
             CrashCatcher.note(this, "위젯 요청", t)
+        }
+    }
+
+    /**
+     * 「@태경님」 알림에서 왔다 — 워크스페이스 탭의 그 방을 바로 연다 (v4.5.0).
+     *
+     * 방 목록을 먼저 읽지 않았어도 들어갈 수 있다: [enterRoom]은 이 폰이 마지막으로
+     * 읽은 줄로 화면을 먼저 채우고 새로 읽는다(빈 화면 없이).
+     */
+    private fun openRoomFromNotice(roomId: String) {
+        try {
+            selectTab(Tab.WORKSPACE)
+            enterRoom(roomId)
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "알림에서 방 열기", t)
+            toastLong("방을 열지 못했습니다 · 워크스페이스에서 다시 눌러 주세요")
         }
     }
 
@@ -2059,6 +2306,13 @@ class MainActivity : AppCompatActivity() {
                 applySidebarVisibility()
                 applyColumns()
             }
+        }
+        // ---- 키보드·하단 탭 (v4.5.0)
+        // 창이 키보드만큼 줄면 뿌리(mainRoot)의 높이가 줄어든다. 그 높이 변화로
+        // 키보드가 올라왔는지 보고, 워크스페이스에서는 58dp 탭 줄을 숨겨 대화가
+        // 보이는 자리를 넓힌다(내려가면 다시 보인다).
+        mainRoot.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+            onRootResized(bottom - top, oldBottom - oldTop)
         }
         paintToolbar()
         updateWorkspaceUsage()
@@ -2983,6 +3237,14 @@ class MainActivity : AppCompatActivity() {
             }
             roomReads[roomId] = RoomRead(r.error, r.lines.size)
             roomQuota[roomId] = DeskAgent.reportsQuota(r.lines.map { it.text })
+            // 「@태경님」을 부른 글은 알림 창에 남긴다 — 이 방을 열어 보지 않았을 때만
+            // 뜨고, 같은 글은 한 번만 뜬다(v4.5.0).
+            mentionNotifier.observeChat(
+                roomId,
+                r.roomName.ifEmpty { card.tvRoomName.text.toString() },
+                r.lines,
+                notify = true
+            )
             paintAgentBadge(card, r.error, r.lines.size)
             if (r.lines.isEmpty()) {
                 showChatNote(
@@ -3368,6 +3630,14 @@ class MainActivity : AppCompatActivity() {
             val atBottom = detailAtBottom()
             roomReads[r.roomId] = RoomRead(r.error, r.lines.size)
             roomQuota[r.roomId] = DeskAgent.reportsQuota(r.lines.map { it.text })
+            // 대화방을 열어 보고 있으므로 알림은 뜨지 않는다 — 경계만 옮겨 두어
+            // 나중에 같은 글을 부름으로 다시 알리지 않게 한다(v4.5.0).
+            mentionNotifier.observeChat(
+                r.roomId,
+                tvDetailName.text.toString(),
+                r.lines,
+                notify = false
+            )
             if (r.lines.isEmpty()) {
                 detailMessages.removeAllViews()
                 tvDetailEmpty.visibility = View.VISIBLE
@@ -3474,6 +3744,44 @@ class MainActivity : AppCompatActivity() {
             detailSubRow.visibility = if (detailImeUp) View.GONE else View.VISIBLE
         } catch (t: Throwable) {
             CrashCatcher.note(this, "대화방 머리 접기", t)
+        }
+    }
+
+    // ------------------------------------------------- 키보드·하단 탭 (v4.5.0)
+
+    /**
+     * 뿌리 화면의 높이가 바뀌었다 — 키보드가 올라왔는지 판단한다 (v4.5.0).
+     *
+     * `adjustResize`(매니페스트)에서는 창이 키보드 높이만큼 줄어 [mainRoot]의
+     * 높이도 같이 줄어든다. 문턱([ChatKeyboard.IME_MIN_DP])보다 작은 변화는
+     * 키보드가 아니므로 [ChatKeyboard.keyboardUp]이 이전 상태를 그대로 둔다 —
+     * 키보드가 깜빡여 탭 줄이 들락날락하지 않는다.
+     */
+    private fun onRootResized(newHeight: Int, oldHeight: Int) {
+        if (!viewsReady || newHeight <= 0 || oldHeight <= 0) return
+        try {
+            val up = ChatKeyboard.keyboardUp(imeUp, oldHeight, newHeight, dp(ChatKeyboard.IME_MIN_DP))
+            if (up == imeUp) return
+            imeUp = up
+            applyTabBar()
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "하단 탭 높이", t)
+        }
+    }
+
+    /**
+     * 하단 탭(58dp)을 보일지 숨길지 (v4.5.0).
+     *
+     * 워크스페이스·대화방에서 키보드가 올라와 있으면 숨겨 대화가 보이는 자리를
+     * 58dp 더 준다. 키보드가 내려가면 다시 보인다. 홈허브·설정에서는 그대로 둔다
+     * — 주소를 적거나 값을 넣는 중에도 화면을 옮길 수 있어야 한다.
+     */
+    private fun applyTabBar() {
+        try {
+            val hide = ChatKeyboard.hideTabBar(tab == Tab.WORKSPACE, imeUp)
+            tabBar.visibility = if (hide) View.GONE else View.VISIBLE
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "하단 탭 보이기", t)
         }
     }
 
@@ -3763,7 +4071,7 @@ class MainActivity : AppCompatActivity() {
         // 펫을 꾹 눌러 놓아 둔 채 앱으로 돌아오면(틱마다·onResume마다) 「펫 산책」
         // 스위치를 실제 상태에 맞춘다.
         syncWalkSwitch()
-        // 「금콩아」 스위치도 마찬가지다 — 권한을 거절했거나 서비스가 스스로 멈춰
+        // 「링콩아」 스위치도 마찬가지다 — 권한을 거절했거나 서비스가 스스로 멈춰
         // 저장값이 꺼졌는데 스위치만 켜져 있는 어긋남을 여기서 바로 잡는다.
         syncWakeSwitch()
 
@@ -3799,7 +4107,7 @@ class MainActivity : AppCompatActivity() {
         sb.append("\n음성 입력: ").append(VoiceInput.stateText(this))
         val wakeState = when {
             !Prefs.wakeOn(this) -> "꺼짐"
-            WakeWordService.isRunning() -> "「금콩아」 듣는 중"
+            WakeWordService.isRunning() -> "「${WakeWord.DISPLAY}」 듣는 중"
             else -> "켜는 중… (앱을 열어 두면 바로 붙습니다)"
         }
         sb.append("\n호출어 대기: ").append(wakeState)
@@ -3874,7 +4182,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * 「금콩아」 호출어 스위치를 지금 실제 상태([Prefs.wakeOn])에 맞춘다 (v4.2.2).
+     * 「링콩아」 호출어 스위치를 지금 실제 상태([Prefs.wakeOn])에 맞춘다 (v4.2.2).
      *
      * 스위치를 켜 놓고 마이크 권한을 거절하면 `pendingWake`만 꺼져 스위치는 켜진
      * 채로 남았다 — 설정 화면을 닫았다 다시 열기 전까지, 주인은 듣고 있다고 믿는
@@ -3933,6 +4241,9 @@ class MainActivity : AppCompatActivity() {
         try {
             applyColumns()
             applySidebarVisibility()
+            // 회전·펼침은 높이를 크게 바꾼다 — 키보드로 오해한 상태를 처음으로 돌린다(v4.5.0).
+            imeUp = false
+            applyTabBar()
         } catch (t: Throwable) {
             CrashCatcher.note(this, "화면 너비 바뀜", t)
         }
@@ -3944,6 +4255,9 @@ class MainActivity : AppCompatActivity() {
         pendingWebAudio?.let { denyWebPermission(it) }
         pendingWebAudio = null
         closePendingFileChooser()
+        // 홈허브·NORR 웹의 음성 다리와 마이크 점유도 화면과 함께 정리한다(v4.5.0).
+        MicYield.release(MicYield.OWNER_HOMEHUB)
+        releaseWebTts()
         try {
             authDialog?.dismiss()
         } catch (ignored: Throwable) {
