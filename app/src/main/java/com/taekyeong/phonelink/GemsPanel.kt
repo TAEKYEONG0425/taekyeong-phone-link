@@ -288,7 +288,9 @@ class GemsPanel(private val host: GemsHost) {
             card.addView(
                 line(
                     activity, "미체결 · 오늘 체결",
-                    GemsJson.group(unit.openOrders ?: 0) + "건 · " + GemsJson.qty(unit.filledQtyToday)
+                    // 미체결 건수도 null 이면 -- 다. 못 받은 값을 0건으로 보이지 않게 한다.
+                    (unit.openOrders?.let { GemsJson.group(it) + "건" } ?: "--") +
+                        " · " + GemsJson.qty(unit.filledQtyToday)
                 )
             )
             card.addView(line(activity, "오늘 실현손익", GemsJson.signedWon(unit.realizedPnlToday), pnlTone(unit.realizedPnlToday)))
