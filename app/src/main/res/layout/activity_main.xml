@@ -1020,10 +1020,11 @@
                     android:paddingBottom="4dp">
 
                     <TextView
+                        android:id="@+id/tvGemsHeader"
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:text="GEMS · 읽기 전용"
+                        android:text="GEMS · 오라클 중계"
                         android:textColor="#0F172A"
                         android:textSize="16sp"
                         android:textStyle="bold" />
@@ -1063,6 +1064,23 @@
                     android:textColor="#64748B"
                     android:textIsSelectable="true"
                     android:textSize="11.5sp" />
+
+                <!-- v4.7.0: PC 왼쪽 메뉴 아홉 개 + 운용 설정을 폰 폭에 맞춰 옆으로 넘긴다 -->
+                <HorizontalScrollView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:paddingStart="14dp"
+                    android:paddingEnd="14dp"
+                    android:paddingTop="6dp"
+                    android:paddingBottom="2dp"
+                    android:scrollbars="none">
+
+                    <LinearLayout
+                        android:id="@+id/gemsNav"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal" />
+                </HorizontalScrollView>
 
                 <ScrollView
                     android:id="@+id/gemsScroll"

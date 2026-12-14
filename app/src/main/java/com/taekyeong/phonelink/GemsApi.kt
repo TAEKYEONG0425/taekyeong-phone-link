@@ -24,7 +24,7 @@ import javax.net.ssl.SSLException
  */
 object GemsApi {
 
-    private const val UA = "Linkong/4.6.0 (Android)"
+    private const val UA = "Linkong/4.7.0 (Android)"
     private const val CONNECT_TIMEOUT_MS = 8_000
     private const val READ_TIMEOUT_MS = 15_000
 
@@ -47,8 +47,13 @@ object GemsApi {
     /** 주소·토큰이 비어 있는지 — 화면 안내에 쓴다. */
     fun configured(ctx: Context): Boolean = token(ctx).isNotBlank()
 
-    fun get(ctx: Context, path: String): Res {
-        val base = base(ctx)
+    fun get(ctx: Context, path: String): Res = getWith(ctx, base(ctx), token(ctx), path)
+
+    /**
+     * 저장된 설정 대신 넘겨받은 주소·토큰으로 GET(v4.7.0). 오라클 중계와 PC 게이트웨이를
+     * 한 화면에서 오가며 확인해야 해서, 연결 검사([GemsPanel])가 직접 주소를 넘긴다.
+     */
+    fun getWith(ctx: Context, base: String, token: String, path: String): Res {
         val url = try {
             URL(base + normalizePath(path))
         } catch (t: Throwable) {
@@ -62,7 +67,7 @@ object GemsApi {
                 readTimeout = READ_TIMEOUT_MS
                 setRequestProperty("Accept", "application/json")
                 setRequestProperty("User-Agent", UA)
-                val bearer = token(ctx)
+                val bearer = token.trim()
                 if (bearer.isNotBlank()) setRequestProperty("Authorization", "Bearer $bearer")
             }
             val code = connection.responseCode
@@ -70,9 +75,9 @@ object GemsApi {
             val body = stream?.let { read(it) } ?: ""
             if (code in 200..299) Res(true, code, body, null) else Res(false, code, body, httpError(code))
         } catch (e: UnknownHostException) {
-            Res(false, 0, "", "주소를 찾지 못했습니다 · Tailscale 연결을 확인하세요")
+            Res(false, 0, "", "주소를 찾지 못했습니다 · 주소와 인터넷 연결을 확인하세요")
         } catch (e: ConnectException) {
-            Res(false, 0, "", "PC 게이트웨이에 닿지 않습니다 · PC와 Tailscale을 확인하세요")
+            Res(false, 0, "", "서버에 닿지 않습니다 · 주소와 연결을 확인하세요")
         } catch (e: SocketTimeoutException) {
             Res(false, 0, "", "응답이 없습니다 · 잠시 뒤 다시 시도하세요")
         } catch (e: SSLException) {

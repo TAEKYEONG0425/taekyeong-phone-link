@@ -131,7 +131,7 @@ object OfficeMedia {
                 readTimeout = READ_TIMEOUT_MS
                 instanceFollowRedirects = true
                 useCaches = false
-                setRequestProperty("User-Agent", "Linkong/4.6.0 (Android)")
+                setRequestProperty("User-Agent", "Linkong/4.7.0 (Android)")
                 setRequestProperty("Accept", "image/*")
                 setRequestProperty("Accept-Encoding", "identity")
                 setRequestProperty("X-Mailbox-Key", key)
