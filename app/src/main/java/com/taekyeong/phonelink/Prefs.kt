@@ -625,7 +625,30 @@ object Prefs {
             .apply()
     }
 
-    // ------------------------------------------------------------- GEMS (v4.6.0)
+    // ------------------------------------------------------------- GEMS (v4.6.0 → v4.7.0)
+
+    /**
+     * GEMS 현황을 어디서 읽을지. 기본은 **오라클 중계**([GemsJson.SOURCE_RELAY]) — 폰에서
+     * Tailscale 을 켜지 않아도 되고, 집 PC 는 현황만 올린다. PC 게이트웨이를 직접 읽던
+     * 쓰던 사람은 설정에서 [GemsJson.SOURCE_GATEWAY] 로 바꾸면 주소만으로 그대로 된다.
+     */
+    fun gemsSource(c: Context): String =
+        sp(c).getString("gems_source", GemsJson.SOURCE_RELAY) ?: GemsJson.SOURCE_RELAY
+
+    fun setGemsSource(c: Context, v: String) =
+        sp(c).edit().putString("gems_source", GemsJson.sourceOf(v)).apply()
+
+    /** 오라클 중계 주소. 비어 있으면 [GemsJson.GEMS_RELAY_DEFAULT] 를 쓴다. */
+    fun gemsRelayBase(c: Context): String = sp(c).getString("gems_relay_base", "") ?: ""
+
+    fun setGemsRelayBase(c: Context, v: String) =
+        sp(c).edit().putString("gems_relay_base", v.trim().trimEnd('/')).apply()
+
+    /** 오라클 GEMS 중계 열쇠(`GEMS_RELAY_TOKEN`). 폰에만 저장한다. */
+    fun gemsRelayToken(c: Context): String = sp(c).getString("gems_relay_token", "") ?: ""
+
+    fun setGemsRelayToken(c: Context, v: String) =
+        sp(c).edit().putString("gems_relay_token", v.trim()).apply()
 
     /**
      * GEMS 게이트웨이 주소. 저장값이 비었거나 형식이 틀리면 기본 PC 주소를 쓴다

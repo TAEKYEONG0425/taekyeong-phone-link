@@ -4,19 +4,18 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * 매수 판단 3인 합의 — **GPT · Gemini · 금콩** (v4.6.0).
+ * 매수 판단 3인 합의 — **GPT · Gemini · 태콩** (v4.6.0 → v4.7.0).
  *
- * 태경 님이 정한 GEMS 매수 판단 방식은 세 주체의 합의다. 게이트웨이가 지금 내려주는
- * 것은 `GET /api/v1/ai/{symbol}`(Gemini·GPT 각각의 판단)과
- * `GET /api/v1/consensus/{symbol}`(두 모델의 합의 상태)이고, **금콩의 판단은 아직
- * 내려오지 않는다**. 그래서 이 파일은
+ * 태경 님이 정한 GEMS 매수 판단 방식은 세 주체의 합의다. 세 번째 위원은 v4.6.0 에서
+ * `금콩` 으로 적혔으나 v4.7.0 에서 **`태콩`** 으로 바로잡았다(대표님 확정: `GPT · Gemini · 태콩`).
  *
- *  1. 지금 오는 두 사람의 판단을 읽고,
- *  2. 금콩 칸은 **대기(PENDING)** 로 남기며 (0점·보류로 채우지 않는다),
- *  3. PC 가 금콩 판단을 내려보내기 시작하면 **앱 수정 없이** 그대로 받도록
- *     여러 모양(`members[]`, `votes{}`, 최상위 `geumkong`)을 읽는 어댑터를 둔다.
+ * 읽는 자리는 두 곳이다.
+ *  - PC 게이트웨이 직접: `GET /api/v1/ai/{symbol}` + `GET /api/v1/consensus/{symbol}`
+ *  - 오라클 중계(v4.7.0 기본): 스냅샷의 `ai_scores.consensus[]` — 참가자별 점수 한 표씩
  *
- * 금콩 판단에 기대하는 계약(PC `mobile_gateway` 발행 시) — 어느 한 모양이면 된다:
+ * 어느 쪽이든 태콩 칸이 비어 있으면 **대기(PENDING)** 로 남기고 0점·보류로 채우지 않는다.
+ *
+ * 태콩 판단에 기대하는 계약(PC `mobile_gateway` 발행 시) — 어느 한 모양이면 된다:
  *
  * ```json
  * "consensus": {
@@ -24,30 +23,32 @@ import org.json.JSONObject
  *   "members": [
  *     {"id":"GEMINI","verdict":"BUY","confidence":72,"status":"OK","reason_codes":["..."]},
  *     {"id":"GPT","verdict":"BUY","confidence":61,"status":"OK","reason_codes":["..."]},
- *     {"id":"GEUMKONG","verdict":"BUY","confidence":80,"status":"OK",
+ *     {"id":"TAEKONG","verdict":"BUY","confidence":80,"status":"OK",
  *      "reason_codes":["..."],"note":"근거 요약","as_of":"2026-12-15T01:00:00Z"}
  *   ]
  * }
  * ```
  *
  * ```json
- * {"symbol":"005930","consensus":{...},"geumkong":{"status":"OK",
+ * {"symbol":"005930","consensus":{...},"taekong":{"status":"OK",
  *   "decision":{"verdict":"BUY","confidence":80},"reason_codes":["..."],"note":"..."}}
  * ```
  *
- * 아이디 별칭: `GEUMKONG`, `GEUM_KONG`, `GEUM-KONG`, `GOLDKONG`, `금콩`, `PICKLE`.
+ * 아이디 별칭: `TAEKONG`, `TAE_KONG`, `TAE-KONG`, `태콩`, `PICKLE`,
+ * 그리고 v4.6.0 시절 이름(`GEUMKONG`, `GEUM_KONG`, `GOLDKONG`, `금콩`)도 같은 칸으로 읽는다 —
+ * 서버가 옛 이름을 그대로 보내도 화면은 `태콩` 한 칸으로 보여 준다.
  */
 object GemsConsensus {
 
     const val GEMINI = "Gemini"
     const val GPT = "GPT"
-    const val GEUMKONG = "금콩"
+    const val TAEKONG = "태콩"
 
     /** 아직 서버가 보내지 않는 칸의 상태. 화면은 이 값을 '대기'로 보여준다. */
     const val PENDING = "PENDING"
 
-    /** 금콩 판단을 받을 자리가 아직 비어 있다는 사유(화면·보고용). */
-    const val GEUMKONG_NOT_REPORTED = "GEUMKONG_JUDGEMENT_NOT_REPORTED_BY_GATEWAY"
+    /** 태콩 판단을 받을 자리가 아직 비어 있다는 사유(화면·보고용). */
+    const val TAEKONG_NOT_REPORTED = "TAEKONG_JUDGEMENT_NOT_REPORTED_BY_GATEWAY"
 
     class Vote(
         val member: String,
@@ -55,9 +56,12 @@ object GemsConsensus {
         val verdict: String?,
         val score: Long?,
         val reasons: List<String>,
-        val note: String?
+        val note: String?,
+        /** 점수의 단위 — 게이트웨이는 확신 `%`, 오라클 중계의 점수표는 `점`. */
+        val unit: String = "%"
     ) {
-        val pending: Boolean get() = status == PENDING || verdict == null
+        /** 판단이 아직 없다 — 점수도 판정도 없을 때만 "대기"다(0점과 다르다). */
+        val pending: Boolean get() = status == PENDING || (verdict == null && score == null)
     }
 
     class Result(
@@ -71,7 +75,7 @@ object GemsConsensus {
         val reasons: List<String>
     ) {
         fun vote(member: String): Vote? = votes.firstOrNull { it.member == member }
-        val geumkong: Vote? get() = vote(GEUMKONG)
+        val taekong: Vote? get() = vote(TAEKONG)
     }
 
     // ------------------------------------------------------------ 파싱
@@ -113,7 +117,9 @@ object GemsConsensus {
         return when (value) {
             "GEMINI", "GEMINI2", "GOOGLE" -> GEMINI
             "GPT", "OPENAI", "CHATGPT" -> GPT
-            "GEUMKONG", "GOLDKONG", "금콩", "PICKLE", "GEUMKONGAI" -> GEUMKONG
+            "TAEKONG", "TAEKONG4", "태콩", "PICKLE", "TAEKONGAI" -> TAEKONG
+            // v4.6.0 시절 이름 — 서버가 그대로 보내도 같은 칸으로 읽는다
+            "GEUMKONG", "GOLDKONG", "금콩" -> TAEKONG
             else -> null
         }
     }
@@ -130,7 +136,7 @@ object GemsConsensus {
         val note = text(node, "note") ?: text(node, "summary") ?: text(decision, "summary")
         return Vote(
             member = member,
-            status = (text(node, "status") ?: if (verdict != null) "OK" else PENDING).uppercase(),
+            status = (text(node, "status") ?: if (verdict != null || score != null) "OK" else PENDING).uppercase(),
             verdict = verdict,
             score = score,
             reasons = reasonCodes.toList(),
@@ -159,7 +165,7 @@ object GemsConsensus {
 
     /**
      * AI 판단과 합의 응답을 합쳐 3인 합의 결과로. 어느 한쪽만 와도 된다.
-     * 금콩 칸은 응답에 없으면 [PENDING] 이고, 그 사실이 [Result.reasons] 에 남는다.
+     * 태콩 칸은 응답에 없으면 [PENDING] 이고, 그 사실이 [Result.reasons] 에 남는다.
      */
     fun parse(aiText: String?, consensusText: String?): Result {
         val ai = objectOrNull(aiText)
@@ -167,16 +173,18 @@ object GemsConsensus {
         val consensus = obj(con, "consensus")
 
         val found = HashMap<String, Vote>()
-        // 1) 합의 응답의 members/votes (앞으로 금콩이 오는 자리)
+        // 1) 합의 응답의 members/votes (앞으로 태콩이 오는 자리)
         if (con != null) found.putAll(fromMembers(con, consensus))
         // 2) AI 응답의 개별 판단 (지금 오는 두 사람)
         vote(GEMINI, obj(ai, "gemini"))?.let { if (it.member !in found) found[GEMINI] = it }
         vote(GPT, obj(ai, "gpt"))?.let { if (it.member !in found) found[GPT] = it }
-        // 3) 최상위 금콩 블록 (다른 모양의 발행)
-        val geumkong = obj(con, "geumkong") ?: obj(con, "geum_kong") ?: obj(ai, "geumkong")
-        vote(GEUMKONG, geumkong)?.let { found[GEUMKONG] = it }
+        // 3) 최상위 태콩 블록 (다른 모양의 발행)
+        // 최상위 태콩 블록 (다른 모양의 발행). v4.6.0 시절 키(`geumkong`)도 함께 본다.
+        val taekong = obj(con, "taekong") ?: obj(con, "tae_kong") ?: obj(ai, "taekong")
+            ?: obj(con, "geumkong") ?: obj(ai, "geumkong")
+        vote(TAEKONG, taekong)?.let { found[TAEKONG] = it }
 
-        val votes = listOf(GEMINI, GPT, GEUMKONG).map { member ->
+        val votes = listOf(GEMINI, GPT, TAEKONG).map { member ->
             found[member] ?: Vote(
                 member = member,
                 status = PENDING,
@@ -185,7 +193,7 @@ object GemsConsensus {
                 reasons = emptyList(),
                 note = null
             )
-        }.sortedBy { listOf(GEMINI, GPT, GEUMKONG).indexOf(it.member) }
+        }.sortedBy { listOf(GEMINI, GPT, TAEKONG).indexOf(it.member) }
 
         val status = (text(consensus, "status") ?: text(obj(con, "meta"), "status")
             ?: text(obj(ai, "meta"), "status") ?: "UNKNOWN").uppercase()
@@ -193,7 +201,7 @@ object GemsConsensus {
         merged.addAll(reasons(consensus))
         merged.addAll(reasons(obj(con, "meta")))
         merged.addAll(reasons(obj(ai, "meta")))
-        if (votes.first { it.member == GEUMKONG }.pending) merged.add(GEUMKONG_NOT_REPORTED)
+        if (votes.first { it.member == TAEKONG }.pending) merged.add(TAEKONG_NOT_REPORTED)
 
         return Result(
             symbol = text(con, "symbol") ?: text(ai, "symbol"),
@@ -204,6 +212,60 @@ object GemsConsensus {
             votes = votes,
             status = status,
             reasons = merged.distinct()
+        )
+    }
+
+    /**
+     * 오라클 중계의 점수표(`ai_scores.consensus[]` 한 줄)에서 3인 합의를 만든다(v4.7.0).
+     *
+     * 중계는 참가자별 **점수 한 표**만 보관한다(`participant_id`·`score`·`verdict`·`basis`).
+     * 그래서 점수는 `점` 단위로 그대로 보여 주고, 판정 문구는 서버가 준 것만 쓰며,
+     * 오지 않은 참가자는 지금까지처럼 `대기`로 남긴다.
+     */
+    fun fromScores(symbol: String?, row: GemsJson.ConsensusRow?): Result {
+        val found = HashMap<String, Vote>()
+        for (member in row?.members ?: emptyList()) {
+            val id = memberId(member.participant) ?: continue
+            if (found.containsKey(id)) continue
+            val score = member.score
+                ?: member.confidence?.let { if (it in 0..1) Math.round(it * 100.0) else it }
+            found[id] = Vote(
+                member = id,
+                status = if (score != null || member.verdict != null) "OK" else PENDING,
+                verdict = member.verdict,
+                score = score,
+                reasons = member.basis,
+                note = null,
+                unit = "점"
+            )
+        }
+        val votes = listOf(GEMINI, GPT, TAEKONG).map { member ->
+            found[member] ?: Vote(
+                member = member,
+                status = PENDING,
+                verdict = null,
+                score = null,
+                reasons = emptyList(),
+                note = null,
+                unit = "점"
+            )
+        }
+        val reasons = ArrayList<String>()
+        if (row == null) {
+            reasons.add("RELAY_SCORES_NOT_REPORTED")
+        } else if (votes.first { it.member == TAEKONG }.pending) {
+            reasons.add(TAEKONG_NOT_REPORTED)
+        }
+        val decided = row?.members?.mapNotNull { it.at }?.maxOrNull()
+        return Result(
+            symbol = symbol ?: row?.symbol,
+            state = null,
+            verdict = null,
+            conflict = null,
+            decidedAt = decided,
+            votes = votes,
+            status = if (row == null || row.members.isEmpty()) "UNAVAILABLE" else "OK",
+            reasons = reasons
         )
     }
 
@@ -248,7 +310,7 @@ object GemsConsensus {
     }
 
     fun scoreText(vote: Vote): String =
-        if (vote.pending) "대기" else vote.score?.let { "$it%" } ?: "—"
+        if (vote.pending) "대기" else vote.score?.let { "$it${vote.unit}" } ?: "—"
 
     /** 화면·대화에 그대로 쓰는 줄 목록. 세 줄 + 합의 한 줄. */
     fun lines(result: Result): List<String> {
@@ -284,9 +346,9 @@ object GemsConsensus {
         return out.joinToString("\n")
     }
 
-    /** 금콩 판단이 오기 전에도 화면이 보여줄 자리 — 값이 아니라 '대기'임을 분명히 한다. */
-    fun geumkongPendingVote(): Vote = Vote(
-        member = GEUMKONG,
+    /** 태콩 판단이 오기 전에도 화면이 보여줄 자리 — 값이 아니라 '대기'임을 분명히 한다. */
+    fun taekongPendingVote(): Vote = Vote(
+        member = TAEKONG,
         status = PENDING,
         verdict = null,
         score = null,

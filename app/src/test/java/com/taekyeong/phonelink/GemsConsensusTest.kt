@@ -6,10 +6,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 3인 합의(GPT · Gemini · 금콩) 테스트 (v4.6.0).
+ * 3인 합의(GPT · Gemini · 태콩) 테스트 (v4.6.0 → v4.7.0).
  *
- * 지금 게이트웨이는 Gemini·GPT 만 내려준다. 그 상태에서 앱이 **금콩 칸을 0점이나
- * '보류'로 채우지 않고 '대기'로 두는지**, 그리고 PC 가 금콩 판단을 여러 모양으로
+ * 지금 게이트웨이는 Gemini·GPT 만 내려준다. 그 상태에서 앱이 **태콩 칸을 0점이나
+ * '보류'로 채우지 않고 '대기'로 두는지**, 그리고 PC 가 태콩 판단을 여러 모양으로
  * 내려보내기 시작했을 때 앱 수정 없이 읽는지를 확인한다.
  */
 class GemsConsensusTest {
@@ -36,7 +36,7 @@ class GemsConsensusTest {
     """.trimIndent()
 
     @Test
-    fun `금콩 판단이 없으면 대기로 남고 0점이 되지 않는다`() {
+    fun `태콩 판단이 없으면 대기로 남고 0점이 되지 않는다`() {
         val result = GemsConsensus.parse(ai, consensusTwo)
         assertEquals(3, result.votes.size)
         assertEquals(GemsConsensus.GEMINI, result.votes[0].member)
@@ -45,13 +45,13 @@ class GemsConsensusTest {
         assertEquals(GemsConsensus.GPT, result.votes[1].member)
         assertEquals("HOLD", result.votes[1].verdict)
 
-        val geumkong = result.geumkong!!
-        assertTrue(geumkong.pending)
-        assertNull(geumkong.verdict)
-        assertNull(geumkong.score)
-        assertEquals(GemsConsensus.PENDING, geumkong.status)
-        assertEquals("대기", GemsConsensus.scoreText(geumkong))
-        assertTrue(result.reasons.contains(GemsConsensus.GEUMKONG_NOT_REPORTED))
+        val taekong = result.taekong!!
+        assertTrue(taekong.pending)
+        assertNull(taekong.verdict)
+        assertNull(taekong.score)
+        assertEquals(GemsConsensus.PENDING, taekong.status)
+        assertEquals("대기", GemsConsensus.scoreText(taekong))
+        assertTrue(result.reasons.contains(GemsConsensus.TAEKONG_NOT_REPORTED))
     }
 
     @Test
@@ -60,15 +60,15 @@ class GemsConsensusTest {
         val agreement = GemsConsensus.agreement(result)
         assertEquals(2, agreement.decided)
         assertEquals(3, agreement.total)
-        assertEquals(listOf(GemsConsensus.GEUMKONG), agreement.pendingMembers)
+        assertEquals(listOf(GemsConsensus.TAEKONG), agreement.pendingMembers)
         assertTrue(agreement.label.contains("대기"))
-        assertTrue(agreement.label.contains("금콩 미수신"))
+        assertTrue(agreement.label.contains("태콩 미수신"))
         assertTrue(agreement.label.contains("매수 1"))
         assertTrue(agreement.label.contains("보류 1"))
     }
 
     @Test
-    fun `members 배열로 온 금콩 판단을 읽는다`() {
+    fun `members 배열로 온 태콩 판단을 읽는다`() {
         val consensus = """
             {"symbol": "005930",
              "consensus": {"status": "OK", "state": "AGREE", "conflict": false,
@@ -77,7 +77,7 @@ class GemsConsensusTest {
                   "reason_codes": ["T1_PASS"]},
                  {"id": "GPT", "verdict": "BUY", "confidence": 61, "status": "OK",
                   "reason_codes": ["NEWS_OK"]},
-                 {"id": "GEUMKONG", "verdict": "BUY", "confidence": 80, "status": "OK",
+                 {"id": "TAEKONG", "verdict": "BUY", "confidence": 80, "status": "OK",
                   "reason_codes": ["POSITION_ROOM_OK"], "note": "한도 안, 손절 짧음",
                   "as_of": "2026-12-15T00:10:00Z"}
                ]},
@@ -85,31 +85,31 @@ class GemsConsensusTest {
         """.trimIndent()
         val result = GemsConsensus.parse(ai, consensus)
         assertEquals(3, result.votes.size)
-        val geumkong = result.geumkong!!
-        assertEquals(false, geumkong.pending)
-        assertEquals("BUY", geumkong.verdict)
-        assertEquals(80L, geumkong.score)
-        assertEquals("한도 안, 손절 짧음", geumkong.note)
-        assertTrue(geumkong.reasons.contains("POSITION_ROOM_OK"))
+        val taekong = result.taekong!!
+        assertEquals(false, taekong.pending)
+        assertEquals("BUY", taekong.verdict)
+        assertEquals(80L, taekong.score)
+        assertEquals("한도 안, 손절 짧음", taekong.note)
+        assertTrue(taekong.reasons.contains("POSITION_ROOM_OK"))
         assertEquals("3인 합의 · 매수 (3/3)", GemsConsensus.agreement(result).label)
-        assertTrue(result.reasons.none { it == GemsConsensus.GEUMKONG_NOT_REPORTED })
+        assertTrue(result.reasons.none { it == GemsConsensus.TAEKONG_NOT_REPORTED })
     }
 
     @Test
-    fun `최상위 geumkong 블록과 한글 아이디도 읽는다`() {
+    fun `최상위 taekong 블록과 한글 아이디도 읽는다`() {
         val consensus = """
             {"symbol": "005930", "consensus": {"status": "OK", "state": "AGREE"},
-             "geumkong": {"status": "OK", "decision": {"verdict": "BUY", "confidence": 77},
+             "taekong": {"status": "OK", "decision": {"verdict": "BUY", "confidence": 77},
                           "reason_codes": ["RISK_OK"]},
              "meta": {"status": "OK"}}
         """.trimIndent()
         val result = GemsConsensus.parse(ai, consensus)
-        assertEquals("BUY", result.geumkong!!.verdict)
-        assertEquals("77%", GemsConsensus.scoreText(result.geumkong!!))
+        assertEquals("BUY", result.taekong!!.verdict)
+        assertEquals("77%", GemsConsensus.scoreText(result.taekong!!))
 
-        assertEquals(GemsConsensus.GEUMKONG, GemsConsensus.memberId("금콩"))
-        assertEquals(GemsConsensus.GEUMKONG, GemsConsensus.memberId("geum-kong"))
-        assertEquals(GemsConsensus.GEUMKONG, GemsConsensus.memberId("PICKLE"))
+        assertEquals(GemsConsensus.TAEKONG, GemsConsensus.memberId("태콩"))
+        assertEquals(GemsConsensus.TAEKONG, GemsConsensus.memberId("tae-kong"))
+        assertEquals(GemsConsensus.TAEKONG, GemsConsensus.memberId("PICKLE"))
         assertEquals(GemsConsensus.GPT, GemsConsensus.memberId("openai"))
         assertEquals(GemsConsensus.GEMINI, GemsConsensus.memberId("GEMINI"))
         assertNull(GemsConsensus.memberId("CLAUDE"))
@@ -122,14 +122,14 @@ class GemsConsensusTest {
               "votes": {
                 "GEMINI": {"verdict": "BUY", "confidence": 70},
                 "GPT": {"verdict": "BUY", "confidence": 66},
-                "GEUMKONG": {"verdict": "BUY", "note": "근거 확인됨"}
+                "TAEKONG": {"verdict": "BUY", "note": "근거 확인됨"}
               }}, "meta": {"status": "OK"}}
         """.trimIndent()
         val result = GemsConsensus.parse(null, consensus)
         assertEquals(3, result.votes.count { !it.pending })
-        assertEquals("BUY", result.geumkong!!.verdict)
-        assertEquals("—", GemsConsensus.scoreText(result.geumkong!!))
-        assertEquals("근거 확인됨", result.geumkong!!.note)
+        assertEquals("BUY", result.taekong!!.verdict)
+        assertEquals("—", GemsConsensus.scoreText(result.taekong!!))
+        assertEquals("근거 확인됨", result.taekong!!.note)
     }
 
     @Test
@@ -138,7 +138,7 @@ class GemsConsensusTest {
             {"symbol": "005930", "consensus": {"status": "OK", "state": "DISAGREE",
               "members": [{"id": "GEMINI", "verdict": "BUY", "confidence": 70},
                           {"id": "GPT", "verdict": "HOLD", "confidence": 60},
-                          {"id": "GEUMKONG", "verdict": "HOLD", "confidence": 55}]},
+                          {"id": "TAEKONG", "verdict": "HOLD", "confidence": 55}]},
              "meta": {"status": "OK"}}
         """.trimIndent()
         val label = GemsConsensus.agreement(GemsConsensus.parse(null, consensus)).label
@@ -161,13 +161,13 @@ class GemsConsensusTest {
         val lines = GemsConsensus.lines(result).joinToString("\n")
         assertTrue(lines.contains("Gemini: 매수 · 점수 72%"))
         assertTrue(lines.contains("GPT: 보류 · 점수 61%"))
-        assertTrue(lines.contains("금콩: 대기 (아직 받지 못함)"))
+        assertTrue(lines.contains("태콩: 대기 (아직 받지 못함)"))
         assertTrue(lines.contains("T1_PASS"))
 
         val brief = GemsConsensus.brief(result)
         assertTrue(brief.contains("[GEMS 3인 합의] 005930"))
         assertTrue(brief.contains("- Gemini: 매수 · 점수 72%"))
-        assertTrue(brief.contains("- 금콩: 대기 (미수신)"))
+        assertTrue(brief.contains("- 태콩: 대기 (미수신)"))
         assertTrue(brief.contains("합의: 3인 합의 대기"))
     }
 
@@ -178,5 +178,74 @@ class GemsConsensusTest {
         assertEquals("진입 안 함", GemsConsensus.verdictKo("AVOID"))
         assertEquals("UNKNOWN_X", GemsConsensus.verdictKo("UNKNOWN_X"))
         assertEquals("—", GemsConsensus.verdictKo(null))
+    }
+
+    @Test
+    fun `v4_6_0 시절 아이디도 태콩 한 칸으로 읽는다`() {
+        assertEquals(GemsConsensus.TAEKONG, GemsConsensus.memberId("GEUMKONG"))
+        assertEquals(GemsConsensus.TAEKONG, GemsConsensus.memberId("금콩"))
+        assertEquals(GemsConsensus.TAEKONG, GemsConsensus.memberId("goldkong"))
+        val result = GemsConsensus.parse(
+            null,
+            """{"symbol":"005930","consensus":{"status":"OK","members":[{"id":"GEUMKONG","verdict":"BUY","confidence":80}]}}"""
+        )
+        assertEquals("태콩", result.taekong!!.member)
+        assertEquals(false, result.taekong!!.pending)
+    }
+
+    // ---------------------------------------------------------- 오라클 중계 점수표 (v4.7.0)
+
+    @Test
+    fun `중계 점수표에서 세 사람 점수를 읽고 오지 않은 칸은 대기다`() {
+        val relay = GemsJson.relay(relayBody())!!
+        val row = relay.scores.forSymbol("005930")!!
+        val result = GemsConsensus.fromScores("005930", row)
+        assertEquals(3, result.votes.size)
+        assertEquals(GemsConsensus.GEMINI, result.votes[0].member)
+        assertEquals(74L, result.votes[0].score)
+        assertEquals(GemsConsensus.GPT, result.votes[1].member)
+        assertEquals(80L, result.votes[1].score)
+        assertEquals(GemsConsensus.TAEKONG, result.votes[2].member)
+        assertEquals(90L, result.votes[2].score)
+        assertEquals("90점", GemsConsensus.scoreText(result.votes[2]))
+        assertEquals(false, result.votes[2].pending)
+        assertTrue(result.reasons.none { it == GemsConsensus.TAEKONG_NOT_REPORTED })
+    }
+
+    @Test
+    fun `점수표에 태콩이 없으면 대기로 남고 0점이 되지 않는다`() {
+        val relay = GemsJson.relay(relayBody(withTaekong = false))!!
+        val result = GemsConsensus.fromScores("005930", relay.scores.forSymbol("005930"))
+        val taekong = result.taekong!!
+        assertTrue(taekong.pending)
+        assertNull(taekong.score)
+        assertEquals("대기", GemsConsensus.scoreText(taekong))
+        assertTrue(result.reasons.contains(GemsConsensus.TAEKONG_NOT_REPORTED))
+        assertEquals("3인 합의 대기 · 태콩 미수신 (지금까지 매수 1)", GemsConsensus.agreement(result).label)
+    }
+
+    @Test
+    fun `점수표가 아예 없으면 세 칸 모두 대기다`() {
+        val result = GemsConsensus.fromScores("005930", null)
+        assertEquals(3, result.votes.count { it.pending })
+        assertEquals("UNAVAILABLE", result.status)
+        assertTrue(result.reasons.contains("RELAY_SCORES_NOT_REPORTED"))
+    }
+
+    private fun relayBody(withTaekong: Boolean = true): String {
+        val members = ArrayList<String>()
+        members.add("""{"participant_id":"gemini","score":74,"verdict":null,"confidence":null,"at":"2026-12-15T01:00:00Z"}""")
+        members.add("""{"participant_id":"gpt","score":80,"verdict":"BUY","at":"2026-12-15T01:01:00Z"}""")
+        if (withTaekong) {
+            members.add("""{"participant_id":"taekong","score":90,"verdict":"BUY","basis":["한도 안"],"at":"2026-12-15T01:02:00Z"}""")
+        }
+        return """
+            {"ok":true,"relayVersion":"gems-relay-1","updatedAt":"2026-12-14T17:18:18.225Z",
+             "source":{"gems":"GEMS","mode":"READ_ONLY"},
+             "sections":{},
+             "ai_scores":{"updatedAt":"2026-12-14T17:18:00.000Z","count":3,
+               "consensus":[{"symbol":"005930","date":"2026-12-15","count":${members.size},
+                 "avg":82,"min":74,"max":90,"members":[${members.joinToString(",")}]}]}}
+        """.trimIndent()
     }
 }

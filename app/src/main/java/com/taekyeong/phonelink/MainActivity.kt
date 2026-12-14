@@ -296,10 +296,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tabBar: LinearLayout
 
     /**
-     * GEMS 탭 (v4.6.0). PC 게이트웨이(`gems-quant` `mobile_gateway/`)를 **읽기만** 하고,
+     * GEMS 탭 (v4.7.0). 오라클 중계 또는 PC 게이트웨이를 **읽기만** 하고,
      * 종목·근거를 링콩 워크스페이스 방으로 넘기는 다리까지 맡는다([GemsPanel]).
      */
     private lateinit var gemsPanel: LinearLayout
+    private lateinit var tvGemsHeader: TextView
     private val gems = GemsPanel(object : GemsPanel.GemsHost {
         override fun gemsToast(text: String) {
             runOnUiThread { toastLong(text) }
@@ -563,7 +564,8 @@ class MainActivity : AppCompatActivity() {
         tabSettings = findViewById(R.id.tabSettings)
         tabBar = findViewById(R.id.tabBar)
         gemsPanel = findViewById(R.id.gemsPanel)
-        gems.bind(findViewById(R.id.tvGemsStatus), findViewById(R.id.gemsBody))
+        tvGemsHeader = findViewById(R.id.tvGemsHeader)
+        gems.bind(findViewById(R.id.tvGemsStatus), findViewById(R.id.gemsBody), findViewById(R.id.gemsNav))
         mainRoot = findViewById(R.id.mainRoot)
         workspacePanel = findViewById(R.id.workspacePanel)
         tvWorkspaceUsage = findViewById(R.id.tvWorkspaceUsage)
@@ -700,6 +702,7 @@ class MainActivity : AppCompatActivity() {
             styleTab(tabGems, t == Tab.GEMS)
             styleTab(tabSettings, t == Tab.SETTINGS)
             tvTitle.text = titleFor(t)
+            if (t == Tab.GEMS) applyGemsHeader()
         } catch (th: Throwable) {
             CrashCatcher.note(this, "탭 바꾸기", th)
             return
@@ -722,6 +725,20 @@ class MainActivity : AppCompatActivity() {
                 refresh()
             }
         }
+    }
+
+    private fun onConfigurationChangedGems() {
+        try {
+            if (::tvGemsHeader.isInitialized) applyGemsHeader()
+            gems.render(this)
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "GEMS 화면 너비 바뀜", t)
+        }
+    }
+
+    /** GEMS 탭 머리 — 지금 읽는 경로(오라클 중계/PC 게이트웨이)와 메뉴 이름을 함께 보여 준다. */
+    private fun applyGemsHeader() {
+        tvGemsHeader.text = "GEMS · " + GemsJson.sourceLabel(Prefs.gemsSource(this))
     }
 
     private fun styleTab(view: TextView, on: Boolean) {
@@ -4347,6 +4364,7 @@ class MainActivity : AppCompatActivity() {
         try {
             applyColumns()
             applySidebarVisibility()
+            onConfigurationChangedGems()
             // 회전·펼침은 높이를 크게 바꾼다 — 키보드로 오해한 상태를 처음으로 돌린다(v4.5.0).
             imeUp = false
             applyTabBar()
