@@ -999,6 +999,90 @@
                 </LinearLayout>
             </LinearLayout>
 
+
+            <!-- GEMS 탭 (v4.6.0): PC 게이트웨이(gems-quant mobile_gateway) 읽기 전용 화면 -->
+            <LinearLayout
+                android:id="@+id/gemsPanel"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:background="#FFFFFF"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingStart="14dp"
+                    android:paddingTop="10dp"
+                    android:paddingEnd="14dp"
+                    android:paddingBottom="4dp">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="GEMS · 읽기 전용"
+                        android:textColor="#0F172A"
+                        android:textSize="16sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/btnGemsRefresh"
+                        android:layout_width="38dp"
+                        android:layout_height="38dp"
+                        android:background="@drawable/bg_pill_soft"
+                        android:gravity="center"
+                        android:text="↻"
+                        android:textColor="#0F172A"
+                        android:textSize="17sp" />
+
+                    <TextView
+                        android:id="@+id/btnGemsSettings"
+                        android:layout_width="38dp"
+                        android:layout_height="38dp"
+                        android:layout_marginStart="6dp"
+                        android:background="@drawable/bg_pill_soft"
+                        android:gravity="center"
+                        android:text="⚙"
+                        android:textColor="#0F172A"
+                        android:textSize="15sp" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/tvGemsStatus"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="14dp"
+                    android:layout_marginTop="2dp"
+                    android:layout_marginEnd="14dp"
+                    android:background="@drawable/bg_card"
+                    android:padding="12dp"
+                    android:text="GEMS 연결 확인 중…"
+                    android:textColor="#64748B"
+                    android:textIsSelectable="true"
+                    android:textSize="11.5sp" />
+
+                <ScrollView
+                    android:id="@+id/gemsScroll"
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:layout_weight="1"
+                    android:fillViewport="true">
+
+                    <LinearLayout
+                        android:id="@+id/gemsBody"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:paddingStart="14dp"
+                        android:paddingTop="2dp"
+                        android:paddingEnd="14dp"
+                        android:paddingBottom="26dp" />
+                </ScrollView>
+            </LinearLayout>
+
             <!-- 설정 탭 -->
             <ScrollView
                 android:id="@+id/settingsPanel"
@@ -1615,7 +1699,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="14dp"
-                        android:text="v4.5.1 · taekyeong-phone-link"
+                        android:text="v4.6.0 · taekyeong-phone-link"
                         android:textColor="#94A3B8"
                         android:textSize="10.5sp" />
                 </LinearLayout>
@@ -1627,7 +1711,7 @@
             android:layout_height="1dp"
             android:background="#E2E8F0" />
 
-        <!-- 하단 탭: 홈허브 · 워크스페이스 · 설정 -->
+        <!-- 하단 탭: 홈허브 · 워크스페이스 · GEMS · 설정 (v4.6.0) -->
         <LinearLayout
             android:id="@+id/tabBar"
             android:layout_width="match_parent"
@@ -1649,9 +1733,10 @@
                 android:layout_weight="1"
                 android:background="@drawable/bg_pill_blue"
                 android:gravity="center"
+                android:maxLines="1"
                 android:text="🏠 홈허브"
                 android:textColor="#3B82F6"
-                android:textSize="12sp"
+                android:textSize="11.5sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -1663,9 +1748,24 @@
                 android:layout_weight="1"
                 android:background="@drawable/bg_pill_soft"
                 android:gravity="center"
-                android:text="🗂 워크스페이스"
+                android:maxLines="1"
+                android:text="🗂 업무판"
                 android:textColor="#64748B"
-                android:textSize="12sp" />
+                android:textSize="11.5sp" />
+
+            <TextView
+                android:id="@+id/tabGems"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_marginStart="2dp"
+                android:layout_marginEnd="2dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_pill_soft"
+                android:gravity="center"
+                android:maxLines="1"
+                android:text="📈 GEMS"
+                android:textColor="#64748B"
+                android:textSize="11.5sp" />
 
             <TextView
                 android:id="@+id/tabSettings"
@@ -1676,9 +1776,10 @@
                 android:layout_weight="1"
                 android:background="@drawable/bg_pill_soft"
                 android:gravity="center"
+                android:maxLines="1"
                 android:text="⚙️ 설정"
                 android:textColor="#64748B"
-                android:textSize="12sp" />
+                android:textSize="11.5sp" />
         </LinearLayout>
     </LinearLayout>
 </FrameLayout>

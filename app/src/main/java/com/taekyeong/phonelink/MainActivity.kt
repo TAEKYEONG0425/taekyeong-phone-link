@@ -119,8 +119,8 @@ class MainActivity : AppCompatActivity() {
         private const val WEB_UTTERANCE = "linkong-web-speech"
     }
 
-    /** 하단 탭. 화면 셋은 같은 자리(contentHost)를 나눠 쓴다. */
-    private enum class Tab { HOMEHUB, WORKSPACE, SETTINGS }
+    /** 하단 탭. 네 화면은 같은 자리(contentHost)를 나눠 쓴다 (GEMS 는 v4.6.0). */
+    private enum class Tab { HOMEHUB, WORKSPACE, GEMS, SETTINGS }
 
     private val models: MutableList<String> = ArrayList(Prefs.MODEL_CHOICES)
 
@@ -290,9 +290,25 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var tabHomehub: TextView
     private lateinit var tabWorkspace: TextView
+    private lateinit var tabGems: TextView
     private lateinit var tabSettings: TextView
-    /** 하단 탭 셋을 담은 58dp 줄 — 키보드가 올라오면 숨긴다(v4.5.0). */
+    /** 하단 탭 넷을 담은 58dp 줄 — 키보드가 올라오면 숨긴다(v4.5.0). */
     private lateinit var tabBar: LinearLayout
+
+    /**
+     * GEMS 탭 (v4.6.0). PC 게이트웨이(`gems-quant` `mobile_gateway/`)를 **읽기만** 하고,
+     * 종목·근거를 링콩 워크스페이스 방으로 넘기는 다리까지 맡는다([GemsPanel]).
+     */
+    private lateinit var gemsPanel: LinearLayout
+    private val gems = GemsPanel(object : GemsPanel.GemsHost {
+        override fun gemsToast(text: String) {
+            runOnUiThread { toastLong(text) }
+        }
+
+        override fun gemsHandoff(text: String) {
+            runOnUiThread { sendGemsHandoff(text) }
+        }
+    })
     /** 화면 전체 높이를 가진 뿌리 — 창이 키보드만큼 줄었는지 여기서 본다(v4.5.0). */
     private lateinit var mainRoot: View
     private lateinit var workspacePanel: View
@@ -543,8 +559,11 @@ class MainActivity : AppCompatActivity() {
 
         tabHomehub = findViewById(R.id.tabHomehub)
         tabWorkspace = findViewById(R.id.tabWorkspace)
+        tabGems = findViewById(R.id.tabGems)
         tabSettings = findViewById(R.id.tabSettings)
         tabBar = findViewById(R.id.tabBar)
+        gemsPanel = findViewById(R.id.gemsPanel)
+        gems.bind(findViewById(R.id.tvGemsStatus), findViewById(R.id.gemsBody))
         mainRoot = findViewById(R.id.mainRoot)
         workspacePanel = findViewById(R.id.workspacePanel)
         tvWorkspaceUsage = findViewById(R.id.tvWorkspaceUsage)
@@ -642,7 +661,12 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.btnSafeSettings).setOnClickListener { selectTab(Tab.SETTINGS) }
         tabHomehub.setOnClickListener { selectTab(Tab.HOMEHUB) }
         tabWorkspace.setOnClickListener { selectTab(Tab.WORKSPACE) }
+        tabGems.setOnClickListener { selectTab(Tab.GEMS) }
         tabSettings.setOnClickListener { selectTab(Tab.SETTINGS) }
+        findViewById<View>(R.id.btnGemsRefresh).setOnClickListener {
+            gems.refresh(this, force = true)
+        }
+        findViewById<View>(R.id.btnGemsSettings).setOnClickListener { gems.openSettings(this) }
         tvTitle.setOnClickListener {
             when (tab) {
                 Tab.HOMEHUB -> loadHomehub()
@@ -650,6 +674,7 @@ class MainActivity : AppCompatActivity() {
                     lastRoomListAt = 0L
                     loadWorkspace()
                 }
+                Tab.GEMS -> gems.refresh(this, force = true)
                 Tab.SETTINGS -> Unit
             }
         }
@@ -668,9 +693,11 @@ class MainActivity : AppCompatActivity() {
         try {
             webHost.visibility = if (t == Tab.HOMEHUB) View.VISIBLE else View.GONE
             workspacePanel.visibility = if (t == Tab.WORKSPACE) View.VISIBLE else View.GONE
+            gemsPanel.visibility = if (t == Tab.GEMS) View.VISIBLE else View.GONE
             settingsPanel.visibility = if (t == Tab.SETTINGS) View.VISIBLE else View.GONE
             styleTab(tabHomehub, t == Tab.HOMEHUB)
             styleTab(tabWorkspace, t == Tab.WORKSPACE)
+            styleTab(tabGems, t == Tab.GEMS)
             styleTab(tabSettings, t == Tab.SETTINGS)
             tvTitle.text = titleFor(t)
         } catch (th: Throwable) {
@@ -689,6 +716,7 @@ class MainActivity : AppCompatActivity() {
                 renderSidebar()
                 if (System.currentTimeMillis() - lastRoomListAt > ROOM_LIST_GAP_MS) loadWorkspace()
             }
+            Tab.GEMS -> gems.refresh(this)
             Tab.SETTINGS -> {
                 loadPrefs()
                 refresh()
@@ -705,6 +733,7 @@ class MainActivity : AppCompatActivity() {
     private fun titleFor(t: Tab): String = when (t) {
         Tab.HOMEHUB -> "링콩 · 홈허브"
         Tab.WORKSPACE -> "링콩 · 워크스페이스"
+        Tab.GEMS -> "링콩 · GEMS"
         Tab.SETTINGS -> "링콩 · 설정"
     }
     /**
@@ -3821,6 +3850,81 @@ class MainActivity : AppCompatActivity() {
                         lastDetailAt = 0L
                         refreshDetail(force = true)
                     }
+                } else {
+                    toastLong(sent.error ?: "보내지 못했습니다")
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------ GEMS → 링콩 (v4.6.0)
+
+    /**
+     * GEMS 탭에서 종목·뉴스·근거를 **링콩 워크스페이스(노르 방)** 로 넘긴다.
+     *
+     * 보낼 방은 GEMS 설정의 `방 ID` → 비어 있으면 워크스페이스의 기본 방([Prefs.officeRoom])
+     * 순서로 정한다. 둘 다 없으면 방 목록을 보여 주고 고른 방을 기억한다 — 주인이 어느
+     * 방으로 갈지 모르는 상태에서 임의의 방에 글을 쓰지 않기 위해서다.
+     *
+     * 이 글은 방 주인 열쇠로 나가므로 방의 AI 들은 주인의 요청으로 읽는다. 본문은
+     * 서버가 준 값만 담고([GemsJson.briefCandidate]) 주문을 요청하지 않는다.
+     */
+    private fun sendGemsHandoff(text: String) {
+        val room = Prefs.gemsRoom(this).ifBlank { Prefs.officeRoom(this) }
+        if (room.isBlank()) {
+            chooseGemsRoom(text)
+            return
+        }
+        deliverGemsHandoff(room, text)
+    }
+
+    /** 방을 아직 모를 때 한 번만 고른다 — 고른 방은 다음부터 기본이 된다. */
+    private fun chooseGemsRoom(text: String) {
+        toastLong("링콩에 넘길 방을 고르는 중…")
+        Bg.start("gems-room-pick") {
+            val rooms = try {
+                OfficeClient.listRooms(applicationContext)
+            } catch (t: Throwable) {
+                CrashCatcher.note(applicationContext, "GEMS 방 목록", t)
+                OfficeClient.Rooms(false, emptyList(), "방 목록을 읽지 못했습니다")
+            }
+            runOnUiThread {
+                if (!rooms.ok) {
+                    toastLong(rooms.error ?: "방 목록을 읽지 못했습니다 · 워크스페이스에서 방을 확인해 주세요")
+                    return@runOnUiThread
+                }
+                val visible = rooms.list.filter { !it.archived }
+                if (visible.isEmpty()) {
+                    toastLong("넘길 방이 없습니다 · 워크스페이스에서 방을 먼저 만들어 주세요")
+                    return@runOnUiThread
+                }
+                val labels = visible.map { it.label }.toTypedArray()
+                AlertDialog.Builder(this)
+                    .setTitle("어느 방으로 넘길까요?")
+                    .setItems(labels) { _, which ->
+                        val picked = visible[which]
+                        Prefs.setGemsRoom(this, picked.id)
+                        deliverGemsHandoff(picked.id, text)
+                    }
+                    .setNegativeButton("취소", null)
+                    .show()
+            }
+        }
+    }
+
+    private fun deliverGemsHandoff(roomId: String, text: String) {
+        val label = roomInfos[roomId]?.label ?: roomId
+        toastLong("링콩에 넘기는 중… · " + label)
+        Bg.start("gems-handoff-$roomId") {
+            val sent = try {
+                OfficeClient.sendRoom(applicationContext, roomId, text)
+            } catch (t: Throwable) {
+                CrashCatcher.note(applicationContext, "GEMS 링콩 넘기기", t)
+                OfficeClient.Sent(false, 0L, "보내지 못했습니다: " + t.javaClass.simpleName)
+            }
+            runOnUiThread {
+                if (sent.ok) {
+                    toastLong("링콩에 넘겼습니다 · " + label)
                 } else {
                     toastLong(sent.error ?: "보내지 못했습니다")
                 }
