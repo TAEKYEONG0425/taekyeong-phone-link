@@ -671,7 +671,11 @@ class MainActivity : AppCompatActivity() {
         tabGems.setOnClickListener { selectTab(Tab.GEMS) }
         tabSettings.setOnClickListener { selectTab(Tab.SETTINGS) }
         findViewById<View>(R.id.btnGemsRefresh).setOnClickListener {
-            gems.refresh(this, force = true)
+            try {
+                gems.refresh(this, force = true)
+            } catch (t: Throwable) {
+                CrashCatcher.note(this, "GEMS 새로 고침 버튼", t)
+            }
         }
         findViewById<View>(R.id.btnGemsSettings).setOnClickListener { gems.openSettings(this) }
         tvTitle.setOnClickListener {
@@ -681,7 +685,11 @@ class MainActivity : AppCompatActivity() {
                     lastRoomListAt = 0L
                     loadWorkspace()
                 }
-                Tab.GEMS -> gems.refresh(this, force = true)
+                Tab.GEMS -> try {
+                    gems.refresh(this, force = true)
+                } catch (t: Throwable) {
+                    CrashCatcher.note(this, "GEMS 제목 눌러 새로 고침", t)
+                }
                 Tab.SETTINGS -> Unit
             }
         }
@@ -724,7 +732,15 @@ class MainActivity : AppCompatActivity() {
                 renderSidebar()
                 if (System.currentTimeMillis() - lastRoomListAt > ROOM_LIST_GAP_MS) loadWorkspace()
             }
-            Tab.GEMS -> gems.refresh(this)
+            Tab.GEMS -> {
+                // GEMS 화면은 읽기·그리기 어느 쪽이 터져도 앱을 죽이지 않는다(v4.7.2).
+                try {
+                    gems.refresh(this)
+                } catch (t: Throwable) {
+                    CrashCatcher.note(this, "GEMS 탭 열기", t)
+                    toastLong("GEMS 화면을 열지 못했습니다 · 설정 맨 아래 '마지막 크래시'에 기록했습니다")
+                }
+            }
             Tab.SETTINGS -> {
                 loadPrefs()
                 refresh()
@@ -741,9 +757,22 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** GEMS 탭 머리 — 지금 읽는 경로(오라클 중계/PC 게이트웨이)와 메뉴 이름을 함께 보여 준다. */
+    /**
+     * GEMS 탭 머리 — 지금 읽는 경로(오라클 중계/PC 게이트웨이)와 메뉴 이름을 함께 보여 준다.
+     *
+     * 머리 한 줄 때문에 탭 진입이 막히면 안 되므로 실패하면 기본 제목으로 되돌린다(v4.7.2).
+     */
     private fun applyGemsHeader() {
-        tvGemsHeader.text = "GEMS · " + GemsJson.sourceLabel(Prefs.gemsSource(this))
+        try {
+            tvGemsHeader.text = "GEMS · " + GemsJson.sourceLabel(Prefs.gemsSource(this))
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "GEMS 머리말", t)
+            try {
+                tvGemsHeader.text = "GEMS"
+            } catch (ignored: Throwable) {
+                // 머리말조차 못 바꿔도 탭은 계속 연다.
+            }
+        }
     }
 
     private fun styleTab(view: TextView, on: Boolean) {

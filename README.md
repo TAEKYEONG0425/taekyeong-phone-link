@@ -38,6 +38,16 @@ AI는 **Gemini API 직결**(`generativelanguage.googleapis.com`)로 동작하며
 - **홈허브 릴레이 수신 (v4.3.0)**: 홈허브(`Taekyeong_Homehub`)가 큐에 넣은 명령(거실 조명 같은 집 안 조작·홈브레인·이마주·노크타운·LG ThinQ)을 접근성이 켜져 있는 동안 4초마다 가져가 기존 AI 루프로 실행하고 결과를 `POST /api/relay/result`로 돌려준다. 차량·도어락은 기본 거절, 같은 명령 id는 한 번만 실행. **v4.4.5**: 대상 앱 패키지(`packageName`·ThinQ)가 오면 앱을 직접 띄우고, 앞에 링콩 화면이 있어도 막히지 않으며, 실패·중단은 `ok:false`로 보고한다
 - 시스템 프롬프트: `app/src/main/assets/ai_guide.txt`
 
+## v4.7.2 변경 (versionCode 37) — GEMS 탭 진입 크래시 긴급 수정 · 안 튕기는 방어막
+v4.7.1 을 실기기에 올리면 **GEMS 탭에 들어서자마자 앱이 튕겼습니다**. 원인과 수정, 그리고 같은 일이 다시는 앱 전체를 죽이지 않게 두른 방어막입니다. 화면·기능은 v4.7.1 그대로입니다.
+
+- **크래시 원인**: `GemsPanel.renderOverview()` 의 1~6호 호기 줄이 `titleRow(activity, …, toneColor(...))` 로 **색 값(ColorInt, `0xff64748b`)** 을 색 **리소스 ID** 자리에 넘겼고, `titleRow` 안의 `ContextCompat.getColor()` 가 그 숫자를 리소스로 찾다가 `android.content.res.Resources$NotFoundException: Resource ID #0xff64748b` 로 죽었습니다. 호기 상태가 `OK`·`WARN`·`BAD` 가 아닌 값(예: `UNAVAILABLE`/`UNKNOWN` → `MUTED`)일 때마다 재현됩니다
+- **수정**: `titleRow` 가 이제 **색 값**을 받습니다. 옛 호출처럼 `R.color.*` 리소스 ID 가 들어와도 `asColorValue()` 가 앱 리소스(`0x7f…`)·안드로이드 리소스(`0x01…`)만 풀어 쓰고 나머지는 색 값 그대로 쓰므로, **어느 쪽을 넘겨도 예외가 나지 않습니다**. 호기 줄은 의도를 드러내는 `titleRowColor()` 로 바꿨습니다
+- **안 튕기는 방어막 (`GemsPanel.guard`)**: 메뉴 막대·상태줄·본문 각 메뉴(운용 현황/장중/종가/기록/일지/수익률/검색기/계좌/연결/뉴스/설정)·꼬리말을 **구역마다 `try/catch (Throwable)`** 로 감싸, 한 구역이 터져도 앱은 살아 있고 그 자리에 `⚠ … 를 그리지 못했습니다` 카드(예외 클래스·메시지)가 남습니다. 사유는 `CrashCatcher` 에도 기록됩니다
+- **같이 막은 길**: `refresh()` 의 백그라운드→UI 콜백(화면이 닫혔으면 그리지 않음), `Prefs.setGemsSyncAt`, `bind()`, `openSettings()`, `openConsensus()`, `handoff()`/`handoffNews()`, `MainActivity.applyGemsHeader()`·`Tab.GEMS` 진입·↻ 버튼도 모두 감쌌습니다. 실패 카드 자체가 터지면 배경·리소스 없이 글자만 붙이는 2차 방어가 있습니다
+- **작은 수정**: 종목 카드 부제의 `INTRADAY`/`CLOSING` 을 `장중`/`종가` 로(v4.7.1 에서 못 올린 1줄)
+- **버전·UA**: `versionName 4.7.2` / `versionCode 37`, `User-Agent` 도 `Linkong/4.7.2 (Android)`
+
 ## v4.7.1 변경 (versionCode 36) — 실제 스냅샷 키 규격 · GEMS UI 전면 개선 · `Gems` 방 연동
 v4.7.0 이 화면에 값이 비어 보이던 원인은 **파서가 목록을 `items` 키로만 기대한 것**이었습니다. 집 PC 가 실제로 올리는 키 이름 그대로 열 개 섹션을 모두 읽고, GEMS 화면을 폴드7에서 읽고 누르기 쉽게 다시 짠 빌드입니다. 여전히 **보기만** 합니다.
 
