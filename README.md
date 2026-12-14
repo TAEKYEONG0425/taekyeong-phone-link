@@ -20,7 +20,7 @@ AI는 **Gemini API 직결**(`generativelanguage.googleapis.com`)로 동작하며
 - **비밀번호·OTP 보호**: 비밀번호/OTP/보안키패드 화면은 입력값을 `[PROTECTED]`로 가리고 스크린샷을 원천 차단
 - **홈 화면 위젯(4×2)**: `링콩` 상태 헤더 + 가운데 커스텀 슬롯(AI의 최근 한 줄) + `🎤 음성명령`·`🔄 새로고침`·`앱 열기`. 위·아래로 늘일 수 있고, 🎤는 대기 토글과 상관없이 한 번만 듣는다. 값을 채우는 문은 `WidgetState.setSlot()` 하나라 나중에 다른 정보를 꽂기 쉽다
 - **「링콩아」 호출어 대기**: 설정 스위치를 켜면 포그라운드 서비스(`microphone`)가 음성 인식을 계속 다시 걸고, "링콩아"(링공·린콩·닝콩 같은 흔한 오인식 포함, 음절 사이 공백 무시)가 들리면 진동+삑으로 알린 뒤 이어지는 말을 기존 명령 파이프라인으로 넘긴다. 상시 알림의 「끄기」로 언제든 닫는다. **v4.5.0에서 부르는 이름이 「금콩아」→「링콩아」로 바뀌었고, 예전 이름으로는 깨우지 않는다** — 「금콩」은 방 안의 동료 이름이다
-- **하단 탭 셋 (v4.4.0)**: `홈허브`(오라클 홈허브 웹 화면) · `워크스페이스`(멀티 AI 업무방 작업판) · `설정`
+- **하단 탭 넷 (v4.6.0)**: `홈허브`(오라클 홈허브 웹 화면) · `워크스페이스`(멀티 AI 업무방 작업판) · **`GEMS`**(PC 게이트웨이 읽기 전용 · 3인 합의 · 링콩에 넘기기) · `설정`. 좁은 화면에서 네 칸이 한 줄에 들어가도록 탭 이름은 `🏠 홈허브`·`🗂 업무판`·`📈 GEMS`·`⚙️ 설정`으로 짧게 적는다(헤더 제목은 `링콩 · 워크스페이스` 그대로)
 - **홈허브 탭 (v4.4.0)**: `https://home.168-110-12-217.sslip.io`를 WebView로 바로 띄우고, 설정에서 주소를 바꾼다. **https만** 열고, `javascript:`·`file:`·`data:`·`intent:`는 열지 않으며, 홈허브와 같은 호스트(와 하위 도메인)만 이 WebView에 머문다. 다른 https 사이트는 외부 브라우저로 보내 세션을 들고 가지 않는다. **v4.4.6**: 화면의 **사진 올리기**(사진 액자)·**일정 가져오기**(`.ics`)가 폰에서도 열린다 — `onShowFileChooser`가 없어 파일 창이 열리지 않던 자리를 붙였다
 - **워크스페이스 탭 (v4.4.0)**: 오라클 방 API의 방들을 카드로 늘어놓는다. 방마다 이름·참여자 배지·**담당 업무 한 줄**·**최근 대화 3개**·**독립 입력창**이 있고, **1열(접힌 폰)/2열(600dp~ 펼친 폴드)/3열(1000dp~ 태블릿)** 로 너비에 따라 바뀐다. 초안·전송 중 상태·커서·요청 간격은 모두 `roomId`별로 갈라 두어 여러 방을 동시에 읽고 써도 섞이지 않는다. 오른쪽 위에는 **링콩이 실제로 센 Gemini 오늘 사용량**만 표시한다(바깥 계정의 가짜 %는 표시하지 않는다)
 - **방 들어가기 (v4.4.2)**: 워크스페이스 방 카드의 제목·최근 대화·「들어가기 ›」를 누르면 **그 방 안으로** 들어가 워크스페이스 영역 전체(가로 꽉 참 + 세로 전체 높이)를 대화방으로 쓴다. 상단 바(`← 방 목록`·방 이름·참여자 배지·담당 업무 한 줄·↻), 가운데 **최근 30~50줄**(줄바꿈 유지·마크다운 기호 정리, 새 글은 맨 아래로), 하단 방별 입력창·「보내기」. 초안·전송 중 상태는 목록 카드와 같은 자리라 어디서 쓰다 나와도 남는다. `← 방 목록`과 Android 뒤로가기 모두 목록으로 돌아온다. **방이 하나뿐이면 폴드7을 펼쳐도 1열로 화면 폭을 다 쓴다**
@@ -37,6 +37,23 @@ AI는 **Gemini API 직결**(`generativelanguage.googleapis.com`)로 동작하며
 - **키보드·대화방 머리 (v4.4.10)**: 키보드가 올라오면 창이 그만큼 줄어(`adjustResize`) **최근 대화가 키보드 바로 위까지 따라 올라온다** — 위로 올려 지난 글을 읽는 중이면 읽던 자리를 지킨다. 대화방 머리는 제목 한 줄(`← 목록`·방 이름·상태·↻)로 낮추고 참가자 칩·담당 업무를 한 줄에 붙였으며, **키보드가 올라와 있는 동안에는 그 둘째 줄을 접어** 대화가 보이는 자리를 더 넓힌다
 - **홈허브 릴레이 수신 (v4.3.0)**: 홈허브(`Taekyeong_Homehub`)가 큐에 넣은 명령(거실 조명 같은 집 안 조작·홈브레인·이마주·노크타운·LG ThinQ)을 접근성이 켜져 있는 동안 4초마다 가져가 기존 AI 루프로 실행하고 결과를 `POST /api/relay/result`로 돌려준다. 차량·도어락은 기본 거절, 같은 명령 id는 한 번만 실행. **v4.4.5**: 대상 앱 패키지(`packageName`·ThinQ)가 오면 앱을 직접 띄우고, 앞에 링콩 화면이 있어도 막히지 않으며, 실패·중단은 `ok:false`로 보고한다
 - 시스템 프롬프트: `app/src/main/assets/ai_guide.txt`
+
+## v4.6.0 변경 (versionCode 34) — GEMS 탭 · 3인 합의(GPT·Gemini·금콩) · 링콩에 넘기기
+`gems-quant` 의 모바일 게이트웨이(`mobile_gateway/`, READ-ONLY)를 폰에서 보고, 종목·근거를 링콩 워크스페이스(노르 방)로 넘겨 판단을 요청하는 빌드입니다. 앱은 **GET 만** 합니다 — 주문·정지 요청은 보내지 않습니다.
+
+- **GEMS 탭 (`GemsPanel`, `activity_main.xml`)**: 하단 탭 넷째. 위에서부터 게이트웨이 상태 → 긴급정지 → 자금 → 보유 포지션 → 1~6호 호기 → 검색 후보 → 뉴스 → 주문·체결 → GEMS 설정. 우상단 `↻`(다시 읽기)·`⚙`(설정 시트)
+- **읽는 경로 (계약 그대로)**: `GET /api/v1/capital`(운용한도·투입·미체결 예약·사용가능·오늘/누적 실현손익·`cost_contract_status`) · `/positions` · `/units`(1~6호+공동·미분류) · `/candidates` · `/evidence/{ref}` · `/ai/{symbol}` · `/consensus/{symbol}` · `/news` · `/orders` · `/fills` · `/stop-only/status`. 후보·포지션 화면에는 `account` 응답의 `holdings_count`/`gems_open_positions`도 함께 쓴다
+- **게이트웨이 주소·토큰 (`Prefs.gemsBase`·`gemsToken`)**: 기본 `https://desktop-pe7idh0.taild4f623.ts.net`. 설정 시트에서 주소와 **Bearer 토큰**을 바꿔 저장한다(폰의 SharedPreferences 에만 저장, 저장소·로그·크래시 기록에 남기지 않음). 주소는 **https 만** 받고 개발용 `http://127.0.0.1`/`localhost` 만 예외다 — 토큰이 평문으로 흐르는 주소를 실수로 저장하지 않게 한다. 「연결 확인」은 `/api/v1/health` 한 번
+- **값을 만들지 않는 규칙 (`GemsJson`)**: 서버가 `null` 이면 화면은 `--`, 상태가 `UNAVAILABLE`/`STALE` 이면 `meta.reasons` 를 함께 보여 준다. 호기 응답에 없는 호기는 `IDLE`/0 으로 추정하지 않고 `UNIT_NOT_REPORTED` 로 남긴다. 운용한도가 PC 활성 기록의 정책값이면(`SEMANTICS_UNVERIFIED`) 숫자와 함께 **서명 검증은 PC 몫**이라는 문구를 붙인다. 새로 고침이 실패하면 지난 값을 지우지 않고 실패 사유를 위에 한 줄로 남긴다
+- **긴급정지 (`/api/v1/stop-only/status`)**: `halt_latched`/`latched_at`/`kill_state`/`full_stop.reason` 표시. **`null` 은 '안 걸림'이 아니라 '모른다'** 로 보여 준다(실거래 상태를 가동으로 추정하지 않는다). 「긴급정지 제어」 버튼은 제어 자리만 연다
+- **3인 합의 — GPT · Gemini · 금콩 (`GemsConsensus`)**: 태경 님이 정한 매수 판단 방식이다. 후보마다 `근거` · `3인 합의` · `링콩에 묻기` 세 버튼이 있고, `3인 합의`는 `Gemini: 매수 · 점수 72%` / `GPT: 보류 · 점수 61%` / **`금콩: 대기 (아직 받지 못함)`** 세 줄과 합의 문장(`3인 합의 · 매수 (3/3)` / `3인 합의 대기 · 금콩 미수신 (지금까지 매수 1 · 보류 1)` / `의견 갈림 · 매수 1 · 보류 2`)을 한 화면에 보여 준다. **금콩 칸은 0점·보류로 채우지 않고 '대기'로 남기며**, 사유에 `GEUMKONG_JUDGEMENT_NOT_REPORTED_BY_GATEWAY` 를 붙인다
+- **금콩 판단 받을 자리 (앱 수정 없이)**: 게이트웨이가 아래 어느 모양으로 내려보내도 읽는다 — `consensus.members[]`(`id`/`member`/`provider`/`model`/`voter`/`name`, 값 `GEUMKONG`·`GEUM_KONG`·`금콩`·`PICKLE`), `consensus.votes{}`, 최상위 `geumkong`/`geum_kong` 블록. 판단은 `verdict`/`entry_action`, 점수는 `confidence`/`score`, 근거는 `reason_codes`/`reasons`/`note` 로 받는다. 모르는 주체 이름은 무시하고 세 칸(Gemini·GPT·금콩)만 그린다
+- **제어 API 어댑터 자리 (`GemsControl`)**: 주문 `POST /api/v1/orders` · 정지 `POST /api/v1/stop`(제안), 자격은 **읽기 토큰과 다른 제어 토큰**(`Prefs.gemsControlToken`), 스위치 `Prefs.gemsControlOn`(기본 꺼짐). 지금은 스위치·토큰을 다 채워도 `GATEWAY_CONTROL_API_NOT_OPEN` 으로 **읽기 전용**이고, 버튼은 "요청을 보내지 않았습니다 / 막는 사유 / 준비된 경로 / 읽기 토큰은 403 `READ_TOKEN_CANNOT_AUTHORIZE_STOP`" 만 안내한다. 서버가 제어 경로를 열면 `GemsControl.status` 한 곳을 바꿔 연결한다
+- **링콩에 넘기기 (`MainActivity.sendGemsHandoff`)**: 종목·뉴스의 「링콩에 묻기」를 한 번 누르면 `GemsJson.briefCandidate`/`briefNews` 가 만든 글(종목·검색기·lane·신호·관측 시각·후보 ID·호기 상태·자금 한도/투입/예약/사용가능 + "주문은 PC에서")을 **노르 방**에 주인 열쇠로 보낸다(`OfficeClient.sendRoom`). 방은 GEMS 설정의 방 ID → 워크스페이스 기본 방 순서이고, 둘 다 없으면 방 목록에서 한 번 고르게 하고 그 방을 기억한다(주인이 어느 방인지 모르는 상태에서 임의의 방에 쓰지 않는다)
+- **설정 시트**: 주소 · Bearer 토큰 · 제어 준비 스위치 · 제어 토큰 · 넘길 방 ID. 토큰 칸은 `textPassword`
+- **버전·UA**: `versionName 4.6.0` / `versionCode 34`(v4.5.1 의 33 + 1). 비서실(`OfficeClient`)·데스크(`DeskUi`)·미디어(`OfficeMedia`)·GEMS(`GemsApi`) 의 `User-Agent` 를 `Linkong/4.6.0 (Android)` 하나로 맞췄다
+- **단위 테스트**: `GemsJsonTest` 18 · `GemsConsensusTest` 9 · `GemsControlTest` 6 = **신규 33개**, 기존과 함께 **400개 전부 통과**(`gradle testDebugUnitTest`), `assembleDebug` 통과
+- **확인 필요**: 실제 PC 게이트웨이와의 통신은 이 저장소 체크아웃만으로 검증할 수 없다. 기본 주소(`desktop-pe7idh0.taild4f623.ts.net`)는 예전에 폰에서 닿지 않던 Tailscale 이름이라, 실기기에서 「연결 확인」으로 확인해야 한다
 
 ## v4.5.1 변경 (versionCode 33) — 전체 점검 · 끊김 보완
 `v4.5.0`(PR #20)을 `main`에 합친 뒤 앱 전체를 한 번 훑고, 손에 잡히는 것만 고친 빌드입니다.

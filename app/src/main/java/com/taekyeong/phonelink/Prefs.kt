@@ -624,4 +624,44 @@ object Prefs {
             .putLong("usage_total_usd", 0L)
             .apply()
     }
+
+    // ------------------------------------------------------------- GEMS (v4.6.0)
+
+    /**
+     * GEMS 게이트웨이 주소. 저장값이 비었거나 형식이 틀리면 기본 PC 주소를 쓴다
+     * ([GemsJson.normalizeBase]). 토큰과 함께 이 파일에만 있고 저장소에는 없다.
+     */
+    fun gemsBase(c: Context): String = sp(c).getString("gems_base", "") ?: ""
+
+    fun setGemsBase(c: Context, v: String) =
+        sp(c).edit().putString("gems_base", v.trim().trimEnd('/')).apply()
+
+    fun gemsToken(c: Context): String = sp(c).getString("gems_token", "") ?: ""
+
+    fun setGemsToken(c: Context, v: String) =
+        sp(c).edit().putString("gems_token", v.trim()).apply()
+
+    /** 마지막으로 GEMS 전체를 읽은 시각 — 화면이 '언제 것인지'를 보여준다. */
+    fun gemsSyncAt(c: Context): Long = sp(c).getLong("gems_sync_at", 0L)
+
+    fun setGemsSyncAt(c: Context, v: Long) = sp(c).edit().putLong("gems_sync_at", v).apply()
+
+    /**
+     * 원격 제어(주문·긴급정지) 스위치와 제어 토큰. 지금 게이트웨이는 읽기 전용이라
+     * 켜져 있어도 요청은 나가지 않는다([GemsControl]) — PC 제어 API 가 열렸을 때만 쓴다.
+     */
+    fun gemsControlOn(c: Context): Boolean = sp(c).getBoolean("gems_control_on", false)
+
+    fun setGemsControlOn(c: Context, v: Boolean) =
+        sp(c).edit().putBoolean("gems_control_on", v).apply()
+
+    fun gemsControlToken(c: Context): String = sp(c).getString("gems_control_token", "") ?: ""
+
+    fun setGemsControlToken(c: Context, v: String) =
+        sp(c).edit().putString("gems_control_token", v.trim()).apply()
+
+    /** GEMS 탭에서 마지막으로 고른 「링콩에 넘길 방」 — 비어 있으면 기본 방을 쓴다. */
+    fun gemsRoom(c: Context): String = sp(c).getString("gems_room", "") ?: ""
+
+    fun setGemsRoom(c: Context, v: String) = sp(c).edit().putString("gems_room", v.trim()).apply()
 }
