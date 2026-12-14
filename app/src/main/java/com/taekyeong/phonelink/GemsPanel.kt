@@ -18,12 +18,18 @@ import androidx.appcompat.app.AlertDialog
 import androidx.core.content.ContextCompat
 
 /**
- * GEMS 탭 (v4.7.1) — 대표님 PC 의 GEMS 화면을 **보기만** 하는 현황판.
+ * GEMS 탭 (v4.7.2) — 대표님 PC 의 GEMS 화면을 **보기만** 하는 현황판.
  *
  * 읽는 길은 둘이고 설정에서 고른다.
  *  - **오라클 중계**(기본): 폰에서 Tailscale 을 켜지 않아도 된다. 집 PC 가 현황 JSON 만
  *    오라클 서버(`GET /api/gems/snapshot`)에 올려 두면 앱이 그것을 읽는다.
  *  - **PC 게이트웨이 직접**: 예전 방식(`GET /api/v1/…`). 주소(Tailscale)만 바꾸면 그대로 돈다.
+ *
+ * v4.7.2 에서 바뀐 것
+ *  - 호기 줄이 색 값(ColorInt)을 색 리소스 ID 자리로 넘겨 `Resources$NotFoundException`
+ *    (`Resource ID #0xff64748b`) 로 GEMS 탭 진입 즉시 앱이 죽었다 — [asColorValue] 로 고쳤다.
+ *  - 그리기 경로 전체([render]·[refresh]·설정·합의·넘기기)에 방어막을 둘러, 한 구역이
+ *    터져도 앱은 살아 있고 실패한 구역에 사유 카드가 남는다([guard]·[failureCard]).
  *
  * v4.7.1 에서 바뀐 것
  *  - 상단 상태바를 **한 줄**로: 연결 상태 · 최신 수신 시각 · 실거래 켜짐/꺼짐 (⚙ 는 옆 버튼).
@@ -133,9 +139,22 @@ class GemsPanel(private val host: GemsHost) {
             }
             return out
         }
+
+        /**
+         * 이 숫자가 **색 리소스 ID** 인가 — 앱 리소스(`0x7f…`)와 안드로이드 리소스(`0x01…`)만 참.
+         *
+         * `0xff64748b` 처럼 이미 계산된 색 값은 거짓이다. v4.7.1 은 둘을 가리지 않고
+         * `ContextCompat.getColor()` 에 색 값을 넘겨 `Resources$NotFoundException` 으로
+         * GEMS 탭에 들어서자마자 앱이 죽었다(v4.7.2).
+         */
+        fun looksLikeResourceId(value: Int): Boolean {
+            val pkg = value ushr 24
+            return pkg == 0x7F || pkg == 0x01
+        }
     }
 
     private var statusView: TextView? = null
+    private var appCtx: Context? = null
     private var body: LinearLayout? = null
     private var navRow: LinearLayout? = null
     private var groupRow: LinearLayout? = null
@@ -152,8 +171,14 @@ class GemsPanel(private val host: GemsHost) {
         this.body = body
         navRow = nav
         groupRow = groups
-        status.maxLines = 1
-        status.ellipsize = TextUtils.TruncateAt.END
+        appCtx = status.context.applicationContext
+        // 화면을 붙이는 일 자체가 터져도 앱을 죽이지 않는다(v4.7.2).
+        try {
+            status.maxLines = 1
+            status.ellipsize = TextUtils.TruncateAt.END
+        } catch (t: Throwable) {
+            CrashCatcher.note(status.context.applicationContext, "GEMS 상태줄 붙이기", t)
+        }
     }
 
     fun attached(): Boolean = body != null
@@ -164,25 +189,37 @@ class GemsPanel(private val host: GemsHost) {
     fun refresh(activity: Activity, force: Boolean = false) {
         lastActivity = activity
         if (loading) return
-        if (!force && snapshot != null && System.currentTimeMillis() - snapshot!!.atMillis < 5_000L) {
+        val last = snapshot
+        if (!force && last != null && System.currentTimeMillis() - last.atMillis < 5_000L) {
             render(activity)
             return
         }
         loading = true
         val ctx = activity.applicationContext
-        Bg.start("gems-refresh") {
-            val next = try {
-                read(ctx)
-            } catch (t: Throwable) {
-                CrashCatcher.note(ctx, "GEMS 읽기", t)
-                empty(ctx, "읽지 못했습니다: " + (t.message ?: t.javaClass.simpleName))
+        try {
+            Bg.start("gems-refresh") {
+                val next = try {
+                    read(ctx)
+                } catch (t: Throwable) {
+                    CrashCatcher.note(ctx, "GEMS 읽기", t)
+                    empty(ctx, "읽지 못했습니다: " + (t.message ?: t.javaClass.simpleName))
+                }
+                loading = false
+                try {
+                    Prefs.setGemsSyncAt(ctx, next.atMillis)
+                } catch (t: Throwable) {
+                    CrashCatcher.note(ctx, "GEMS 수신 시각 저장", t)
+                }
+                // 화면이 이미 닫혔으면 그리지 않는다 — 죽은 화면을 만지다 터지는 길을 막는다.
+                onUi(activity, "GEMS 화면 갱신") {
+                    snapshot = next
+                    render(activity)
+                }
             }
+        } catch (t: Throwable) {
             loading = false
-            Prefs.setGemsSyncAt(ctx, next.atMillis)
-            activity.runOnUiThread {
-                snapshot = next
-                render(activity)
-            }
+            CrashCatcher.note(ctx, "GEMS 새로 고침 시작", t)
+            failureCard(activity, "GEMS 새로 고침", t)
         }
     }
 
@@ -316,38 +353,131 @@ class GemsPanel(private val host: GemsHost) {
 
     // ------------------------------------------------------------ 그리기
 
+    /**
+     * 화면 전체 — **어떤 구역이 터져도 앱은 살아 있게** 구역마다 방어막을 두른다(v4.7.2).
+     *
+     * v4.7.1 은 [renderOverview] 의 호기 줄에서 색 값(ColorInt)을 색 리소스 ID 자리로 넘겨
+     * `Resources$NotFoundException: Resource ID #0xff64748b` 로 GEMS 탭에 들어서자마자
+     * 프로세스가 죽었다. 원인은 고쳤고, 다시는 같은 일로 앱 전체가 죽지 않도록
+     * 메뉴·머리·본문·꼬리말을 따로 감싸 실패한 구역만 사유 카드로 남긴다.
+     */
     fun render(activity: Activity) {
         lastActivity = activity
         val box = body ?: return
         val view = statusView ?: return
-        box.removeAllViews()
-        renderNav(activity)
+        try {
+            box.removeAllViews()
+        } catch (t: Throwable) {
+            CrashCatcher.note(activity, "GEMS 화면 비우기", t)
+        }
+        // 메뉴 막대가 터져도 아래 카드는 그린다.
+        guard(activity, "GEMS 메뉴") { renderNav(activity) }
         val data = snapshot
         if (data == null) {
-            view.text = "○ 연결 확인 중 · 최신 -- · 실거래 --"
-            view.setTextColor(color(activity, R.color.text_dim))
-            box.addView(note(activity, "현황판을 읽어 옵니다. 첫 연결은 몇 초 걸릴 수 있습니다."))
-            box.addView(settingsCard(activity))
+            guard(activity, "GEMS 첫 화면") {
+                view.text = "○ 연결 확인 중 · 최신 -- · 실거래 --"
+                view.setTextColor(color(activity, R.color.text_dim))
+                box.addView(note(activity, "현황판을 읽어 옵니다. 첫 연결은 몇 초 걸릴 수 있습니다."))
+                box.addView(settingsCard(activity))
+            }
             return
         }
-        view.text = statusText(data)
-        view.setTextColor(color(activity, if (data.errors.isNotEmpty()) R.color.danger else R.color.text_dim))
-        if (data.errors.isNotEmpty()) box.addView(note(activity, data.errors.take(3).joinToString("\n")))
+        guard(activity, "GEMS 상태줄") {
+            view.text = statusText(data)
+            view.setTextColor(color(activity, if (data.errors.isNotEmpty()) R.color.danger else R.color.text_dim))
+            if (data.errors.isNotEmpty()) box.addView(note(activity, data.errors.take(3).joinToString("\n")))
+        }
 
         when (menu) {
-            MENU_INTRADAY -> renderIntraday(activity, data)
-            MENU_CANDIDATES -> renderCandidates(activity, data)
-            MENU_HISTORY -> renderSearchHistory(activity, data)
-            MENU_JOURNAL -> renderJournal(activity, data)
-            MENU_PERFORMANCE -> renderPerformance(activity, data)
-            MENU_SEARCHERS -> renderSearchers(activity, data)
-            MENU_ACCOUNT -> renderAccount(activity, data)
-            MENU_CONNECTIONS -> renderConnections(activity, data)
-            MENU_NEWS -> renderNews(activity, data)
-            MENU_SETTINGS -> renderSettings(activity, data)
-            else -> renderOverview(activity, data)
+            MENU_INTRADAY -> guard(activity, "장중 검색") { renderIntraday(activity, data) }
+            MENU_CANDIDATES -> guard(activity, "종가 검색") { renderCandidates(activity, data) }
+            MENU_HISTORY -> guard(activity, "검색 기록") { renderSearchHistory(activity, data) }
+            MENU_JOURNAL -> guard(activity, "매매일지") { renderJournal(activity, data) }
+            MENU_PERFORMANCE -> guard(activity, "수익률 분석") { renderPerformance(activity, data) }
+            MENU_SEARCHERS -> guard(activity, "검색기 관리") { renderSearchers(activity, data) }
+            MENU_ACCOUNT -> guard(activity, "계좌·체결") { renderAccount(activity, data) }
+            MENU_CONNECTIONS -> guard(activity, "연결 상태") { renderConnections(activity, data) }
+            MENU_NEWS -> guard(activity, "뉴스·공시") { renderNews(activity, data) }
+            MENU_SETTINGS -> guard(activity, "운용 설정") { renderSettings(activity, data) }
+            else -> guard(activity, "운용 현황") { renderOverview(activity, data) }
         }
-        box.addView(footer(activity, data))
+        guard(activity, "GEMS 꼬리말") { box.addView(footer(activity, data)) }
+    }
+
+    // ------------------------------------------------------------ 방어막 (v4.7.2)
+
+    /**
+     * 화면 한 구역을 감싼다 — 여기서 무엇이 터져도(데이터·UI·리소스) 앱은 죽지 않고
+     * 그 구역 자리에 사유 카드가 남는다.
+     */
+    private fun guard(activity: Activity, where: String, block: () -> Unit) {
+        try {
+            block()
+        } catch (t: Throwable) {
+            failureCard(activity, where, t)
+        }
+    }
+
+    /**
+     * 실패 사유 카드 — 예외 클래스와 메시지를 화면에 남긴다.
+     *
+     * 카드 자체가 또 터지면(리소스 조회·뷰 생성 예외) 배경도 리소스도 쓰지 않고 글자만
+     * 붙인다. 방어막이 방어막 때문에 죽으면 뜻이 없기 때문이다.
+     */
+    private fun failureCard(activity: Activity?, where: String, t: Throwable) {
+        val ctx = activity ?: appCtx
+        if (ctx != null) {
+            try {
+                CrashCatcher.note(ctx, "GEMS $where", t)
+            } catch (ignored: Throwable) {
+                // 기록조차 실패하면 남길 곳이 없다 — 그래도 앱은 계속 쓴다.
+            }
+        }
+        val box = body ?: return
+        val text = "⚠ " + where + " 를 그리지 못했습니다\n" +
+            t.javaClass.simpleName + (t.message?.take(300)?.let { ": " + it } ?: "") +
+            "\n앱은 계속 쓸 수 있습니다 · ↻ 로 다시 시도해 주세요."
+        val act = activity ?: return
+        try {
+            val card = card(act)
+            card.addView(TextView(act).apply {
+                this.text = text
+                textSize = 11.5f
+                setTextColor(0xFFB91C1C.toInt())
+                setTextIsSelectable(true)
+            })
+            box.addView(card)
+        } catch (inner: Throwable) {
+            try {
+                box.addView(
+                    TextView(act).apply {
+                        this.text = text
+                        textSize = 11.5f
+                        setTextColor(0xFFB91C1C.toInt())
+                    }
+                )
+            } catch (ignored: Throwable) {
+                // 화면에 붙일 수 없으면 위의 기록만 남긴다.
+            }
+        }
+    }
+
+    /** 백그라운드에서 UI 로 넘어오는 길 — 화면이 닫혔는지 보고, 예외는 사유 카드로. */
+    private fun onUi(activity: Activity, where: String, block: () -> Unit) {
+        try {
+            if (activity.isFinishing || activity.isDestroyed) return
+            activity.runOnUiThread {
+                try {
+                    if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                    block()
+                } catch (t: Throwable) {
+                    failureCard(activity, where, t)
+                }
+            }
+        } catch (t: Throwable) {
+            val ctx = activity.applicationContext
+            CrashCatcher.note(ctx, "GEMS $where 요청", t)
+        }
     }
 
     /**
@@ -508,7 +638,7 @@ class GemsPanel(private val host: GemsHost) {
             }
             for (unit in units.items) {
                 unitCard.addView(
-                    titleRow(
+                    titleRowColor(
                         activity,
                         unit.unitId + " · " + unit.strategyName.ifBlank { "--" } + " · " + statusKo(unit.status),
                         toneColor(activity, GemsJson.tone(unit.status))
@@ -1032,7 +1162,7 @@ class GemsPanel(private val host: GemsHost) {
             setTextIsSelectable(true)
         })
         names.addView(TextView(activity).apply {
-            text = listOfNotNull(stock.symbol, stock.mode).joinToString(" · ")
+            text = listOfNotNull(stock.symbol, stock.mode?.let { kindKo(it) }).joinToString(" · ")
             textSize = 11.5f
             setTextColor(color(activity, R.color.text_dim))
         })
@@ -1484,6 +1614,15 @@ class GemsPanel(private val host: GemsHost) {
 
     /** 종목 하나의 `Gemini · GPT · 태콩` 판단과 합의 결과를 한 화면에서. */
     private fun openConsensus(activity: Activity, stock: Stock, consensus: GemsConsensus.Result) {
+        try {
+            consensusDialog(activity, stock, consensus)
+        } catch (t: Throwable) {
+            failureCard(activity, "3인 합의 창", t)
+        }
+    }
+
+    /** 3인 합의 창 본체 — [openConsensus] 의 방어막 안에서만 돈다(v4.7.2). */
+    private fun consensusDialog(activity: Activity, stock: Stock, consensus: GemsConsensus.Result) {
         val lines = ArrayList<String>(GemsConsensus.lines(consensus))
         lines.add("")
         lines.add("평균 " + (consensus.average?.let { "${it}점" } ?: "--") + " · " + consensus.countText().substringBefore(" ·"))
@@ -1530,16 +1669,33 @@ class GemsPanel(private val host: GemsHost) {
             append("\n\n")
             append("[GEMS 3인 합의] GPT · Gemini · 태콩 점수와 평균입니다. 이 종목을 지금 사도 되는지 판단해 줘.")
         }
-        host.gemsHandoff(text)
+        try {
+            host.gemsHandoff(text)
+        } catch (t: Throwable) {
+            failureCard(null, "Gems 방에 묻기", t)
+        }
     }
 
     private fun handoffNews(item: GemsJson.News) {
-        host.gemsHandoff(GemsJson.briefNews(item))
+        try {
+            host.gemsHandoff(GemsJson.briefNews(item))
+        } catch (t: Throwable) {
+            failureCard(null, "Gems 방에 뉴스 묻기", t)
+        }
     }
 
     // ------------------------------------------------------------ 설정 시트
 
     fun openSettings(activity: Activity) {
+        try {
+            settingsDialog(activity)
+        } catch (t: Throwable) {
+            failureCard(activity, "GEMS 설정 창", t)
+        }
+    }
+
+    /** 설정 시트 본체 — [openSettings] 의 방어막 안에서만 돈다(v4.7.2). */
+    private fun settingsDialog(activity: Activity) {
         val pad = dp(activity, 18)
         val column = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -1783,15 +1939,46 @@ class GemsPanel(private val host: GemsHost) {
         return grid
     }
 
-    private fun titleRow(activity: Activity, text: String, colorRes: Int): View =
+    /**
+     * 제목 한 줄. [colorValue] 는 **색 값(ColorInt)** 이다.
+     *
+     * v4.7.1 은 호기 줄에서 `toneColor()` 가 돌려준 색 값(`0xff64748b`)을 색 리소스 ID 자리로
+     * 넘겨 `Resources$NotFoundException: Resource ID #0xff64748b` 로 앱이 죽었다. 이제는
+     * 색 값을 받고, 옛 호출처럼 `R.color.*` 리소스 ID 가 들어와도 [asColorValue] 가 풀어
+     * 주므로 **어느 쪽을 넘겨도 앱이 죽지 않는다**(v4.7.2).
+     */
+    private fun titleRow(activity: Activity, text: String, colorValue: Int): View =
         TextView(activity).apply {
             this.text = text
             textSize = 13f
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(color(activity, colorRes))
+            setTextColor(asColorValue(activity, colorValue))
             setPadding(0, dp(activity, 4), 0, dp(activity, 2))
             setTextIsSelectable(true)
         }
+
+    /** 이미 계산한 색 값으로 그리는 제목 줄 — 의도를 드러내는 이름이다. */
+    private fun titleRowColor(activity: Activity, text: String, colorValue: Int): View =
+        titleRow(activity, text, colorValue)
+
+    /**
+     * 리소스 ID 와 색 값을 가려 **색 값**으로 만든다. 잘못 넘어와도 예외를 던지지 않는다.
+     *
+     * 앱 리소스(`0x7f…`)·안드로이드 리소스(`0x01…`)만 리소스로 보고 나머지는 색 값 그대로
+     * 쓴다. 리소스를 풀지 못하면 기본 회색으로 둔다 — 색이 틀리는 것은 괜찮지만
+     * 앱이 튀는 것은 괜찮지 않다.
+     */
+    private fun asColorValue(activity: Activity, value: Int): Int {
+        if (looksLikeResourceId(value)) {
+            return try {
+                ContextCompat.getColor(activity, value)
+            } catch (t: Throwable) {
+                CrashCatcher.note(activity, "GEMS 색 리소스", t)
+                0xFF64748B.toInt()
+            }
+        }
+        return value
+    }
 
     private fun line(activity: Activity, name: String, value: String, tone: String = "MUTED"): View {
         val row = LinearLayout(activity).apply {
