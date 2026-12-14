@@ -565,7 +565,12 @@ class MainActivity : AppCompatActivity() {
         tabBar = findViewById(R.id.tabBar)
         gemsPanel = findViewById(R.id.gemsPanel)
         tvGemsHeader = findViewById(R.id.tvGemsHeader)
-        gems.bind(findViewById(R.id.tvGemsStatus), findViewById(R.id.gemsBody), findViewById(R.id.gemsNav))
+        gems.bind(
+            findViewById(R.id.tvGemsStatus),
+            findViewById(R.id.gemsBody),
+            findViewById(R.id.gemsNav),
+            findViewById(R.id.gemsGroups)
+        )
         mainRoot = findViewById(R.id.mainRoot)
         workspacePanel = findViewById(R.id.workspacePanel)
         tvWorkspaceUsage = findViewById(R.id.tvWorkspaceUsage)
@@ -3877,21 +3882,17 @@ class MainActivity : AppCompatActivity() {
     // ------------------------------------------------------ GEMS → 링콩 (v4.6.0)
 
     /**
-     * GEMS 탭에서 종목·뉴스·근거를 **링콩 워크스페이스(노르 방)** 로 넘긴다.
+     * GEMS 탭에서 종목·뉴스·근거를 **`Gems` 방(`c3e4dedd`)** 으로 넘긴다(v4.7.1).
      *
-     * 보낼 방은 GEMS 설정의 `방 ID` → 비어 있으면 워크스페이스의 기본 방([Prefs.officeRoom])
-     * 순서로 정한다. 둘 다 없으면 방 목록을 보여 주고 고른 방을 기억한다 — 주인이 어느
-     * 방으로 갈지 모르는 상태에서 임의의 방에 글을 쓰지 않기 위해서다.
+     * 보낼 방은 GEMS 설정의 `방 ID` → 비어 있으면 **`Gems` 방 기본값**([GemsJson.GEMS_ROOM_DEFAULT])
+     * 순서로 정한다. 예전처럼 `[피클방]` 이나 지금 열린 방으로 새지 않는다 — GEMS 질문·후보
+     * 검토는 Gems 방에서 받기로 했기 때문이다.
      *
      * 이 글은 방 주인 열쇠로 나가므로 방의 AI 들은 주인의 요청으로 읽는다. 본문은
      * 서버가 준 값만 담고([GemsJson.briefCandidate]) 주문을 요청하지 않는다.
      */
     private fun sendGemsHandoff(text: String) {
-        val room = Prefs.gemsRoom(this).ifBlank { Prefs.officeRoom(this) }
-        if (room.isBlank()) {
-            chooseGemsRoom(text)
-            return
-        }
+        val room = Prefs.gemsRoom(this).ifBlank { GemsJson.GEMS_ROOM_DEFAULT }
         deliverGemsHandoff(room, text)
     }
 
@@ -3941,9 +3942,11 @@ class MainActivity : AppCompatActivity() {
             }
             runOnUiThread {
                 if (sent.ok) {
-                    toastLong("링콩에 넘겼습니다 · " + label)
+                    toastLong("Gems 방에 넘겼습니다 · " + label)
                 } else {
                     toastLong(sent.error ?: "보내지 못했습니다")
+                    // 방 ID 를 모르거나 사라졌으면 방 목록에서 한 번 고르게 한다(주인 확인).
+                    if (roomId == GemsJson.GEMS_ROOM_DEFAULT) chooseGemsRoom(text)
                 }
             }
         }

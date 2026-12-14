@@ -23,7 +23,12 @@ import java.time.format.DateTimeFormatter
  */
 object GemsJson {
 
-    /** 화면이 쓰는 값 한 묶음. [status] 는 OK/STALE/UNAVAILABLE/UNKNOWN. */
+    /**
+     * 화면이 쓰는 값 한 묶음. [status] 는 OK/STALE/UNAVAILABLE/UNKNOWN.
+     *
+     * v4.7.1 은 실제 중계 `system.capital`(`{buying_power, capital_limit, cost, currency,
+     * loss_limit, unrealized_pnl}`)도 같은 그릇에 담는다 — 없는 값은 null(`--`)이다.
+     */
     class Fund(
         val status: String,
         val reasons: List<String>,
@@ -38,7 +43,11 @@ object GemsJson {
         val buyingPower: Long?,
         val costContract: String?,
         val capUnverified: Boolean,
-        val availableReason: String?
+        val availableReason: String?,
+        val lossLimitKrw: Long? = null,
+        val unrealizedPnl: Long? = null,
+        val costKrw: Long? = null,
+        val currency: String? = null
     )
 
     class Position(
@@ -63,7 +72,20 @@ object GemsJson {
         val openOrders: Long?,
         val filledQtyToday: Long?,
         val realizedPnlToday: Long?,
-        val openPositionQty: Long?
+        val openPositionQty: Long?,
+        /** 실제 중계 호기 줄의 `runner` 글자(예: `RUNNING`). 없으면 null. */
+        val runner: String? = null
+    )
+
+    /**
+     * 후보 한 종목의 모델별 점수 — 실제 중계 `candidates[].models` 의
+     * `GEMINI`/`GPT`/`TAEKONG` 한 칸(`{score, reason, basis}`).
+     */
+    class ModelScore(
+        val id: String,
+        val score: Long?,
+        val reason: List<String>,
+        val basis: List<String>
     )
 
     class Units(
@@ -84,7 +106,21 @@ object GemsJson {
         val signalStatus: String?,
         val observedAt: String?,
         val period: String?,
-        val active: Boolean?
+        val active: Boolean?,
+        /** 실제 중계 `candidates[]` 의 값 — 없으면 null 이고 화면은 `--` 로 둔다. */
+        val price: Long? = null,
+        val changePct: String? = null,
+        val tradeValue: Long? = null,
+        val rankScore: Long? = null,
+        /** 서버가 매긴 상태(`BUY_REVIEW`·`HOLD` 같은 글자). 앱이 지어내지 않는다. */
+        val state: String? = null,
+        val mode: String? = null,
+        /** 모델별 점수 — `GEMINI`·`GPT`·`TAEKONG`. */
+        val models: Map<String, ModelScore> = emptyMap(),
+        /** 매매 계획 — 서버가 실어 보냈을 때만 채운다. */
+        val fairPrice: Long? = null,
+        val stopPrice: Long? = null,
+        val targetPrice: Long? = null
     )
 
     class Candidates(val status: String, val reasons: List<String>, val items: List<Candidate>)
@@ -97,7 +133,9 @@ object GemsJson {
         val sourceUrl: String?,
         val publishedAt: String?,
         val symbol: String?,
-        val category: String?
+        val category: String?,
+        /** 실제 중계 `articles[].status` — 수집·검증 상태 글자. */
+        val status: String? = null
     )
 
     class NewsFeed(val status: String, val reasons: List<String>, val items: List<News>, val total: Int?)
@@ -225,6 +263,20 @@ object GemsJson {
 
     private fun metaReasons(root: JSONObject?): List<String> = reasons(obj(root, "meta"))
 
+    /**
+     * 목록 섹션의 상태 — 서버가 `status` 를 실어 보내지 않았더라도 줄이 있으면 `OK`,
+     * 없으면 `UNKNOWN` 이다. 실제 중계의 `articles`·`rows`·`list`·`candidates` 는
+     * 상태 없이 목록만 오기 때문에, `UNKNOWN` 으로 보이면 화면이 값을 버린 것처럼 읽힌다.
+     */
+    private fun listStatus(root: JSONObject?, hasRows: Boolean): String {
+        val explicit = text(root, "status") ?: text(obj(root, "meta"), "status")
+        return when {
+            explicit != null -> explicit.uppercase()
+            hasRows -> "OK"
+            else -> "UNKNOWN"
+        }
+    }
+
     private fun strings(parent: JSONObject?, key: String): List<String> {
         val rows = array(parent, key) ?: return emptyList()
         val out = ArrayList<String>()
@@ -235,29 +287,117 @@ object GemsJson {
         return out
     }
 
+    /**
+     * 검색기 이름 목록 — 실제 중계는 `["1호", "4호"]` 이지만 `[1, 4]` 처럼 숫자로도 온다.
+     * 숫자 하나는 화면의 다른 곳과 같은 `1호` 로 읽는다.
+     */
+    private fun labels(parent: JSONObject?, key: String): List<String> {
+        val rows = array(parent, key) ?: return emptyList()
+        val out = ArrayList<String>()
+        for (i in 0 until rows.length()) {
+            when (val value = rows.opt(i)) {
+                is String -> if (value.isNotBlank()) out.add(value.trim())
+                is Number -> {
+                    val n = value.toLong()
+                    out.add(if (n in 1..99) "${n}호" else n.toString())
+                }
+                is JSONObject -> {
+                    val name = text(value, "name") ?: text(value, "no") ?: text(value, "unit_id")
+                    if (name != null) out.add(name)
+                }
+            }
+        }
+        return out
+    }
+
+    /** 글이나 글 목록 어느 쪽으로 와도 읽는다 — 모델 근거는 둘 다 온다. */
+    private fun textOrStrings(parent: JSONObject?, key: String): List<String> {
+        text(parent, key)?.let { return listOf(it) }
+        return strings(parent, key)
+    }
+
+    private fun modelId(raw: String?): String? {
+        val value = (raw ?: "").trim().uppercase().replace(" ", "").replace("_", "").replace("-", "")
+        return when {
+            value.startsWith("GEMINI") || value == "GOOGLE" -> "GEMINI"
+            value.startsWith("GPT") || value == "OPENAI" || value == "CHATGPT" -> "GPT"
+            value.startsWith("TAEKONG") || value == "PICKLE" || value == "태콩" ||
+                value.startsWith("GEUMKONG") || value == "금콩" || value == "GOLDKONG" -> "TAEKONG"
+            else -> null
+        }
+    }
+
+    /**
+     * 후보 한 종목의 `models` (`{"GEMINI": {"score", "reason"}, "GPT": {…}, "TAEKONG": {…}}`).
+     * 키 이름의 대소문자·옛 이름(`금콩`)도 같은 칸으로 맞춘다.
+     */
+    fun modelsOf(parent: JSONObject?): Map<String, ModelScore> {
+        if (parent == null) return emptyMap()
+        val node = parent.opt("models") ?: parent.opt("ai_models") ?: parent.opt("scores") ?: return emptyMap()
+        val out = LinkedHashMap<String, ModelScore>()
+        fun put(id: String?, row: JSONObject?) {
+            if (id == null || row == null) return
+            val reason = LinkedHashSet<String>()
+            reason.addAll(textOrStrings(row, "reason"))
+            reason.addAll(textOrStrings(row, "note"))
+            out[id] = ModelScore(
+                id = id,
+                score = number(row, "score") ?: number(row, "confidence")
+                    ?: number(obj(row, "decision"), "confidence")
+                    ?: number(obj(row, "decision"), "score"),
+                reason = reason.toList(),
+                basis = strings(row, "basis") + strings(row, "reason_codes")
+            )
+        }
+        when (node) {
+            is JSONObject -> for (key in node.keys()) {
+                put(modelId(key), node.optJSONObject(key))
+            }
+            is JSONArray -> for (i in 0 until node.length()) {
+                val row = node.optJSONObject(i) ?: continue
+                put(
+                    modelId(
+                        text(row, "id") ?: text(row, "participant_id") ?: text(row, "model")
+                            ?: text(row, "name")
+                    ),
+                    row
+                )
+            }
+        }
+        return out
+    }
+
     // ------------------------------------------------------------ 자금·계좌
 
     fun funding(text: String?): Fund? {
         val root = objectOrNull(text) ?: return null
         val cap = obj(root, "account_cap_krw")
+        val capLimit = obj(root, "capital_limit")
         val realizedToday = obj(root, "realized_pnl_today")
         val status = metaStatus(root)
         return Fund(
             status = status,
             reasons = metaReasons(root),
             asOf = text(obj(root, "meta"), "source_as_of") ?: text(obj(root, "meta"), "as_of"),
-            capKrw = number(cap, "value"),
-            investedKrw = valueOf(root, "invested_krw"),
-            reservedKrw = valueOf(root, "reserved_order_krw"),
-            availableKrw = valueOf(root, "available_krw"),
-            realizedToday = number(realizedToday, "value"),
-            realizedCumulative = valueOf(root, "realized_pnl_cumulative"),
-            brokerCash = valueOf(root, "broker_cash"),
-            buyingPower = valueOf(root, "broker_buying_power"),
+            capKrw = number(cap, "value") ?: valueOf(root, "capital_limit"),
+            investedKrw = valueOf(root, "invested_krw") ?: valueOf(root, "invested"),
+            reservedKrw = valueOf(root, "reserved_order_krw") ?: valueOf(root, "reserved"),
+            availableKrw = valueOf(root, "available_krw") ?: valueOf(root, "available"),
+            realizedToday = number(realizedToday, "value") ?: valueOf(root, "realized_today")
+                ?: valueOf(root, "net_realized_today"),
+            realizedCumulative = valueOf(root, "realized_pnl_cumulative")
+                ?: valueOf(root, "realized_cumulative") ?: valueOf(root, "net_realized"),
+            brokerCash = valueOf(root, "broker_cash") ?: valueOf(root, "cash"),
+            buyingPower = valueOf(root, "broker_buying_power") ?: valueOf(root, "buying_power"),
             costContract = text(root, "cost_contract_status"),
-            capUnverified = text(cap, "status")?.uppercase() == "SEMANTICS_UNVERIFIED",
+            capUnverified = text(cap, "status")?.uppercase() == "SEMANTICS_UNVERIFIED" ||
+                text(capLimit, "status")?.uppercase() == "SEMANTICS_UNVERIFIED",
             availableReason = text(obj(root, "available_krw"), "reason")
-                ?: text(realizedToday, "reason")
+                ?: text(realizedToday, "reason"),
+            lossLimitKrw = valueOf(root, "loss_limit") ?: valueOf(root, "loss_limit_krw"),
+            unrealizedPnl = valueOf(root, "unrealized_pnl"),
+            costKrw = valueOf(root, "cost") ?: valueOf(root, "cumulative_cost"),
+            currency = text(root, "currency")
         )
     }
 
@@ -285,33 +425,53 @@ object GemsJson {
 
     // ------------------------------------------------------------ 호기
 
+    /**
+     * 호기 번호를 이름으로 — 실제 중계 `units[].no` 가 `1` 처럼 숫자로 와도
+     * 화면의 다른 곳(`1호`)과 같은 말로 읽는다.
+     */
+    private fun unitNo(row: JSONObject?): String? {
+        text(row, "unit_id")?.let { return it }
+        text(row, "id")?.let { return it }
+        text(row, "no")?.let { return it }
+        val value = number(row, "no") ?: return null
+        return if (value in 1..99) "${value}호" else value.toString()
+    }
+
     fun units(text: String?): Units {
         val root = objectOrNull(wrapped(text))
             ?: return Units("UNKNOWN", null, listOf("RESPONSE_UNREADABLE"), emptyList(), null)
-        val rows = array(root, "units") ?: array(root, "items") ?: JSONArray()
+        val rows = array(root, "units") ?: array(root, "items") ?: array(root, "list") ?: JSONArray()
         val items = ArrayList<Unit>()
         for (i in 0 until rows.length()) {
             val row = rows.optJSONObject(i) ?: continue
-            val unitId = text(row, "unit_id") ?: continue
+            val unitId = unitNo(row) ?: continue
+            // 실제 중계는 `enabled`·`runner` 로 켜짐을 알리고 `status` 를 보내지 않는다.
+            val status = text(row, "status")
+                ?: when (flag(row, "enabled")) {
+                    true -> "ON"
+                    false -> "OFF"
+                    null -> text(row, "runner")
+                } ?: "UNKNOWN"
             items.add(
                 Unit(
                     unitId = unitId,
-                    strategyName = text(row, "strategy_name") ?: "",
-                    status = (text(row, "status") ?: "UNKNOWN").uppercase(),
+                    strategyName = text(row, "strategy_name") ?: text(row, "name") ?: "",
+                    status = status.uppercase(),
                     lastDecision = text(row, "last_decision"),
-                    lastDecisionAt = text(row, "last_decision_at"),
+                    lastDecisionAt = text(row, "last_decision_at") ?: text(row, "last_run"),
                     blockReasons = strings(row, "block_reasons"),
-                    openOrders = number(row, "open_orders_count"),
-                    filledQtyToday = number(row, "filled_qty_today"),
+                    openOrders = number(row, "open_orders_count") ?: number(row, "pending"),
+                    filledQtyToday = number(row, "filled_qty_today") ?: number(row, "filled_shares"),
                     realizedPnlToday = number(row, "realized_pnl_today"),
-                    openPositionQty = number(row, "open_position_qty")
+                    openPositionQty = number(row, "open_position_qty") ?: number(row, "holdings"),
+                    runner = text(row, "runner")
                 )
             )
         }
         val semantics = text(obj(obj(root, "meta"), "semantics"), "status")
         return Units(
             status = (text(root, "status") ?: metaStatus(root)).uppercase(),
-            sourceAsOf = text(root, "source_as_of"),
+            sourceAsOf = text(root, "source_as_of") ?: text(root, "as_of") ?: text(root, "pc_time"),
             reasons = metaReasons(root),
             items = items,
             semantics = semantics
@@ -323,57 +483,82 @@ object GemsJson {
     fun candidates(text: String?): Candidates {
         val root = objectOrNull(wrapped(unwrap(text, "closing_candidates")))
             ?: return Candidates("UNKNOWN", listOf("RESPONSE_UNREADABLE"), emptyList())
-        val rows = array(root, "items") ?: array(root, "candidates") ?: JSONArray()
+        val rows = array(root, "candidates") ?: array(root, "items") ?: array(root, "rows")
+            ?: array(root, "list") ?: JSONArray()
         val items = ArrayList<Candidate>()
         for (i in 0 until rows.length()) {
             val row = rows.optJSONObject(i) ?: continue
-            val symbol = text(row, "symbol") ?: continue
+            val symbol = text(row, "symbol") ?: text(row, "code") ?: continue
             val searchers = LinkedHashSet<String>()
-            searchers.addAll(strings(row, "matched_searchers"))
-            searchers.addAll(strings(row, "searchers"))
+            searchers.addAll(labels(row, "searchers"))
+            searchers.addAll(labels(row, "matched_searchers"))
             text(row, "searcher")?.let { searchers.add(it) }
             text(row, "unit_id")?.let { searchers.add(it) }
+            val plan = obj(row, "plan") ?: obj(row, "trade_plan") ?: row
             items.add(
                 Candidate(
                     id = text(row, "id") ?: text(row, "lifecycle_id"),
                     symbol = symbol,
-                    name = text(row, "name"),
+                    name = text(row, "name") ?: text(row, "company"),
                     lane = text(row, "lane"),
                     searchers = searchers.toList(),
                     sources = strings(row, "sources"),
                     signalStatus = text(row, "signal_status"),
-                    observedAt = text(row, "observed_at"),
+                    observedAt = text(row, "observed_at") ?: text(row, "found_at")
+                        ?: text(row, "captured_at"),
                     period = text(row, "period"),
-                    active = row.opt("active") as? Boolean
+                    active = row.opt("active") as? Boolean,
+                    price = number(row, "price") ?: valueOf(row, "price")
+                        ?: number(row, "current_price"),
+                    changePct = scalar(row, "change_pct", "change_rate", "rate", "pct"),
+                    tradeValue = number(row, "trade_value") ?: number(row, "trading_value")
+                        ?: number(row, "trade_value_krw"),
+                    rankScore = number(row, "rank_score") ?: number(row, "rank"),
+                    state = text(row, "state") ?: text(row, "signal_status"),
+                    mode = text(row, "mode") ?: text(row, "period"),
+                    models = modelsOf(row),
+                    fairPrice = number(plan, "fair_price") ?: number(plan, "target_fair_price")
+                        ?: number(plan, "entry_price"),
+                    stopPrice = number(plan, "stop_price") ?: number(plan, "stop_loss")
+                        ?: number(plan, "stop_loss_price"),
+                    targetPrice = number(plan, "target_price") ?: number(plan, "target")
+                        ?: number(plan, "take_profit")
                 )
             )
         }
-        return Candidates(metaStatus(root), metaReasons(root), items)
+        return Candidates(listStatus(root, items.isNotEmpty()), metaReasons(root), items)
     }
 
     fun news(text: String?, limit: Int = 20): NewsFeed {
         val root = objectOrNull(wrapped(unwrap(text, "news")))
             ?: return NewsFeed("UNKNOWN", listOf("RESPONSE_UNREADABLE"), emptyList(), null)
-        val rows = array(root, "items") ?: array(root, "news") ?: JSONArray()
+        // 실제 중계는 `articles`, 예전 응답은 `items`·`news` 로 온다.
+        val rows = array(root, "articles") ?: array(root, "items") ?: array(root, "news")
+            ?: array(root, "rows") ?: array(root, "list") ?: JSONArray()
         val items = ArrayList<News>()
         for (i in 0 until rows.length()) {
             if (items.size >= limit) break
             val row = rows.optJSONObject(i) ?: continue
-            val title = text(row, "title") ?: continue
+            val title = text(row, "title") ?: text(row, "headline") ?: continue
             items.add(
                 News(
                     id = text(row, "id"),
                     title = title,
-                    summary = text(row, "summary"),
-                    sourceName = text(row, "source_name"),
-                    sourceUrl = text(row, "source_url"),
-                    publishedAt = text(row, "published_at"),
-                    symbol = text(row, "symbol"),
-                    category = text(row, "category")
+                    summary = text(row, "summary") ?: text(row, "description"),
+                    sourceName = text(row, "source_name") ?: text(row, "source"),
+                    sourceUrl = text(row, "source_url") ?: text(row, "url") ?: text(row, "link"),
+                    publishedAt = text(row, "published_at") ?: text(row, "at")
+                        ?: text(row, "time"),
+                    symbol = text(row, "symbol") ?: text(row, "code"),
+                    category = text(row, "category") ?: text(row, "kind"),
+                    status = text(row, "status")
                 )
             )
         }
-        return NewsFeed(metaStatus(root), metaReasons(root), items, number(obj(root, "meta"), "total_items")?.toInt())
+        return NewsFeed(
+            listStatus(root, items.isNotEmpty()), metaReasons(root), items,
+            number(obj(root, "meta"), "total_items")?.toInt() ?: number(root, "count")?.toInt()
+        )
     }
 
     // ------------------------------------------------------------ 주문·체결
@@ -469,6 +654,13 @@ object GemsJson {
      */
     const val GEMS_RELAY_DEFAULT = "https://168-110-12-217.sslip.io"
 
+    /**
+     * GEMS 종목·뉴스를 넘기는 기본 방 — 노르 워크스페이스의 **`Gems` 방**(v4.7.1).
+     * 예전에는 `[피클방]`(44c47f5f) 으로 섮였으나, GEMS 질문·후보 검토는 Gems 방에서 받는다.
+     * 설정에서 다른 방 ID 를 넣으면 그 값이 우선한다.
+     */
+    const val GEMS_ROOM_DEFAULT = "c3e4dedd"
+
     /** 조회 경로 — 오라클 중계(기본) 또는 PC 게이트웨이 직접. */
     const val SOURCE_RELAY = "relay"
     const val SOURCE_GATEWAY = "gateway"
@@ -520,7 +712,12 @@ object GemsJson {
         val symbol: String?,
         val name: String?,
         val result: String?,
-        val reason: String?
+        val reason: String?,
+        /** 실제 중계 `rows[]` 의 `count`(그 회차 검색 건수)와 `kind`(장중/종가). */
+        val count: Long? = null,
+        val kind: String? = null,
+        val day: String? = null,
+        val qualified: String? = null
     )
 
     class SearchHistory(val status: String, val reasons: List<String>, val items: List<SearchRecord>)
@@ -551,12 +748,21 @@ object GemsJson {
         val enabled: Boolean?,
         val candidatesToday: Long?,
         val matchedToday: Long?,
-        val note: String?
+        val note: String?,
+        /** 실제 중계 `list[].last_run` — 마지막 검색 시각. */
+        val lastRun: String? = null
     )
 
     class Searchers(val status: String, val reasons: List<String>, val items: List<Searcher>)
 
-    class Connection(val name: String, val status: String?, val at: String?, val note: String?)
+    class Connection(
+        val name: String,
+        val status: String?,
+        val at: String?,
+        val note: String?,
+        /** `brokers`(증권사) 인지 `sources`(자료원) 인지. */
+        val group: String? = null
+    )
 
     class Connections(val status: String, val reasons: List<String>, val items: List<Connection>)
 
@@ -570,7 +776,10 @@ object GemsJson {
         val changePct: String?,
         val tradeValue: Long?,
         val status: String?,
-        val note: String?
+        val note: String?,
+        val rankScore: Long? = null,
+        val mode: String? = null,
+        val models: Map<String, ModelScore> = emptyMap()
     )
 
     class Intraday(val status: String, val reasons: List<String>, val items: List<IntradayRow>) {
@@ -651,6 +860,9 @@ object GemsJson {
         val connections: Connections?,
         val intraday: Intraday?,
         val scores: Scores?,
+        /** 실제 중계 `account.account.alias`·`reconciled` — 증권 계좌 이름과 원장 대사 상태. */
+        val accountAlias: String? = null,
+        val reconciled: String? = null,
         val missing: List<String>,
         val errors: List<String>
     )
@@ -813,6 +1025,7 @@ object GemsJson {
 
     private fun metricLabel(key: String): String = when (key.lowercase()) {
         "initial_capital", "initial_cap", "initial_cap_krw", "initial" -> "초기 운용 상향"
+        "capital_limit", "cap_krw" -> "운용 한도"
         "buying_power", "broker_buying_power", "buy_power" -> "매수 여력"
         "loss_limit", "loss_limit_krw", "max_loss" -> "손실한도"
         "cumulative_cost", "total_cost", "cost", "cost_krw" -> "누적 비용"
@@ -823,8 +1036,11 @@ object GemsJson {
         "profit_factor" -> "손익비"
         "max_drawdown", "mdd" -> "최대 낙폭"
         "realized_pnl", "realized" -> "실현손익"
+        "net_realized", "net_realized_krw" -> "실현손익"
         "unrealized_pnl", "unrealized" -> "평가손익"
         "avg_holding_days", "holding_days" -> "평균 보유일"
+        "days", "trading_days" -> "일수"
+        "api_estimate_usd" -> "API 추정 비용"
         else -> key.replace('_', ' ')
     }
 
@@ -871,8 +1087,11 @@ object GemsJson {
             ?: flag(core, "live") ?: flag(capital, "live")
         val liveNote = text(liveNode, "note") ?: text(liveNode, "reason")
             ?: text(core, "live_note")
-        val windows = rows(core.opt("windows")?.toString() ?: core.opt("sessions")?.toString()
-            ?: core.opt("market_windows")?.toString(), "items", "windows", "sessions", "markets")
+        val windows = rows(
+            core.opt("windows")?.toString() ?: core.opt("sessions")?.toString()
+                ?: core.opt("market_windows")?.toString() ?: core.opt("hours")?.toString(),
+            "items", "windows", "sessions", "markets", "hours"
+        )
             .map { row ->
                 Window(
                     name = text(row, "name") ?: text(row, "market") ?: text(row, "id") ?: "장",
@@ -885,25 +1104,36 @@ object GemsJson {
         val metricList = metrics(metricText).ifEmpty {
             // PC 가 카드 값을 안 보내면 자금에서 읽을 수 있는 것만 — 없는 칸은 화면이 `--` 로 둔다.
             listOfNotNull(
-                (number(capital, "value") ?: number(obj(capital, "account_cap_krw"), "value"))
+                (number(capital, "value") ?: number(obj(capital, "account_cap_krw"), "value")
+                    ?: valueOf(capital, "capital_limit"))
                     ?.let { Metric("초기 운용 상향", it, null, null) },
                 valueOf(capital, "broker_buying_power")?.let { Metric("매수 여력", it, null, null) }
+                    ?: valueOf(capital, "buying_power")?.let { Metric("매수 여력", it, null, null) },
+                valueOf(capital, "loss_limit")?.let { Metric("손실한도", it, null, null) },
+                valueOf(capital, "cost")?.let { Metric("누적 비용", it, null, null) }
             )
         }
+        // 실제 중계 `system.api_estimate_usd` — 원이 아니라 달러라 숫자로 섞지 않고 글자로 둔다.
+        val apiCost = (core.opt("api_estimate_usd") as? Number)?.let { Metric("API 추정 비용", null, "$it", null) }
         val unitsText = sectionValue(section, "units", "unit_status", "strategies")
             ?: sectionValue(core.toString(), "units")
         return Overview(
             status = (text(core, "status") ?: metaStatus(core)).uppercase(),
             reasons = metaReasons(core).ifEmpty { reasons(meta) },
-            asOf = text(core, "as_of") ?: text(core, "source_as_of") ?: text(meta, "as_of"),
+            asOf = text(core, "as_of") ?: text(core, "source_as_of") ?: text(core, "pc_time")
+                ?: text(meta, "as_of"),
             live = live,
             liveNote = liveNote,
             reservation = text(core, "reservation") ?: text(core, "reserved")
                 ?: text(core, "next_reservation"),
             windows = windows,
-            metrics = metricList,
+            metrics = if (apiCost != null) metricList + apiCost else metricList,
             guards = strings(core, "guards") + strings(core, "blocks"),
-            notes = strings(core, "notes"),
+            notes = strings(core, "notes") +
+                listOfNotNull(
+                    text(core, "session")?.let { "장 구분: $it" },
+                    text(core, "runner")?.let { "실행기: $it" }
+                ),
             units = unitsText?.let { units(it) }
         )
     }
@@ -912,95 +1142,134 @@ object GemsJson {
         if (section.isNullOrBlank()) return null
         val body = unwrap(section, "search_history") ?: section
         val root = objectOrNull(body)
-        val items = rows(sectionValue(body, "items", "rows", "history", "records", "entries")
-            ?: body, "items", "rows", "history", "records", "entries", "searches")
-            .map { row ->
-                SearchRecord(
-                    at = text(row, "at") ?: text(row, "observed_at") ?: text(row, "searched_at")
-                        ?: text(row, "created_at") ?: text(row, "time"),
-                    searcher = text(row, "searcher") ?: text(row, "searcher_name")
-                        ?: text(row, "unit_id") ?: text(row, "unit"),
-                    symbol = text(row, "symbol"),
-                    name = text(row, "name"),
-                    result = text(row, "result") ?: text(row, "status") ?: text(row, "signal_status"),
-                    reason = text(row, "reason") ?: strings(row, "block_reasons").firstOrNull()
-                        ?: strings(row, "reasons").firstOrNull()
-                )
-            }
-        return SearchHistory(metaStatus(root), metaReasons(root), items)
+        // 실제 중계: `{"rows": [{"count", "day", "qualified", "searcher", "time", "kind"}]}`
+        val items = rows(
+            sectionValue(body, "rows", "items", "history", "records", "entries") ?: body,
+            "rows", "items", "history", "records", "entries", "searches"
+        ).map { row ->
+            SearchRecord(
+                at = text(row, "at") ?: text(row, "observed_at") ?: text(row, "searched_at")
+                    ?: text(row, "created_at") ?: text(row, "time"),
+                searcher = text(row, "searcher") ?: text(row, "searcher_name")
+                    ?: text(row, "unit_id") ?: text(row, "unit"),
+                symbol = text(row, "symbol"),
+                name = text(row, "name"),
+                result = text(row, "result") ?: text(row, "qualified")
+                    ?: text(row, "status") ?: text(row, "signal_status"),
+                reason = text(row, "reason") ?: strings(row, "block_reasons").firstOrNull()
+                    ?: strings(row, "reasons").firstOrNull(),
+                count = number(row, "count"),
+                kind = text(row, "kind"),
+                day = text(row, "day"),
+                qualified = text(row, "qualified")
+            )
+        }
+        return SearchHistory(listStatus(root, items.isNotEmpty()), metaReasons(root), items)
     }
 
     fun journal(section: String?): Journal? {
         if (section.isNullOrBlank()) return null
         val body = unwrap(section, "journal") ?: section
         val root = objectOrNull(body)
-        val items = rows(sectionValue(body, "items", "rows", "trades", "journal", "entries")
-            ?: body, "items", "rows", "trades", "journal", "entries")
-            .map { row ->
-                JournalEntry(
-                    at = text(row, "at") ?: text(row, "filled_at") ?: text(row, "traded_at")
-                        ?: text(row, "date") ?: text(row, "created_at"),
-                    symbol = text(row, "symbol"),
-                    name = text(row, "name"),
-                    side = text(row, "side") ?: text(row, "action"),
-                    quantity = number(row, "quantity") ?: number(row, "qty"),
-                    price = number(row, "price") ?: number(row, "avg_fill_price"),
-                    pnl = number(row, "pnl") ?: number(row, "realized_pnl") ?: number(row, "profit"),
-                    note = text(row, "note") ?: text(row, "memo") ?: text(row, "reason")
-                )
-            }
-        return Journal(metaStatus(root), metaReasons(root), items)
+        val items = rows(
+            sectionValue(body, "entries", "items", "rows", "trades", "journal") ?: body,
+            "entries", "items", "rows", "trades", "journal"
+        ).map { row ->
+            JournalEntry(
+                at = text(row, "at") ?: text(row, "filled_at") ?: text(row, "traded_at")
+                    ?: text(row, "date") ?: text(row, "day") ?: text(row, "time")
+                    ?: text(row, "created_at"),
+                symbol = text(row, "symbol"),
+                name = text(row, "name"),
+                side = text(row, "side") ?: text(row, "action"),
+                quantity = number(row, "quantity") ?: number(row, "qty"),
+                price = number(row, "price") ?: number(row, "avg_fill_price"),
+                pnl = number(row, "pnl") ?: number(row, "realized_pnl") ?: number(row, "profit")
+                    ?: number(row, "net_realized"),
+                note = text(row, "note") ?: text(row, "memo") ?: text(row, "reason")
+            )
+        }
+        return Journal(listStatus(root, items.isNotEmpty()), metaReasons(root), items)
     }
 
     fun performance(section: String?): Performance? {
         if (section.isNullOrBlank()) return null
         val body = unwrap(section, "performance") ?: section
         val root = objectOrNull(body)
-        val summary = sectionValue(body, "metrics", "summary", "cards")
-        val list = rows(sectionValue(body, "items", "rows", "periods", "returns", "series")
-            ?: body, "items", "rows", "periods", "returns", "series")
-            .mapNotNull { row ->
-                val label = text(row, "label") ?: text(row, "period") ?: text(row, "date")
-                    ?: text(row, "name") ?: return@mapNotNull null
-                Metric(
-                    label = label,
-                    value = number(row, "value") ?: number(row, "pnl") ?: number(row, "return_krw"),
-                    text = text(row, "text") ?: text(row, "pct") ?: text(row, "return_pct"),
-                    note = text(row, "note") ?: text(row, "reason")
-                )
-            }
-        return Performance(metaStatus(root), metaReasons(root), metrics(summary), list)
+        // 실제 중계: `{"by_day": […], "summary": {"days", "net_realized"}}`
+        val summary = sectionValue(body, "summary", "metrics", "cards")
+        val list = rows(
+            sectionValue(body, "by_day", "items", "rows", "periods", "returns", "series") ?: body,
+            "by_day", "items", "rows", "periods", "returns", "series"
+        ).mapNotNull { row ->
+            val label = text(row, "day") ?: text(row, "label") ?: text(row, "period")
+                ?: text(row, "date") ?: text(row, "name") ?: return@mapNotNull null
+            Metric(
+                label = label,
+                value = number(row, "net_realized") ?: number(row, "value")
+                    ?: number(row, "pnl") ?: number(row, "return_krw"),
+                text = text(row, "text") ?: text(row, "pct") ?: text(row, "return_pct"),
+                note = text(row, "note") ?: text(row, "reason")
+                    ?: number(row, "trades")?.let { "${it}건" }
+            )
+        }
+        return Performance(listStatus(root, list.isNotEmpty()), metaReasons(root), metrics(summary), list)
     }
 
     fun searchers(section: String?): Searchers? {
         if (section.isNullOrBlank()) return null
         val body = unwrap(section, "searchers") ?: section
         val root = objectOrNull(body)
-        val items = rows(sectionValue(body, "items", "rows", "searchers", "units")
-            ?: body, "items", "rows", "searchers", "units")
-            .mapNotNull { row ->
-                val name = text(row, "name") ?: text(row, "searcher") ?: text(row, "strategy_name")
-                    ?: text(row, "id") ?: return@mapNotNull null
-                Searcher(
-                    id = text(row, "id") ?: text(row, "unit_id") ?: text(row, "searcher_id"),
-                    name = name,
-                    enabled = flag(row, "enabled") ?: flag(row, "on") ?: flag(row, "selected"),
-                    candidatesToday = number(row, "candidates_today") ?: number(row, "candidates")
-                        ?: number(row, "found_today"),
-                    matchedToday = number(row, "matched_today") ?: number(row, "matched"),
-                    note = text(row, "note") ?: text(row, "rule") ?: text(row, "description")
-                )
-            }
-        return Searchers(metaStatus(root), metaReasons(root), items)
+        // 실제 중계: `{"list": [{"enabled", "last_run", "name", "no"}]}`
+        val items = rows(
+            sectionValue(body, "list", "items", "rows", "searchers", "units") ?: body,
+            "list", "items", "rows", "searchers", "units"
+        ).mapNotNull { row ->
+            val name = text(row, "name") ?: text(row, "searcher") ?: text(row, "strategy_name")
+                ?: text(row, "id") ?: return@mapNotNull null
+            Searcher(
+                id = unitNo(row) ?: text(row, "searcher_id"),
+                name = name,
+                enabled = flag(row, "enabled") ?: flag(row, "on") ?: flag(row, "selected"),
+                candidatesToday = number(row, "candidates_today") ?: number(row, "candidates")
+                    ?: number(row, "found_today") ?: number(row, "count"),
+                matchedToday = number(row, "matched_today") ?: number(row, "matched"),
+                note = text(row, "note") ?: text(row, "rule") ?: text(row, "description"),
+                lastRun = text(row, "last_run")
+            )
+        }
+        return Searchers(listStatus(root, items.isNotEmpty()), metaReasons(root), items)
     }
 
     fun connections(section: String?): Connections? {
         if (section.isNullOrBlank()) return null
         val body = unwrap(section, "connections") ?: section
         val root = objectOrNull(body)
-        val items = rows(sectionValue(body, "items", "rows", "connections", "services")
-            ?: body, "items", "rows", "connections", "services")
-            .mapNotNull { row ->
+        // 실제 중계: `{"brokers": [{"name", "status"}], "sources": [{"name", "status"}]}`
+        val grouped = ArrayList<Connection>()
+        for ((key, groupLabel) in listOf("brokers" to "증권사", "sources" to "자료원")) {
+            for (row in rows(sectionValue(body, key) ?: continue, key)) {
+                val name = text(row, "name") ?: text(row, "service") ?: text(row, "id")
+                    ?: continue
+                grouped.add(
+                    Connection(
+                        name = name,
+                        status = text(row, "status") ?: text(row, "state"),
+                        at = text(row, "at") ?: text(row, "as_of") ?: text(row, "updatedAt")
+                            ?: text(row, "checked_at") ?: text(row, "last_run"),
+                        note = text(row, "note") ?: text(row, "reason") ?: text(row, "detail"),
+                        group = groupLabel
+                    )
+                )
+            }
+        }
+        val items = if (grouped.isNotEmpty()) {
+            grouped
+        } else {
+            rows(
+                sectionValue(body, "items", "rows", "connections", "services", "list") ?: body,
+                "items", "rows", "connections", "services", "list"
+            ).mapNotNull { row ->
                 val name = text(row, "name") ?: text(row, "service") ?: text(row, "id")
                     ?: return@mapNotNull null
                 Connection(
@@ -1011,7 +1280,8 @@ object GemsJson {
                     note = text(row, "note") ?: text(row, "reason") ?: text(row, "detail")
                 )
             }
-        return Connections(metaStatus(root), metaReasons(root), items)
+        }
+        return Connections(listStatus(root, items.isNotEmpty()), metaReasons(root), items)
     }
 
     // ------------------------------------------------------------ 장중 검색 (v4.7.0)
@@ -1036,8 +1306,8 @@ object GemsJson {
             ?: text(row, "company_name")
         if (symbol == null && name == null) return null
         val searchers = LinkedHashSet<String>()
-        searchers.addAll(strings(row, "searchers"))
-        searchers.addAll(strings(row, "matched_searchers"))
+        searchers.addAll(labels(row, "searchers"))
+        searchers.addAll(labels(row, "matched_searchers"))
         text(row, "searcher")?.let { searchers.add(it) }
         text(row, "searcher_name")?.let { searchers.add(it) }
         text(row, "unit_id")?.let { searchers.add(it) }
@@ -1056,7 +1326,10 @@ object GemsJson {
                 ?: number(row, "trade_value_krw") ?: number(row, "amount")
                 ?: number(row, "value_krw"),
             status = text(row, "status") ?: text(row, "signal_status") ?: text(row, "state"),
-            note = text(row, "note") ?: text(row, "reason") ?: strings(row, "reasons").firstOrNull()
+            note = text(row, "note") ?: text(row, "reason") ?: strings(row, "reasons").firstOrNull(),
+            rankScore = number(row, "rank_score") ?: number(row, "rank"),
+            mode = text(row, "mode"),
+            models = modelsOf(row)
         )
     }
 
@@ -1069,7 +1342,7 @@ object GemsJson {
             sectionValue(body, "items", "rows", "candidates", "entries", "intraday") ?: body,
             "items", "rows", "candidates", "entries", "intraday"
         )
-        return Intraday(metaStatus(root), metaReasons(root), rows.mapNotNull { intradayRow(it) })
+        return Intraday(listStatus(root, rows.isNotEmpty()), metaReasons(root), rows.mapNotNull { intradayRow(it) })
     }
 
     private fun isIntraday(row: JSONObject): Boolean {
@@ -1144,12 +1417,26 @@ object GemsJson {
         val fillsText = sectionValue(accountSection, "fills", "internal_fills")
         val stopText = sectionValue(core, "stop_session", "full_stop", "stop")
             ?: sectionValue(system, "stop_session", "full_stop", "stop")
+        // 실제 중계의 `system.emergency_stop` 은 참/거짓 한 값이다 — 걸림/없음/모름을 그대로 옮긴다.
+        val emergency = flag(objectOrNull(core), "emergency_stop")
+            ?: flag(objectOrNull(system), "emergency_stop")
 
         val stop = when {
             stopText != null -> stop(stopText)
+            emergency != null -> Stop(
+                registered = null,
+                mode = null,
+                operational = null,
+                haltLatched = emergency,
+                latchedAt = null,
+                killState = null,
+                reason = if (emergency) "EMERGENCY_STOP_ON" else null,
+                error = null
+            )
             system == null -> stopError("중계에 운용 현황(system)이 아직 없습니다")
             else -> stopError("STOP_STATE_NOT_IN_SNAPSHOT")
         }
+        val accountNode = sectionObject(accountSection, "account")
 
         return Reading(
             funding = capital?.let { funding(it) },
@@ -1176,6 +1463,9 @@ object GemsJson {
             connections = connections(connectionsSection),
             intraday = intraday(relay),
             scores = relay.scores.takeIf { it.rows.isNotEmpty() || it.count != null || it.updatedAt != null },
+            accountAlias = text(accountNode, "alias") ?: text(accountNode, "name"),
+            reconciled = text(accountNode, "reconciled")
+                ?: flag(accountNode, "reconciled")?.let { if (it) "RECONCILED" else "NOT_RECONCILED" },
             missing = missing.distinct(),
             errors = emptyList()
         )

@@ -72,10 +72,18 @@ object GemsConsensus {
         val decidedAt: String?,
         val votes: List<Vote>,
         val status: String,
-        val reasons: List<String>
+        val reasons: List<String>,
+        /** 지금까지 들어온 점수의 평균 — 한 명도 없으면 null(`--`). */
+        val average: Long? = null
     ) {
         fun vote(member: String): Vote? = votes.firstOrNull { it.member == member }
         val taekong: Vote? get() = vote(TAEKONG)
+
+        /** 실제로 점수·판정이 온 사람 수 — 화면의 `2/3`. */
+        val decided: Int get() = votes.count { !it.pending }
+
+        /** `3/3 · 평균 82점` — 점수가 아직 없으면 `0/3`. */
+        fun countText(): String = "$decided/3" + (average?.let { " · 평균 ${it}점" } ?: " · 평균 --")
     }
 
     // ------------------------------------------------------------ 파싱
@@ -216,14 +224,30 @@ object GemsConsensus {
     }
 
     /**
-     * 오라클 중계의 점수표(`ai_scores.consensus[]` 한 줄)에서 3인 합의를 만든다(v4.7.0).
+     * 오라클 중계 점수표(`ai_scores.consensus[]` 한 줄)에서 3인 합의를 만든다(v4.7.0).
      *
      * 중계는 참가자별 **점수 한 표**만 보관한다(`participant_id`·`score`·`verdict`·`basis`).
      * 그래서 점수는 `점` 단위로 그대로 보여 주고, 판정 문구는 서버가 준 것만 쓰며,
      * 오지 않은 참가자는 지금까지처럼 `대기`로 남긴다.
      */
-    fun fromScores(symbol: String?, row: GemsJson.ConsensusRow?): Result {
-        val found = HashMap<String, Vote>()
+    fun fromScores(symbol: String?, row: GemsJson.ConsensusRow?): Result =
+        merge(symbol, emptyMap(), row)
+
+    /**
+     * 실제 중계 후보의 `models`(`GEMINI`·`GPT`·`TAEKONG` 점수)와 오라클 `ai_scores` 한 줄을
+     * **한 표로 합친다**(v4.7.1).
+     *
+     * 같은 사람의 점수가 양쪽에 있으면 후보의 `models` 를 쓰고(그 종목을 찾은 회차의 값), 판정
+     * 문구는 점수표의 것을 그대로 둔다. 한쪽에만 있으면 있는 쪽을 쓴다.
+     * 평균은 **들어온 점수만으로** 다시 낸다 — 0점을 섞은 평균을 만들지 않는다.
+     */
+    fun merge(
+        symbol: String?,
+        models: Map<String, GemsJson.ModelScore>,
+        row: GemsJson.ConsensusRow?
+    ): Result {
+        val found = LinkedHashMap<String, Vote>()
+        // 1) 오라클 점수표의 참가자별 한 표
         for (member in row?.members ?: emptyList()) {
             val id = memberId(member.participant) ?: continue
             if (found.containsKey(id)) continue
@@ -239,6 +263,21 @@ object GemsConsensus {
                 unit = "점"
             )
         }
+        // 2) 후보의 models — 점수와 근거를 그 종목 회차 값으로 덮어쓴다.
+        for ((rawId, model) in models) {
+            val id = memberId(rawId) ?: continue
+            val existing = found[id]
+            val reasons = (model.reason + model.basis).ifEmpty { existing?.reasons ?: emptyList() }
+            found[id] = Vote(
+                member = id,
+                status = if (model.score != null || existing != null) "OK" else PENDING,
+                verdict = existing?.verdict,
+                score = model.score ?: existing?.score,
+                reasons = reasons,
+                note = existing?.note,
+                unit = "점"
+            )
+        }
         val votes = listOf(GEMINI, GPT, TAEKONG).map { member ->
             found[member] ?: Vote(
                 member = member,
@@ -250,10 +289,13 @@ object GemsConsensus {
                 unit = "점"
             )
         }
+        val scored = votes.mapNotNull { it.score }
+        val average = if (scored.isEmpty()) null else Math.round(scored.sum().toDouble() / scored.size)
         val reasons = ArrayList<String>()
-        if (row == null) {
+        if (row == null && models.isEmpty()) {
             reasons.add("RELAY_SCORES_NOT_REPORTED")
-        } else if (votes.first { it.member == TAEKONG }.pending) {
+        }
+        if (votes.first { it.member == TAEKONG }.pending) {
             reasons.add(TAEKONG_NOT_REPORTED)
         }
         val decided = row?.members?.mapNotNull { it.at }?.maxOrNull()
@@ -264,8 +306,10 @@ object GemsConsensus {
             conflict = null,
             decidedAt = decided,
             votes = votes,
-            status = if (row == null || row.members.isEmpty()) "UNAVAILABLE" else "OK",
-            reasons = reasons
+            status = if (row == null && models.isEmpty()) "UNAVAILABLE"
+            else if (scored.isEmpty()) "PENDING" else "OK",
+            reasons = reasons,
+            average = average
         )
     }
 
@@ -290,8 +334,10 @@ object GemsConsensus {
             decided.isEmpty() -> "3인 합의 대기 · 아직 판단이 없습니다"
             pending.isNotEmpty() -> {
                 val so = byVerdict.entries.joinToString(" · ") { "${verdictKo(it.key)} ${it.value}" }
-                "3인 합의 대기 · ${pending.joinToString("·")} 미수신 (지금까지 $so)"
+                "3인 합의 대기 · ${pending.joinToString("·")} 미수신" +
+                    (if (so.isEmpty()) "" else " (지금까지 $so)")
             }
+            byVerdict.isEmpty() -> "3인 합의 · 점수만 수신 (3/3)"
             byVerdict.size == 1 -> "3인 합의 · ${verdictKo(top!!.key)} (3/3)"
             else -> {
                 val so = byVerdict.entries.joinToString(" · ") { "${verdictKo(it.key)} ${it.value}" }
