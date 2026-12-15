@@ -353,18 +353,18 @@ class GemsRelayTest {
     }
 
     @Test
-    fun `메뉴는 PC 화면 순서대로 장중 검색까지 열 개다`() {
+    fun `PC 메뉴 순서를 유지하고 운용 현황 다음에 시장 차트를 표시한다`() {
         val labels = GemsPanel.ITEMS.map { it.label }
         assertEquals(
-            listOf("운용 현황", "장중 검색", "종가 검색", "검색 기록", "매매일지", "수익률 분석",
+            listOf("운용 현황", "시장 차트", "장중 검색", "종가 검색", "검색 기록", "매매일지", "수익률 분석",
                 "검색기 관리", "계좌·체결", "연결 상태", "뉴스·공시"),
             labels
         )
-        assertEquals("모니터링", GemsPanel.ITEMS[0].group)
-        assertEquals("모니터링", GemsPanel.ITEMS[1].group)
-        assertEquals("모니터링", GemsPanel.ITEMS[3].group)
-        assertEquals("투자 기록", GemsPanel.ITEMS[4].group)
-        assertEquals("관리", GemsPanel.ITEMS[6].group)
+        assertEquals(
+            List(5) { "모니터링" } + List(2) { "투자 기록" } + List(4) { "관리" },
+            GemsPanel.ITEMS.map { it.group }
+        )
+        assertEquals("시장 차트", GemsPanel.labelOf(GemsPanel.MENU_MARKET))
         assertEquals("운용 설정", GemsPanel.labelOf(GemsPanel.MENU_SETTINGS))
         assertEquals("검색 기록", GemsPanel.labelOf(GemsPanel.MENU_HISTORY))
         assertEquals("장중 검색", GemsPanel.labelOf(GemsPanel.MENU_INTRADAY))

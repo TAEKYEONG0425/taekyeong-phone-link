@@ -120,7 +120,8 @@ object GemsJson {
         /** 매매 계획 — 서버가 실어 보냈을 때만 채운다. */
         val fairPrice: Long? = null,
         val stopPrice: Long? = null,
-        val targetPrice: Long? = null
+        val targetPrice: Long? = null,
+        val lastCloses: List<Long> = emptyList()
     )
 
     class Candidates(val status: String, val reasons: List<String>, val items: List<Candidate>)
@@ -480,6 +481,14 @@ object GemsJson {
 
     // ------------------------------------------------------------ 후보·뉴스
 
+    private fun closesOf(row: JSONObject): List<Long> {
+        val list = row.optJSONArray("last_closes") ?: return emptyList()
+        val start = (list.length() - 5).coerceAtLeast(0)
+        return (start until list.length()).map { i ->
+            list.optString(i).replace(",", "").toLongOrNull()?.takeIf { it > 0 } ?: return emptyList()
+        }
+    }
+
     fun candidates(text: String?): Candidates {
         val root = objectOrNull(wrapped(unwrap(text, "closing_candidates")))
             ?: return Candidates("UNKNOWN", listOf("RESPONSE_UNREADABLE"), emptyList())
@@ -522,7 +531,8 @@ object GemsJson {
                     stopPrice = number(plan, "stop_price") ?: number(plan, "stop_loss")
                         ?: number(plan, "stop_loss_price"),
                     targetPrice = number(plan, "target_price") ?: number(plan, "target")
-                        ?: number(plan, "take_profit")
+                        ?: number(plan, "take_profit"),
+                    lastCloses = closesOf(row)
                 )
             )
         }
@@ -689,7 +699,7 @@ object GemsJson {
     class Window(val name: String, val open: String?, val close: String?)
 
     /** 숫자 카드 한 칸 — 값이 없으면 [value]·[text] 가 null 이고 화면은 `--` 로 둔다. */
-    class Metric(val label: String, val value: Long?, val text: String?, val note: String?)
+    class Metric(val label: String, val value: Long?, val text: String?, val note: String?, val realizedWon: Long? = null)
 
     /** `운용 현황` — PC 화면의 머리(실거래·예약·장 시간대)와 숫자 카드, 호기 표. */
     class Overview(
@@ -779,7 +789,8 @@ object GemsJson {
         val note: String?,
         val rankScore: Long? = null,
         val mode: String? = null,
-        val models: Map<String, ModelScore> = emptyMap()
+        val models: Map<String, ModelScore> = emptyMap(),
+        val lastCloses: List<Long> = emptyList()
     )
 
     class Intraday(val status: String, val reasons: List<String>, val items: List<IntradayRow>) {
@@ -1206,6 +1217,7 @@ object GemsJson {
                 ?: text(row, "date") ?: text(row, "name") ?: return@mapNotNull null
             Metric(
                 label = label,
+                realizedWon = number(row, "net_realized") ?: number(row, "pnl"),
                 value = number(row, "net_realized") ?: number(row, "value")
                     ?: number(row, "pnl") ?: number(row, "return_krw"),
                 text = text(row, "text") ?: text(row, "pct") ?: text(row, "return_pct"),
@@ -1329,7 +1341,8 @@ object GemsJson {
             note = text(row, "note") ?: text(row, "reason") ?: strings(row, "reasons").firstOrNull(),
             rankScore = number(row, "rank_score") ?: number(row, "rank"),
             mode = text(row, "mode"),
-            models = modelsOf(row)
+            models = modelsOf(row),
+            lastCloses = closesOf(row)
         )
     }
 
