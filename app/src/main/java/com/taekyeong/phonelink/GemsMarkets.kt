@@ -36,8 +36,12 @@ internal class GemsMarkets {
 
     fun mount(activity: Activity, parent: LinearLayout, compact: Boolean, open: () -> Unit) {
         val ui = MarketUi(activity)
+        // 이 화면이 소유한 자리만 다시 그린다 — 운용 현황처럼 다른 카드가 함께 있는 화면에서
+        // 시세가 늦게 도착해도 옆 카드를 지우지 않는다.
+        val host = ui.column()
         val box = ui.column()
-        parent.addView(box)
+        host.addView(box)
+        parent.addView(host)
         val visible = if (compact) listOf(Market.KOSPI, Market.KOSDAQ, Market.USD)
             else Market.entries.filter { it.fx == selected.fx }
 
@@ -78,7 +82,9 @@ internal class GemsMarkets {
         }
 
         repaint = {
+            host.removeAllViews()
             box.removeAllViews()
+            host.addView(box)
             with(ui) {
                 if (compact) {
                     val panel = hero()
@@ -105,7 +111,7 @@ internal class GemsMarkets {
                 } else {
                     box.gap(segments(listOf("주요 지수", "원화 환율"), if (selected.fx) 1 else 0) { index ->
                         selected = if (index == 0) Market.KOSPI else Market.USD
-                        parent.removeView(box)
+                        parent.removeView(host)
                         mount(activity, parent, false, open)
                     }, 0, 12)
                     val m = selected
