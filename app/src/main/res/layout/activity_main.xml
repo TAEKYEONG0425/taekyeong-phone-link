@@ -1458,6 +1458,64 @@
                         android:textColorHint="#94A3B8"
                         android:textSize="12.5sp" />
 
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:text="LG TV 직접 제어 (집 Wi-Fi)"
+                        android:textColor="#0F172A"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="홈허브의 TV 명령(tv·lg_tv)을 앱 누르기 없이 이 폰이 직접 처리합니다. 전원 켜기는 WOL(MAC 필요), 끄기·볼륨·음소거·앱 실행은 webOS(ws://TV주소:3000)로 합니다. 처음 한 번은 TV 화면의 연결 요청을 허용해 주세요 — 페어링 키는 이 폰에만 저장됩니다."
+                        android:textColor="#64748B"
+                        android:textSize="11sp" />
+
+                    <EditText
+                        android:id="@+id/etLgTvHost"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/bg_input"
+                        android:hint="@string/lg_tv_host_hint"
+                        android:inputType="textUri"
+                        android:minHeight="46dp"
+                        android:paddingStart="12dp"
+                        android:paddingEnd="12dp"
+                        android:textColor="#0F172A"
+                        android:textColorHint="#94A3B8"
+                        android:textSize="12.5sp" />
+
+                    <EditText
+                        android:id="@+id/etLgTvMac"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/bg_input"
+                        android:hint="@string/lg_tv_mac_hint"
+                        android:inputType="textCapCharacters"
+                        android:minHeight="46dp"
+                        android:paddingStart="12dp"
+                        android:paddingEnd="12dp"
+                        android:textColor="#0F172A"
+                        android:textColorHint="#94A3B8"
+                        android:textSize="12.5sp" />
+
+                    <TextView
+                        android:id="@+id/tvLgTvStatus"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:paddingStart="4dp"
+                        android:paddingEnd="4dp"
+                        android:text="주소·MAC 없음 · 지금은 예전처럼 LG ThinQ 앱을 눌러 처리합니다."
+                        android:textColor="#64748B"
+                        android:textIsSelectable="true"
+                        android:textSize="11sp" />
+
                     <Switch
                         android:id="@+id/swHomehubRelay"
                         android:layout_width="match_parent"
