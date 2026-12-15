@@ -593,4 +593,31 @@ class HomeHubRelayTest {
         assertEquals(HomeHubRelay.SENSITIVE_MESSAGE, HomeHubRelay.refusal(unlock))
         assertNull(HomeHubRelay.refusal(command(target = "thinq", action = "")))
     }
+
+    // --------------------------------------------------------------- 인증 헤더
+
+    @Test
+    fun `릴레이 키는 X-Homehub-Key 헤더로 나간다`() {
+        // 홈허브의 HOMEHUB_RELAY_KEY 와 같은 값 — 헤더 이름은 서버 계약 그대로다.
+        assertEquals(
+            mapOf("X-Homehub-Key" to "relay-key-123"),
+            HomeHubRelay.headers("  relay-key-123  ")
+        )
+        assertEquals(HomeHubRelay.HEADER_KEY, HomeHubRelay.headers("k").keys.first())
+    }
+
+    @Test
+    fun `키가 없으면 헤더도 없다`() {
+        assertTrue(HomeHubRelay.headers("").isEmpty())
+        assertTrue(HomeHubRelay.headers("   ").isEmpty())
+    }
+
+    @Test
+    fun `키에 섞인 줄바꿈은 헤더를 쪼개지 못한다`() {
+        // 잘못 붙여넣은 값이 헤더를 둘로 만들면 엉뚱한 헤더가 서버에 닿는다.
+        assertEquals("abc", HomeHubRelay.headerValue("ab\r\nc"))
+        assertEquals("abcdef", HomeHubRelay.headerValue("abc\u0000def"))
+        assertFalse(HomeHubRelay.headers("a\r\nX-Evil: 1").containsKey("X-Evil: 1"))
+        assertEquals(HomeHubRelay.HEADER_LIMIT, HomeHubRelay.headerValue("a".repeat(2000)).length)
+    }
 }

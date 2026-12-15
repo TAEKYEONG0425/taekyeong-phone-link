@@ -46,7 +46,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import java.util.Locale
 
 /**
  * 링콩 v4.4.2 — 워크스페이스 **방 들어가기**.
@@ -287,6 +286,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnHomehubTest: Button
     private lateinit var btnHomehubSave: Button
     private lateinit var btnHomehubAuthReset: Button
+
+    /** LG TV 직접 제어 칸 (v4.7.4) — 주소·MAC. 페어링 키는 화면에 그리지 않는다. */
+    private lateinit var etLgTvHost: EditText
+    private lateinit var etLgTvMac: EditText
+    private lateinit var tvLgTvStatus: TextView
 
     private lateinit var tabHomehub: TextView
     private lateinit var tabWorkspace: TextView
@@ -658,6 +662,9 @@ class MainActivity : AppCompatActivity() {
         btnHomehubTest = findViewById(R.id.btnHomehubTest)
         btnHomehubSave = findViewById(R.id.btnHomehubSave)
         btnHomehubAuthReset = findViewById(R.id.btnHomehubAuthReset)
+        etLgTvHost = findViewById(R.id.etLgTvHost)
+        etLgTvMac = findViewById(R.id.etLgTvMac)
+        tvLgTvStatus = findViewById(R.id.tvLgTvStatus)
     }
 
     private fun wireTopBar() {
@@ -917,7 +924,7 @@ class MainActivity : AppCompatActivity() {
         s.javaScriptCanOpenWindowsAutomatically = false
         s.setSupportMultipleWindows(false)
         try {
-            s.userAgentString = s.userAgentString + " Linkong/" + HomehubVoice.VERSION
+            s.userAgentString = s.userAgentString + " " + LinkongVersion.UA
         } catch (t: Throwable) {
             CrashCatcher.note(this, "User-Agent", t)
         }
@@ -1273,15 +1280,20 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * 웹이 시킨 글을 말한다 (v4.7.4).
+     *
+     * [KoreanSpeech] 가 별표·이모지·URL 을 지우고 문장 단위로 나눠, 기기 기본
+     * 한국어 음성으로 차례로 읽는다 — 유료 API 없이, 쉼이 있는 자연스러운 응답.
+     */
     private fun utterWeb(line: String) {
         pendingWebSpeech = null
         val t = webTts
+        if (t == null) return
         try {
-            if (t == null || t.speak(line, TextToSpeech.QUEUE_FLUSH, null, WEB_UTTERANCE) != TextToSpeech.SUCCESS) {
-                // 말을 못 걸었으면 다음에 다시 만들지 않는다(상태는 그대로).
-            }
-        } catch (t: Throwable) {
-            CrashCatcher.note(this, "웹 음성 응답", t)
+            KoreanTts.speak(t, line, WEB_UTTERANCE)
+        } catch (e: Throwable) {
+            CrashCatcher.note(this, "웹 음성 응답", e)
         }
     }
 
@@ -1299,12 +1311,13 @@ class MainActivity : AppCompatActivity() {
                     return@TextToSpeech
                 }
                 val t = webTts
-                val lang = try {
-                    t?.setLanguage(Locale.KOREA)
+                // 기기 기본 한국어 음성(오프라인 우선)으로 — 유료 API 없이(v4.7.4).
+                val ready = try {
+                    t != null && KoreanTts.configure(t)
                 } catch (e: Throwable) {
-                    null
+                    false
                 }
-                if (t == null || lang == TextToSpeech.LANG_MISSING_DATA || lang == TextToSpeech.LANG_NOT_SUPPORTED) {
+                if (t == null || !ready) {
                     webTtsState = 3
                     pendingWebSpeech = null
                     return@TextToSpeech
@@ -1880,6 +1893,10 @@ class MainActivity : AppCompatActivity() {
             }
             swHomehubRelay.isChecked = Prefs.homehubRelayOn(this)
             tvHomehubStatus.text = homehubStatusText()
+            // LG TV — 주소·MAC 은 좌표라 그대로 보여 주고, 페어링 키는 저장 여부만.
+            etLgTvHost.setText(Prefs.lgTvHost(this))
+            etLgTvMac.setText(Prefs.lgTvMac(this))
+            tvLgTvStatus.text = LgTvControl.statusText(this)
         } catch (t: Throwable) {
             CrashCatcher.note(this, "설정값 채우기", t)
         } finally {
@@ -2160,6 +2177,14 @@ class MainActivity : AppCompatActivity() {
         val typedKey = etHomehubKey.text?.toString().orEmpty().trim()
         val raw = etHomehubUrl.text?.toString().orEmpty().trim()
         val web = etHomehubWeb.text?.toString().orEmpty().trim()
+        val tvHost = etLgTvHost.text?.toString().orEmpty().trim()
+        val tvMac = etLgTvMac.text?.toString().orEmpty().trim()
+        // LG TV 는 집 안 주소만 받는다 — 공개 주소로 매직 패킷을 쏘면 집 밖의 TV 가
+        // 깨어날 수 있고, webOS 는 인증이 약하다(v4.7.4).
+        LgTvLan.settingsProblem(tvHost, tvMac)?.let {
+            Toast.makeText(this, it, Toast.LENGTH_LONG).show()
+            return
+        }
         val base = HomeHubRelay.normalizeUrl(raw)
         if (base.isNotEmpty()) {
             val problem = HomeHubRelay.urlProblem(base)
@@ -2181,6 +2206,12 @@ class MainActivity : AppCompatActivity() {
         }
         Prefs.setHomehubUrl(this, base)
         if (web.isNotEmpty()) Prefs.setHomehubWebUrl(this, web)
+        // TV 주소·MAC 은 지운 값도 그대로 반영한다(빈 값 = 그 기능만 끔).
+        val oldHost = Prefs.lgTvHost(this)
+        Prefs.setLgTvHost(this, tvHost)
+        Prefs.setLgTvMac(this, tvMac)
+        // 주소가 바뀌면 예전 TV 의 페어링 키는 쓸모가 없다 — 새 TV 에서 다시 허용받는다.
+        if (oldHost.isNotEmpty() && Prefs.lgTvHost(this) != oldHost) Prefs.clearLgTvClientKey(this)
         loadPrefs()
         refresh()
         // 홈허브 탭 주소가 바뀌었으면 그 화면을 새 주소로 다시 연다.

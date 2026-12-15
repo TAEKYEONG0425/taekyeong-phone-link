@@ -192,7 +192,20 @@ object HomeHubRelayClient {
                         note(svc, "⛔ 홈허브 · " + refusal)
                         false to refusal
                     } else {
-                        execute(ctx, svc, command)
+                        // LG TV 는 앱을 누르지 않고 집 LAN 에서 직접 처리한다(v4.7.4).
+                        // 설정이 없거나 TV 명령이 아니면 null — 예전 길로 넘어간다.
+                        val lan = try {
+                            LgTvControl.handle(ctx, command)
+                        } catch (t: Throwable) {
+                            CrashCatcher.noteGlobal("LG TV 제어", t)
+                            null
+                        }
+                        if (lan != null) {
+                            note(svc, (if (lan.first) "\uD83D\uDCFA " else "⚠️ ") + oneLine(lan.second, 70))
+                            lan
+                        } else {
+                            execute(ctx, svc, command)
+                        }
                     }
                 }
             }
@@ -394,7 +407,11 @@ object HomeHubRelayClient {
             connection.useCaches = false
             connection.instanceFollowRedirects = false
             connection.setRequestProperty("Accept", "application/json")
-            connection.setRequestProperty(HomeHubRelay.HEADER_KEY, key)
+            // 릴레이 키는 HomeHubRelay.headers 한 곳에서 만든다 — 모든 요청이 같은
+            // 헤더로 나가고, 줄바꿈이 섞인 값도 헤더를 쪼개지 못한다(v4.7.4).
+            for ((name, value) in HomeHubRelay.headers(key)) {
+                connection.setRequestProperty(name, value)
+            }
             connection.setRequestProperty("User-Agent", "Linkong-HomeHubRelay")
             if (body != null) {
                 connection.doOutput = true

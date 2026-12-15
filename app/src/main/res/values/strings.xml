@@ -28,6 +28,8 @@
     <string name="homehub_web_hint">홈허브 탭 주소 (https://home.168-110-12-217.sslip.io)</string>
     <string name="homehub_url_hint">릴레이 주소 (https://… 또는 http://192.168.0.7:8787)</string>
     <string name="homehub_key_hint">릴레이 키 (HOMEHUB_RELAY_KEY)</string>
+    <string name="lg_tv_host_hint">LG TV 주소 (예: 192.168.0.20)</string>
+    <string name="lg_tv_mac_hint">LG TV MAC (전원 켜기용, 예: AA:BB:CC:DD:EE:FF)</string>
 
     <!-- 홈 화면 위젯 -->
     <string name="widget_label">링콩 위젯</string>

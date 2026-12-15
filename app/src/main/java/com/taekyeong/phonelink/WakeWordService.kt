@@ -22,11 +22,9 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
 import android.media.ToneGenerator
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
-import java.util.Locale
 
 /**
  * 「링콩아」 호출어 대기 — 포그라운드 서비스(`microphone`).
@@ -195,6 +193,12 @@ class WakeWordService : Service() {
 
     /** 응답이 끝나면 할 일(명령 듣기 시작). null이면 기다리는 응답이 없다. */
     private var replyDone: (() -> Unit)? = null
+
+    /**
+     * 이번 응답의 **마지막 조각** utteranceId (v4.7.4). 응답을 문장 단위로 나눠
+     * 말하므로, 콜백의 id 가 이것과 같을 때만 "말이 끝났다"로 본다.
+     */
+    private var replyUtterance: String? = null
 
     private val replyTimeout = Runnable { finishReply() }
 
@@ -761,16 +765,28 @@ class WakeWordService : Service() {
         }
     }
 
+    /**
+     * 응답을 말한다 (v4.7.4).
+     *
+     * 글은 [KoreanSpeech] 가 다듬고 문장 단위로 나뉘어 차례로 나간다 — 기기 기본
+     * 한국어 음성의 속도 그대로, 쉼이 생겨 자연스럽다. 마지막 조각의 id 를 기억해
+     * 두고 그 조각이 끝났을 때만 [finishReply] 로 넘어간다.
+     */
     private fun utter(text: String) {
         pendingReply = null
         val t = tts
-        val started = try {
-            t != null && t.speak(text, TextToSpeech.QUEUE_FLUSH, null, REPLY_UTTERANCE) ==
-                TextToSpeech.SUCCESS
-        } catch (e: Throwable) {
-            false
+        val last = if (t == null) {
+            null
+        } else {
+            try {
+                KoreanTts.speak(t, text, REPLY_UTTERANCE)
+            } catch (e: Throwable) {
+                CrashCatcher.note(this, "음성 응답 말하기", e)
+                null
+            }
         }
-        if (!started) finishReply()
+        replyUtterance = last
+        if (last == null) finishReply()
     }
 
     private fun startTts() {
@@ -795,39 +811,22 @@ class WakeWordService : Service() {
             return
         }
         val t = tts
-        val lang = try {
-            t?.setLanguage(Locale.KOREA)
+        // 기기 기본 한국어 음성(오프라인 우선)으로 맞춘다 — 유료 API 없이(v4.7.4).
+        val ready = try {
+            t != null && KoreanTts.configure(t)
         } catch (e: Throwable) {
-            null
+            false
         }
-        if (t == null || lang == TextToSpeech.LANG_MISSING_DATA || lang == TextToSpeech.LANG_NOT_SUPPORTED) {
+        if (t == null || !ready) {
             ttsState = TTS_BROKEN
             finishReply()
             return
         }
-        t.setOnUtteranceProgressListener(ttsListener)
+        t.setOnUtteranceProgressListener(
+            KoreanTts.listener({ main.post { finishReply() } }, { replyUtterance })
+        )
         ttsState = TTS_READY
         pendingReply?.let { utter(it) }
-    }
-
-    private val ttsListener = object : UtteranceProgressListener() {
-        override fun onStart(utteranceId: String?) {}
-
-        override fun onDone(utteranceId: String?) {
-            if (utteranceId != REPLY_UTTERANCE) return
-            main.post { finishReply() }
-        }
-
-        @Deprecated("TTS 엔진의 옛 콜백") // 인터페이스가 요구한다 — onError(id, code)와 함께 온다.
-        override fun onError(utteranceId: String?) {
-            if (utteranceId != REPLY_UTTERANCE) return
-            main.post { finishReply() }
-        }
-
-        override fun onError(utteranceId: String?, errorCode: Int) {
-            if (utteranceId != REPLY_UTTERANCE) return
-            main.post { finishReply() }
-        }
     }
 
     /** 기다리던 응답을 끝내고 다음 할 일(명령 듣기)로 넘어간다 — 두 번 불러도 한 번만. */
@@ -844,6 +843,7 @@ class WakeWordService : Service() {
         main.removeCallbacks(replyTimeout)
         pendingReply = null
         replyDone = null
+        replyUtterance = null
         ttsState = TTS_NONE
         val t = tts
         tts = null

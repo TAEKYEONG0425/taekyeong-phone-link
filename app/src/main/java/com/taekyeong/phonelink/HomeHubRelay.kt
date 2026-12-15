@@ -208,6 +208,32 @@ object HomeHubRelay {
 
     fun resultUrl(base: String): String = base.trimEnd('/') + PATH_RESULT
 
+    // --------------------------------------------------------------- 헤더
+
+    /**
+     * 홈허브로 보내는 **인증 헤더** (v4.7.4).
+     *
+     * 릴레이 키는 홈허브의 `HOMEHUB_RELAY_KEY` 와 같은 값이고, 홈허브는
+     * `X-Homehub-Key`(또는 `Authorization: Bearer`)를 본다. 요청을 만드는 곳이
+     * 하나가 아니어서(폴링·결과·연결 확인) 헤더를 손으로 적으면 한 곳만 빠져도
+     * 401 이 된다 — 여기서 한 번만 만든다.
+     *
+     * 키는 폰에만 있고 로그·결과 본문·오류 문구에 절대 넣지 않는다. 줄바꿈·제어
+     * 문자는 지운다 — 다른 데서 잘못 붙여넣은 값이 헤더를 둘로 쪼개지 못하게.
+     */
+    fun headers(key: String): Map<String, String> {
+        val safe = headerValue(key)
+        if (safe.isEmpty()) return emptyMap()
+        return mapOf(HEADER_KEY to safe)
+    }
+
+    /** 헤더에 넣을 수 있는 값으로 — 앞뒤 공백 제거, CR/LF·제어 문자 삭제, 길이 제한. */
+    fun headerValue(raw: String): String =
+        raw.filter { it.code in 0x21..0x7E }.trim().take(HEADER_LIMIT)
+
+    /** 헤더 값 길이 한도(서버가 받는 키는 200자 남짓). */
+    const val HEADER_LIMIT = 512
+
     // --------------------------------------------------------------- 파싱
 
     /**
@@ -359,7 +385,13 @@ object HomeHubRelay {
     private val APP_PACKAGES = mapOf(
         "thinq" to "com.lgeha.nuts",
         "lg_thinq" to "com.lgeha.nuts",
-        "thinq_relay" to "com.lgeha.nuts"
+        "thinq_relay" to "com.lgeha.nuts",
+        // v4.7.4: TV 를 가리키는 이름. 집 LAN 설정이 없는 폰에서는 이 패키지를 열어
+        // 예전처럼 화면에서 처리하고, 설정이 있으면 LgTvControl 이 먼저 직접 처리한다.
+        "tv" to "com.lgeha.nuts",
+        "lg_tv" to "com.lgeha.nuts",
+        "lgtv" to "com.lgeha.nuts",
+        "living_tv" to "com.lgeha.nuts"
     )
 
     /**
@@ -519,7 +551,12 @@ object HomeHubRelay {
         // LG ThinQ (가전: TV·조명·난방). 홈허브는 이 셋 중 아무 이름으로 보낸다.
         "thinq" to "LG ThinQ",
         "lg_thinq" to "LG ThinQ",
-        "thinq_relay" to "LG ThinQ"
+        "thinq_relay" to "LG ThinQ",
+        // v4.7.4: TV 이름도 같은 앱을 연다(LAN 설정이 없을 때의 길).
+        "tv" to "LG ThinQ",
+        "lg_tv" to "LG ThinQ",
+        "lgtv" to "LG ThinQ",
+        "living_tv" to "LG ThinQ"
     )
 
     // --------------------------------------------------------- 처리한 명령 기억

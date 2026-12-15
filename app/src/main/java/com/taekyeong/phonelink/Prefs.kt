@@ -518,6 +518,40 @@ object Prefs {
     fun setHomehubRelayStatus(c: Context, v: String) =
         sp(c).edit().putString("homehub_relay_status", v.take(200)).apply()
 
+    // ------------------------------------------- LG TV (v4.7.4)
+
+    /**
+     * 집 LAN 의 LG TV. 릴레이가 `wol`·`ssap` 명령을 앱 누르기 대신 직접 처리할 때 쓴다.
+     * 주소는 `192.168.0.20` 처럼 적고(집 안 주소만), MAC 은 전원 켜기(WOL)에만 쓴다.
+     * TV 가 준 페어링 키([lgTvClientKey])도 폰에만 둔다 — 화면에는 저장 여부만 보인다.
+     */
+    fun lgTvHost(c: Context): String = sp(c).getString("lg_tv_host", "")?.trim().orEmpty()
+
+    fun setLgTvHost(c: Context, v: String) = sp(c).edit()
+        .putString("lg_tv_host", LgTvLan.endpoint(v)?.host.orEmpty())
+        .apply()
+
+    fun lgTvMac(c: Context): String = sp(c).getString("lg_tv_mac", "")?.trim().orEmpty()
+
+    fun setLgTvMac(c: Context, v: String) = sp(c).edit()
+        .putString("lg_tv_mac", LgTvLan.normalizeMac(v).orEmpty())
+        .apply()
+
+    /** TV 가 처음 페어링에서 준 `client-key`. */
+    fun lgTvClientKey(c: Context): String =
+        sp(c).getString("lg_tv_client_key", "")?.trim().orEmpty()
+
+    fun setLgTvClientKey(c: Context, v: String) =
+        sp(c).edit().putString("lg_tv_client_key", v.trim()).apply()
+
+    fun clearLgTvClientKey(c: Context) = sp(c).edit().remove("lg_tv_client_key").apply()
+
+    /** TV 직접 제어 스위치. 꺼 두면 예전처럼 ThinQ 앱을 눌러 처리한다. */
+    fun lgTvLanOn(c: Context): Boolean = sp(c).getBoolean("lg_tv_lan_on", true)
+
+    fun setLgTvLanOn(c: Context, v: Boolean) =
+        sp(c).edit().putBoolean("lg_tv_lan_on", v).apply()
+
     // ------------------------------------------- 홈허브 로그인 (v4.4.4)
 
     /**
