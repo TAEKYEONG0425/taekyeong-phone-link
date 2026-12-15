@@ -1,0 +1,257 @@
+package com.taekyeong.phonelink
+
+import android.app.Activity
+import android.app.Dialog
+import android.widget.*
+import android.view.*
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.Executors
+import java.time.*
+import java.time.format.DateTimeFormatter
+
+internal class StockSheet(a:Activity,private var data:GemsDeskData,private val id:String,private val name:String):GemsDeskUi(a) {
+    private val pool=Executors.newFixedThreadPool(4)
+    private val screen=Dialog(a,android.R.style.Theme_Material_Light_NoActionBar)
+    private val chart=GemsCandles(a)
+    private val book=column()
+    private val facts=column()
+    private val trend=column()
+    private val title=column()
+    private val controls=column()
+    private val tape=column()
+    private val streams=ArrayDeque<String>()
+    private var lastTick=""
+    private var period="일"
+    private var generation=0
+    private var pending=false
+    @Volatile private var stopped=false
+    private lateinit var summary:TextView
+    private lateinit var detail:TextView
+    private lateinit var delay:TextView
+    private var current:Double?=null
+    private var bars=emptyList<MarketBar>()
+    private fun picks()=data.picks.filter{it.str("symbol")==this@StockSheet.id}.sortedByDescending{it.str("found_at")}
+    private fun plan()=picks().firstOrNull()?.optJSONObject("trade_plan")
+    private fun renderFacts(){
+        facts.removeAllViews()
+        val positions=data.positions.filter{it.str("symbol")==this@StockSheet.id}
+        val executions=data.executions.filter{it.str("symbol")==this@StockSheet.id}
+        val orders=data.orders.filter{it.str("symbol")==this@StockSheet.id}
+        val picks=picks()
+        val p=plan()
+        facts.section().apply{
+            txt("매매 계획",17,ink,true)
+            if(p==null)txt("확정된 가격 계획을 수신하지 못했어요.",13,sub)
+            else {
+                val lo=p.num("buy_low");val hi=p.num("buy_high")
+                txt("매수  "+lo.krw()+" – "+hi.krw(),18,teal,true)
+                txt("손절  "+p.num("stop").krw()+"     1차 목표  "+p.num("target").krw(),14,ink,true)
+                val price=current
+                if(price!=null && lo!=null && hi!=null)txt(when{
+                    price>hi->"상단보다 "+(price-hi).krw()+" 높음 · 추격 주의"
+                    price<lo->"하단보다 "+(lo-price).krw()+" 낮음"
+                    else->"표시 시세가 매수 구간 안에 있어요"
+                },13,blue,true)
+                val rule=picks.first().optJSONObject("plan_rules")
+                txt("유효 기한  "+rule.str("valid_until").clockLabel()+"   ·   "+picks.first().str("plan_status"),12,sub)
+                if(rule.num("first_percent")!=null)txt("첫 매수 "+rule.num("first_percent").fmt()+"%  ·  1차 익절 "+rule.num("first_profit_percent").fmt()+"%"+if(rule?.optBoolean("add_once_net_winner")==true)"  ·  순수익 중 1회 추가" else "",12,sub)
+            }
+            txt("표시용 가격 비교입니다. 실제 진입 여부는 PC에서 결정합니다.",12,sub)
+        }
+        facts.section().apply{
+            txt("보유와 체결",17,ink,true)
+            if(positions.isEmpty())txt("수신한 보유 기록 없음",13,sub)
+            for(v in positions)txt(v.num("quantity").fmt()+"주   ·   평단 "+v.num("average_price").krw()+"   ·   평가손익 "+v.num("unrealized_pnl").krw())
+            for(v in executions.take(30))txt(v.str("filled_at").clockLabel()+"   "+v.str("venue")+" "+v.str("side")+" "+v.num("quantity").fmt()+"주 @ "+v.num("price").krw(),13)
+            for(v in orders.take(15)){
+                txt(v.str("time")+"  "+v.str("side")+" "+v.str("state")+"   "+v.num("filled").fmt()+"/"+v.num("quantity").fmt()+"주",13,blue,true)
+                if(v.str("reason").isNotBlank())txt(v.str("reason"),13)
+            }
+            if(executions.isEmpty())txt("실제 체결가가 있는 거래만 차트에 표시해요.",12,sub)
+        }
+        if(picks.isEmpty())facts.section().txt("포착 · AI 분석 기록 미수신",14,sub)
+        picks.forEach{v->
+            facts.section().apply{
+                txt(if(v in data.live)"장중 포착" else "종가 포착",13,teal,true)
+                txt(v.hits()+"   ·   순위 점수 "+v.num("rank_score").fmt(1),16,ink,true)
+                txt(v.str("found_at").clockLabel()+"   "+v.str("market")+"  "+v.num("price").krw(),12,sub)
+                if(v.str("reason").isNotEmpty())txt(v.str("reason"))
+                v.num("trade_value")?.let{txt("거래대금 "+(it/1e8).fmt(2)+"억원",13,sub)}
+                v.list("hit_reasons").forEach { txt(it.str("label")+"   "+it.str("reason").replace("support_held","지지 유지").replace("prior_resistance_exists","이전 저항선 확인").replace("breakout_this_bar","현재 봉 돌파"),12,sub) }
+                txt(v.str("state")+"   "+v.num("score")?.let{"합의 "+it.fmt(1)+"점"}.orEmpty(),16,ink,true)
+                models(v)
+            }
+        }
+        facts.section().apply{
+            txt("관련 뉴스 · 공시",17,ink,true)
+            val items=data.news.filter{it.str("symbol")==this@StockSheet.id}
+            if(items.isEmpty())txt("최근 수신 기사에 관련 항목이 없어요.",13,sub)
+            for(n in items){
+                txt(n.str("classification")+"   "+n.str("initial_grade")+" → "+n.str("reviewed_grade")+"   "+n.str("published_at").clockLabel(),12,blue,true)
+                txt(n.str("title"),14,ink,true)
+                txt(n.str("source")+"   "+n.str("status"),12,sub)
+            }
+        }
+    }
+    private fun <T> task(fetch:()->T,draw:(T?)->Unit){
+        if(stopped)return
+        pool.execute{
+            val v=runCatching(fetch).getOrNull()
+            a.runOnUiThread{if(!stopped && screen.isShowing && !a.isDestroyed && !a.isFinishing)draw(v)}
+        }
+    }
+    private fun loadBars(reset:Boolean=false){
+        if(pending && !reset)return
+        pending=true
+        val key=++generation
+        val p=period
+        if(reset){bars=emptyList();chart.bind(p,bars,null,emptyList());detail.text="봉 조회 중"}
+        task({StockFeed.bars(id,p)}){result->
+            if(key!=generation)return@task
+            pending=false
+            if(result==null){detail.text=if(bars.isEmpty())"봉 조회 실패 · 다시 선택해 주세요" else "갱신 실패 · 직전 자료";return@task}
+            bars=result
+            chart.bind(p,bars,plan(),data.marks(id))
+            detail.text="네이버페이 증권   ·   "+p+(if(p.endsWith("분"))"봉" else "봉")+"   ·   "+bars.size+"개   ·   진행 중인 봉 포함"
+        }
+    }
+    private fun tabs(){
+        controls.removeAllViews()
+        val row=controls.row()
+        StockFeed.windows.forEach{p->
+            row.action(p.removeSuffix("분"),period==p){period=p;tabs();loadBars(true)}.apply{textSize=12f;setPadding(0,0,0,0)}
+        }
+    }
+    private fun updateQuote(){
+        task({StockFeed.basic(id)}){q->
+            if(q==null){current=null;delay.text="현재가 갱신 실패 · 직전 시세"; renderFacts();return@task}
+            val stamp=q.str("localTradedAt")
+            current=q.num("closePrice")
+            title.removeAllViews()
+            title.txt(q.str("stockName")+"   "+id+"   ·   "+q.str("stockExchangeName"),15,mint,true)
+            title.txt(current.krw()+"    "+q.str("fluctuationsRatio")+"%",25,white,true)
+            val other=q.optJSONObject("overMarketPriceInfo")
+            if(other.num("overPrice")!=null)title.txt("NXT   "+other.num("overPrice").krw()+"    "+other.str("localTradedAt").clockLabel(),12,mint)
+            delay.text="KRX   "+stamp.clockLabel()+"   ·   "+q.str("marketStatus")+"   ·   "+q.str("delayTimeName").ifBlank{"지연 가능"}
+            if(stamp!=lastTick && stamp.isNotEmpty()){
+                lastTick=stamp;streams.addFirst(stamp.clockLabel()+"      "+current.krw()+"     "+q.str("fluctuationsRatio")+"%")
+                if(streams.size>5)streams.removeLast()
+                tape.removeAllViews();streams.forEach{tape.txt(it,12,sub)}
+            }
+            renderFacts()
+        }
+        task({JSONObject(StockFeed.read(StockFeed.mobile+"/stock/"+id+"/askingPrice"))}){v->
+            book.removeAllViews()
+            book.txt("매도 잔량          호가          매수 잔량",13,ink,true)
+            if(v==null){book.txt("호가 미수신",13,sub);return@task}
+            for(side in listOf("sellInfo","buyInfos")){
+                for(line in v.list(side).take(5)){
+                    val sell=side=="sellInfo"
+                    val col=if(sell)blue else red
+                    val qty=line.num("count").fmt()
+                    val row=book.row()
+                    for(s in listOf(if(sell)qty else "",line.num("price").fmt(),if(sell)"" else qty)){
+                        row.txt(s,13,col,true).apply{gravity=Gravity.CENTER;layoutParams=LinearLayout.LayoutParams(0,-2,1f)}
+                    }
+                }
+            }
+            book.txt("조회  "+LocalTime.now(seoul).format(DateTimeFormatter.ofPattern("HH:mm:ss"))+"   ·   제공처 기준 5호가",12,sub)
+        }
+    }
+    @Volatile private var socket:javax.net.ssl.HttpsURLConnection?=null
+    @Volatile private var visibleFeed=false
+    private fun stream(){
+        val key=GemsApi.token(a)
+        if(key.isBlank() || !visibleFeed || stopped || socket!=null)return
+        Bg.start("gems-live-stock"){
+            runCatching{
+                val c=GemsPrivate.connect(GemsApi.base(a),"/quotes/"+id,key)
+                socket=c
+                try{
+                    require(c.responseCode==200 && c.contentType?.startsWith("text/event-stream")==true)
+                    c.inputStream.bufferedReader().use{reader->
+                        while(visibleFeed && !stopped){
+                            val line=reader.readLine()?:break
+                            if(!line.startsWith("data: ") || line.length>4096)continue
+                            val values=JSONArray(line.removePrefix("data: ")).objects().filter{it.str("code")==id}
+                            a.runOnUiThread{
+                                if(visibleFeed && !stopped){
+                                    latest=values
+                                    displayStream()
+                                }
+                            }
+                        }
+                    }
+                }finally{c.disconnect();socket=null}
+            }
+            a.runOnUiThread{if(!stopped && visibleFeed)streamRow.postDelayed({stream()},12000)}
+        }
+    }
+    private var latest=listOf<JSONObject>()
+    private val streamRow=column()
+    private fun displayStream(){
+        streamRow.removeAllViews()
+        val fresh=latest.filter{row->row.str("trade").kst()?.let{Duration.between(it,LocalDateTime.now(seoul)).seconds in 0..15}==true}
+        if(fresh.isEmpty())streamRow.txt(if(GemsApi.configured(a))"키움 체결 표본 대기 · PC 구독 종목만" else "키움 체결 스트림 미연결 · PC 조회 설정 필요",11,sub)
+        for(r in fresh)streamRow.txt(r.str("venue")+"  "+r.str("trade").clockLabel()+"  "+r.num("price").krw()+"  누적 "+r.num("volume").fmt()+"주",12,teal,true)
+    }
+    private var loop=0
+    private val pulse=object:Runnable{
+        override fun run(){
+            if(stopped || !screen.isShowing)return
+            if(screen.window?.decorView?.hasWindowFocus()==true && a.lifecycleOK()){
+                displayStream()
+                if(pool is java.util.concurrent.ThreadPoolExecutor && pool.queue.isEmpty() && pool.activeCount==0){
+                    updateQuote()
+                    if(loop%3==0 && period.endsWith("분") || loop%8==0) loadBars()
+                    if(loop%3==0 && GemsRelay.configured(a) && Prefs.gemsSource(a)!=GemsJson.SOURCE_GATEWAY)task({GemsRelay.fetch(a).takeIf{it.ok}?.relay}){r->
+                        if(r!=null){data=GemsDeskData(r);renderFacts();chart.bind(period,bars,plan(),data.marks(id))}
+                    }
+                    loop++
+                }
+            }
+            title.postDelayed(this,8000)
+        }
+    }
+    private fun Activity.lifecycleOK()=!isFinishing && !isDestroyed
+    fun show(){
+        if(!StockFeed.code.matches(id))return
+        val wrap=column()
+        wrap.setPadding(dp(13),dp(6),dp(13),dp(28));wrap.setBackgroundColor(white)
+        val top=wrap.row()
+        top.action("‹  돌아가기"){screen.dismiss()}
+        top.action("시세 갱신",true){if(pool is java.util.concurrent.ThreadPoolExecutor && pool.activeCount==0){updateQuote();loadBars()}}
+        wrap.section(ink).apply{
+            title.txt(name+"  "+id+"   ·   조회 중",16,white,true)
+            addView(title);delay=txt("네이버페이 증권",12,0xffbdcde5.toInt())
+            addView(controls);tabs()
+            detail=txt("차트",11,white)
+            summary=txt("",11,white)
+            chart.describe={summary.text=it}
+            chart.contentDescription="봉을 터치해 시가 고가 저가 종가 거래량과 해당 기록 확인"
+            addView(chart,LinearLayout.LayoutParams(-1,dp(256)))
+            txt("주황 MA5    보라 MA20    민트 매수 구간",11,white)
+            txt("B 매수   S 매도   N 뉴스   ! 포착   ·   봉을 터치하세요",11,white)
+            row().apply{action("‹ 이전"){chart.move(1)};action("확대"){chart.zoom(-12)};action("축소"){chart.zoom(12)};action("최근 ›"){chart.move(-1)}}
+        }
+        wrap.addView(streamRow);displayStream()
+        wrap.addView(facts);renderFacts()
+        wrap.section().apply{addView(book);txt("현재가 변화  ·  화면 열림 중 8초 간격",13,ink,true);addView(tape)}
+        wrap.section().apply{txt("투자자별 순매수  ·  주",15,ink,true);addView(trend)}
+        screen.setContentView(ScrollView(a).apply{addView(wrap)})
+        screen.window?.statusBarColor=ink
+        screen.setOnDismissListener{stopped=true;visibleFeed=false;socket?.disconnect();title.removeCallbacks(pulse);pool.shutdownNow()}
+        screen.show()
+        screen.window?.decorView?.viewTreeObserver?.addOnWindowFocusChangeListener{focused->
+            visibleFeed=focused
+            if(focused)stream() else socket?.disconnect()
+        }
+        updateQuote();loadBars(true)
+        task({JSONArray(StockFeed.read(StockFeed.mobile+"/stock/"+id+"/trend?pageSize=5&page=1")).objects()}){rows->
+            if(rows.isNullOrEmpty())trend.txt("수급 자료 미수신",13,sub)
+            rows?.forEach{trend.txt(it.str("bizdate")+"    외국인 "+it.str("foreignerPureBuyQuant")+"    기관 "+it.str("organPureBuyQuant"),12)}
+        }
+        title.postDelayed(pulse,8000)
+    }
+}

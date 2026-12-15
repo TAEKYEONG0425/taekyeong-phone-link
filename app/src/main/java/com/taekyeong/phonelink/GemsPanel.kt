@@ -382,6 +382,17 @@ class GemsPanel(private val host: GemsHost) {
         // 메뉴 막대가 터져도 아래 카드는 그린다.
         guard(activity, "GEMS 메뉴") { renderNav(activity) }
         markets.detach()
+        val workspace=GemsHome(activity,box,GemsDeskData(snapshot?.relay)){menu=it;render(activity)}
+        guard(activity,"GEMS 대시보드"){
+            when(menu){
+                MENU_SYSTEM -> if(snapshot?.relay!=null)workspace.overview() else workspace.search()
+                MENU_MARKET,MENU_INTRADAY,MENU_CANDIDATES -> workspace.search()
+                MENU_PERFORMANCE -> workspace.scores()
+                MENU_ACCOUNT -> {workspace.search();workspace.portfolio()}
+                MENU_JOURNAL -> workspace.journal()
+                MENU_NEWS -> if(snapshot?.relay!=null)workspace.news()
+            }
+        }
         if (menu == MENU_MARKET || (menu == MENU_SYSTEM && box.isShown)) {
             guard(activity, "시장 차트") {
                 markets.mount(activity, box, menu == MENU_SYSTEM) {
@@ -390,7 +401,8 @@ class GemsPanel(private val host: GemsHost) {
                 }
             }
             if (menu == MENU_MARKET) {
-                view.text = "네이버페이 증권  ·  일별 지수와 원화 환율  ·  조회 전용"
+                guard(activity,"시장 동향"){GemsBreadth(activity).mount(box)}
+                view.text = "네이버페이 증권 · Yahoo Finance  |  지연 가능"
                 view.setTextColor(color(activity, R.color.text_dim))
                 return
             }
@@ -420,7 +432,7 @@ class GemsPanel(private val host: GemsHost) {
             MENU_SEARCHERS -> guard(activity, "검색기 관리") { renderSearchers(activity, data) }
             MENU_ACCOUNT -> guard(activity, "계좌·체결") { renderAccount(activity, data) }
             MENU_CONNECTIONS -> guard(activity, "연결 상태") { renderConnections(activity, data) }
-            MENU_NEWS -> guard(activity, "뉴스·공시") { renderNews(activity, data) }
+            MENU_NEWS -> if(data.relay==null) guard(activity, "뉴스·공시") { renderNews(activity, data) }
             MENU_SETTINGS -> guard(activity, "운용 설정") { renderSettings(activity, data) }
             else -> guard(activity, "운용 현황") { renderOverview(activity, data) }
         }
@@ -507,11 +519,29 @@ class GemsPanel(private val host: GemsHost) {
      * 메뉴 탐색 — 위에 **대분류 3탭**(모니터링 / 투자 기록 / 관리), 아래에 그 묶음의
      * 하위 메뉴를 가로로 넘긴다. 좁은 칩을 열두 개 늘어놓지 않아 찾기 쉽고, 터치 영역도 넓다.
      */
+    private val groups5 = linkedMapOf(
+        "홈" to listOf(MENU_SYSTEM,MENU_MARKET),
+        "검색" to listOf(MENU_INTRADAY,MENU_CANDIDATES,MENU_HISTORY,MENU_NEWS),
+        "매매" to listOf(MENU_ACCOUNT,MENU_JOURNAL),
+        "분석" to listOf(MENU_PERFORMANCE),
+        "관리" to listOf(MENU_SEARCHERS,MENU_CONNECTIONS,MENU_SETTINGS)
+    )
+    private val ticker=object:Runnable{
+        override fun run(){
+            val a=lastActivity ?: return
+            val container=body ?: return
+            if(!container.isAttachedToWindow || a.isFinishing || a.isDestroyed)return
+            if(container.isShown && a.hasWindowFocus() && a.currentFocus !is android.widget.EditText && menu in listOf(MENU_SYSTEM,MENU_INTRADAY,MENU_CANDIDATES,MENU_ACCOUNT,MENU_CONNECTIONS) && !loading)refresh(a)
+            container.postDelayed(this,15000)
+        }
+    }
     private fun renderNav(activity: Activity) {
-        val current = groupOf(menu)
+        val current = groups5.entries.firstOrNull{menu in it.value}?.key ?: "홈"
+        body?.removeCallbacks(ticker)
+        body?.postDelayed(ticker,15000)
         groupRow?.let { row ->
             row.removeAllViews()
-            for (group in GROUPS) {
+            for (group in groups5.keys) {
                 val on = group == current
                 val tab = TextView(activity).apply {
                     text = group
@@ -523,10 +553,10 @@ class GemsPanel(private val host: GemsHost) {
                     isClickable = true
                     minHeight = dp(activity, 40)
                     gravity = Gravity.CENTER
-                    setPadding(dp(activity, 14), dp(activity, 10), dp(activity, 14), dp(activity, 10))
+                    setPadding(0, dp(activity, 10), 0, dp(activity, 10))
                     setOnClickListener {
-                        val first = chipsOf(group).firstOrNull()?.key
-                        if (first != null && groupOf(menu) != group) {
+                        val first = groups5[group]?.firstOrNull()
+                        if (first != null && current != group) {
                             menu = first
                             render(activity)
                         }
@@ -539,7 +569,7 @@ class GemsPanel(private val host: GemsHost) {
         }
         val chips = navRow ?: return
         chips.removeAllViews()
-        for (item in chipsOf(current)) {
+        for (item in groups5[current].orEmpty().mapNotNull{ key-> ITEMS.find{it.key==key} ?: if(key==MENU_SETTINGS) Item(key,"운용 설정","",current,"") else null }) {
             val on = item.key == menu
             val chip = TextView(activity).apply {
                 text = item.label
@@ -578,7 +608,7 @@ class GemsPanel(private val host: GemsHost) {
             return
         }
 
-        val live = overview?.live
+        val live = overview?.live?.takeIf{data.relay==null || GemsDeskData(data.relay).fresh}
         val card = card(activity)
         card.addView(
             titleRow(
@@ -1087,13 +1117,17 @@ class GemsPanel(private val host: GemsHost) {
 
     private fun renderSettings(activity: Activity, data: Snapshot) {
         val box = body ?: return
+        with(GemsDeskUi(activity)){
+            box.action("운용 알림 · 시간별 요약 설정"){DeskAlerts.choose(activity)}
+            box.txt("감시 시작 후 오라클을 30초 간격으로 조회합니다. 데이터와 배터리를 사용하며 Android에서 감시를 중지할 수 있습니다.",12,sub)
+            box.action("PC 리모컨 열기  ·  긴급정지 및 설정",true){GemsRemote(activity).start()}
+        }
         box.addView(section(activity, "운용 설정", "주소·열쇠·넘길 방은 이 폰에만 저장합니다"))
         box.addView(settingsCard(activity))
         box.addView(
             note(
                 activity,
-                "이 앱은 GEMS 를 읽기만 합니다. 주문·긴급정지는 PC 화면에서 합니다(" +
-                    GemsControl.status(activity).label + ")."
+                "오라클은 조회 전용입니다. PC 제어에는 Tailscale과 별도 제어 토큰이 필요합니다."
             )
         )
         data.relay?.let { relay ->
@@ -1219,6 +1253,7 @@ class GemsPanel(private val host: GemsHost) {
             setTextColor(toneColor(activity, pctTone(stock.changePct)))
         })
         card.addView(priceRow)
+        with(GemsDeskUi(activity)){card.link(stock.symbol,stock.name.orEmpty(),GemsDeskData(snapshot?.relay))}
         MarketUi(activity).closes(card, stock.lastCloses)
 
         // 3) 포착 검색기 · 거래대금 · 순위
@@ -1857,6 +1892,10 @@ class GemsPanel(private val host: GemsHost) {
      * ⚙ 설정은 오른쪽 버튼이다. 사유는 아래 카드에 한 번 더 적는다.
      */
     private fun statusText(data: Snapshot): String {
+        if(data.relay?.ok==true){
+            val desk=GemsDeskData(data.relay)
+            return desk.state+"   ·   PC "+desk.status.str("pc_time").clockLabel()
+        }
         val connected = data.relay?.ok != false && data.errors.none {
             it.contains("열쇠") || it.contains("중계를 읽지 못") || it.contains("읽지 못했습니다")
         }

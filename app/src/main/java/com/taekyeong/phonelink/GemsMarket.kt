@@ -14,6 +14,7 @@ internal enum class Market(val label: String, private val code: String, val unit
     KOSDAQ("코스닥", "KOSDAQ"),
     SP500("S&P 500", ".INX"),
     NASDAQ("나스닥 종합", ".IXIC"),
+    K200("코스피 200", "KPI200"), DOW("다우존스",".DJI"), SOX("필라델피아 반도체",".SOX"), VIX("VIX",".VIX"), DXY("달러 인덱스",".DXY"),
     USD("미국 달러", "USD", "1 USD"),
     JPY("일본 엔", "JPY", "100 JPY"),
     EUR("유로", "EUR", "1 EUR"),
@@ -22,6 +23,7 @@ internal enum class Market(val label: String, private val code: String, val unit
     val fx get() = unit != "pt"
     private val usIndex get() = code.startsWith(".")
     private val endpoint get() = when {
+        this==DXY -> "https://api.stock.naver.com/marketindex/exchange/.DXY/prices"
         fx -> "https://api.stock.naver.com/marketindex/exchange/FX_" + code + "KRW/prices"
         usIndex -> "https://api.stock.naver.com/index/$code/price"
         else -> "https://m.stock.naver.com/api/index/$code/price"
