@@ -56,17 +56,20 @@ object GemsScanLog {
      */
     fun days(ctx: Context): DaysResult {
         val tried = ArrayList<String>()
+        var empty: DaysResult? = null
         for (base in bases(ctx)) {
             val res = GemsApi.getWith(ctx, base.first, base.second, RELAY_DAYS)
             if (res.ok) {
                 val list = GemsScan.days(res.body)
                 if (list.isNotEmpty()) return DaysResult(true, base.third, list, null)
-                tried.add(base.third + ": 날짜 없음")
+                // 서버가 살아 있고 "아직 보관한 날짜가 없다"고 답한 경우 — 실패가 아니라 빈 목록이다.
+                if (empty == null) empty = DaysResult(true, base.third, emptyList(), null)
+                tried.add(base.third + ": 보관한 날짜 없음")
             } else {
                 tried.add(base.third + ": " + (res.error ?: "HTTP ${res.code}"))
             }
         }
-        return DaysResult(false, VIA_NONE, emptyList(), tried.joinToString(" · "))
+        return empty ?: DaysResult(false, VIA_NONE, emptyList(), tried.joinToString(" · "))
     }
 
     /**

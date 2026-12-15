@@ -168,6 +168,8 @@ class GemsPanel(private val host: GemsHost) {
     private var lastActivity: Activity? = null
     /** v4.8.1 검색 이력 화면의 조회 조건(검색기·중복·종목·날짜) — 다시 그려도 남긴다. */
     private val scanState = GemsScanState()
+    /** 백그라운드에서 미리 만든 데스크 자료 — 화면이 zlib 을 메인 스레드에서 풀지 않게. */
+    private var deskData: GemsDeskData? = null
     /** 카드를 펼친 종목 — 접었다 폈다만 하고 화면을 다시 그리지 않는다. */
     private val expanded = LinkedHashSet<String>()
 
@@ -215,6 +217,13 @@ class GemsPanel(private val host: GemsHost) {
                     CrashCatcher.note(ctx, "GEMS 읽기", t)
                     empty(ctx, "읽지 못했습니다: " + (t.message ?: t.javaClass.simpleName))
                 }
+                // 무거운 데스크 자료(압축 해제·2,800행 JSON)는 **백그라운드에서** 미리 만든다.
+                val deskNext = try {
+                    next.relay?.let { GemsDeskData(it).also { d -> d.warm() } }
+                } catch (t: Throwable) {
+                    CrashCatcher.note(ctx, "GEMS 데스크 준비", t)
+                    null
+                }
                 loading = false
                 try {
                     Prefs.setGemsSyncAt(ctx, next.atMillis)
@@ -224,6 +233,7 @@ class GemsPanel(private val host: GemsHost) {
                 // 화면이 이미 닫혔으면 그리지 않는다 — 죽은 화면을 만지다 터지는 길을 막는다.
                 onUi(activity, "GEMS 화면 갱신") {
                     snapshot = next
+                    deskData = deskNext
                     if (menu != MENU_MARKET) render(activity)
                 }
             }
@@ -384,7 +394,7 @@ class GemsPanel(private val host: GemsHost) {
         // 메뉴 막대가 터져도 아래 카드는 그린다.
         guard(activity, "GEMS 메뉴") { renderNav(activity) }
         markets.detach()
-        val desk=GemsDeskData(snapshot?.relay)
+        val desk=deskData ?: GemsDeskData(snapshot?.relay)
         val workspace=GemsHome(activity,box,desk){menu=it;render(activity)}
         val scan=GemsScanUi(activity,box,desk,scanState){render(activity)}
         guard(activity,"GEMS 대시보드"){
@@ -433,7 +443,9 @@ class GemsPanel(private val host: GemsHost) {
         when (menu) {
             MENU_INTRADAY -> guard(activity, "장중 검색") { renderIntraday(activity, data) }
             MENU_CANDIDATES -> guard(activity, "종가 검색") { renderCandidates(activity, data) }
-            MENU_HISTORY -> guard(activity, "검색 기록") { renderSearchHistory(activity, data) }
+            // 오라클 중계면 검색 이력 화면(회차·누적·뉴스·AI 판단)이 같은 회차 기록을 이미 보여 준다 —
+            // 같은 줄을 두 번 그리지 않도록 예전 카드는 PC 게이트웨이 직접일 때만 쓴다.
+            MENU_HISTORY -> if (data.relay == null) guard(activity, "검색 기록") { renderSearchHistory(activity, data) }
             MENU_JOURNAL -> guard(activity, "매매일지") { renderJournal(activity, data) }
             MENU_PERFORMANCE -> guard(activity, "수익률 분석") { renderPerformance(activity, data) }
             MENU_SEARCHERS -> guard(activity, "검색기 관리") { renderSearchers(activity, data) }
