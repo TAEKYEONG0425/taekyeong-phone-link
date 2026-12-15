@@ -443,7 +443,9 @@ class GemsPanel(private val host: GemsHost) {
         when (menu) {
             MENU_INTRADAY -> guard(activity, "장중 검색") { renderIntraday(activity, data) }
             MENU_CANDIDATES -> guard(activity, "종가 검색") { renderCandidates(activity, data) }
-            MENU_HISTORY -> guard(activity, "검색 기록") { renderSearchHistory(activity, data) }
+            // 오라클 중계면 검색 이력 화면(회차·누적·뉴스·AI 판단)이 같은 회차 기록을 이미 보여 준다 —
+            // 같은 줄을 두 번 그리지 않도록 예전 카드는 PC 게이트웨이 직접일 때만 쓴다.
+            MENU_HISTORY -> if (data.relay == null) guard(activity, "검색 기록") { renderSearchHistory(activity, data) }
             MENU_JOURNAL -> guard(activity, "매매일지") { renderJournal(activity, data) }
             MENU_PERFORMANCE -> guard(activity, "수익률 분석") { renderPerformance(activity, data) }
             MENU_SEARCHERS -> guard(activity, "검색기 관리") { renderSearchers(activity, data) }
