@@ -10,6 +10,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <!-- 호출어 대기 중임을 알리는 상시 알림 (Android 13+) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- 호출어를 들었을 때의 짧은 진동 -->
     <uses-permission android:name="android.permission.VIBRATE" />
@@ -68,6 +70,7 @@
             </intent-filter>
         </activity>
 
+        <service android:name=".GemsAlertService" android:exported="false" android:foregroundServiceType="dataSync" />
         <service
             android:name=".PhoneLinkAccessibilityService"
             android:exported="true"
