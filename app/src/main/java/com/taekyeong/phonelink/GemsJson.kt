@@ -222,6 +222,9 @@ object GemsJson {
         return null
     }
 
+    /** 호기 번호 하나를 화면 말로 — `1` → `1호`, `12` → `12호`. */
+    fun unitLabel(value: Long): String = if (value in 1..99) "${value}호" else value.toString()
+
     /** 숫자 또는 숫자 문자열. JSON 의 1000000.0 도 정수로 반올림한다. */
     fun number(parent: JSONObject?, key: String): Long? {
         if (parent == null || !parent.has(key)) return null
@@ -875,7 +878,16 @@ object GemsJson {
         val accountAlias: String? = null,
         val reconciled: String? = null,
         val missing: List<String>,
-        val errors: List<String>
+        val errors: List<String>,
+        /**
+         * v4.8.1 검색 이력 — `searchers.closing_scan`(종가 전체 결과),
+         * `search_history.session`(장중 누적·뉴스·AI 판단), `system.system.live_scan`(지금 장중),
+         * `system.system.funnel`(전체 포착 ↔ 유료 분석 대상). 이전 PC 에서는 null 이다.
+         */
+        val closingScan: GemsScan.ClosingScan? = null,
+        val session: GemsScan.Session? = null,
+        val liveScan: GemsScan.LiveScan? = null,
+        val funnel: GemsScan.Funnel? = null
     )
 
     /**
@@ -1480,7 +1492,16 @@ object GemsJson {
             reconciled = text(accountNode, "reconciled")
                 ?: flag(accountNode, "reconciled")?.let { if (it) "RECONCILED" else "NOT_RECONCILED" },
             missing = missing.distinct(),
-            errors = emptyList()
+            errors = emptyList(),
+            // v4.8.1 검색 이력 — 블록이 없으면 error=BLOCK_MISSING 으로 남고 화면은 '이전 응답'으로 말한다.
+            closingScan = GemsScan.closingScan(sectionValue(searchersSection, "closing_scan")),
+            session = GemsScan.session(sectionValue(historySection, "session")),
+            liveScan = GemsScan.liveScan(
+                sectionValue(core, "live_scan") ?: sectionValue(system, "live_scan")
+            ),
+            funnel = GemsScan.funnel(
+                sectionObject(core, "funnel") ?: sectionObject(system, "funnel")
+            )
         )
     }
 

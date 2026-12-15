@@ -40,6 +40,20 @@ AI는 **Gemini API 직결**(`generativelanguage.googleapis.com`)로 동작하며
 - **무료 한국어 음성 (v4.7.4)**: 기기에 이미 있는 안드로이드 기본 한국어 TTS(오프라인 음성 우선)로 말한다 — 유료 API도 새 의존성도 없다. 응답 글의 별표·백틱·목록 기호·이모지·URL은 지우고 문장 단위로 나눠 차례로 읽어 쉼이 생긴다(호출어 응답·`LinkongVoice.speak` 둘 다 같은 규칙)
 - **버전 한 곳 (v4.7.4)**: User-Agent `Linkong/4.7.4 (Android)`를 `LinkongVersion` 한 값에서 만든다 — 네 파일에 흩어져 있던 버전 문자열이 어긋나지 않는다
 - 시스템 프롬프트: `app/src/main/assets/ai_guide.txt`
+- **GEMS 검색 이력 (v4.8.1)**: `searchers.closing_scan`(종가 검색 **전체** 결과·검색기별 중복·제외 사유·최종 압축 후보) · `search_history.session`(장중 누적 포착·최초/최근 시각·가격·6호 뉴스·AI 판단 이력) · `system.system.live_scan`(지금 장중 포착, `ttl`·`authority`) · `system.system.funnel`(전체 포착 ↔ 유료 AI 분석 대상)을 화면에 붙였다. 큰 목록은 `zlib+base64` 를 앱에서 풀고 `bytes` 길이를 검증하며, 검색기·중복 수·종목·날짜로 조회한다. 날짜별 이력은 오라클 `GET /api/gems/scan-days`·`scan-log/{day}` 를 먼저, PC 사설 `GET /api/v1/swing/scan-log/{day}/{group}` 을 다음으로 부른다. 이력 화면에는 주문·취소·검토 제출 버튼이 없다
+
+## v4.8.1 변경 (versionCode 41) — GEMS 검색 이력 · 전체 검색 결과 · 유료 분석 구분
+`docs/GEMS_SEARCH_LOG_KO.md` 규격을 앱에 반영했습니다. 여전히 **보기만** 하고, 주문·취소·검토 제출로 이어지는 버튼은 두지 않았습니다.
+
+- **종가 검색 전체 결과**: `searchers.closing_scan` 의 `close` 행(`[코드, 종가, 거래량, 대금, 포착 비트, 관측 시각, 이유]`)을 전부 보여 줍니다 — 기존 `closing_candidates`(유효 후보)만 보이던 문제를 없앴습니다. 1~5호 비트(1·2·4·8·16)로 검색기별·중복(2·3·5개 이상) 조회, `shortlist`(최종 압축 후보)와 `excluded`(제일 먼저 적용된 제외 사유) 구분
+- **장중 누적 포착**: `search_history.session` 의 `hits`(`[코드, 거래소, 최초, 최근, 최초가, 관측가, 대금, 최근 비트, 관측 횟수, 누적 비트]`), 6호 단독 뉴스(`news`), AI 판단 이력(`reviews`)을 종목·검색기로 조회
+- **지금 장중**: `system.system.live_scan` 의 `rows` 와 `ttl`(90초)·`authority` — 관측 시각이 `ttl` 을 넘으면 `이전 관측(실시간 아님)` 으로 구분
+- **AI 점수와 합의 구분**: GPT·Gemini·태콩의 개별 점수·근거·매매 계획을 각각 보여 주고, `phase=close_opinion` 은 **개별 응답**이라 합의로 세지 않습니다
+- **전체 포착 ↔ 유료 분석 대상**: `system.system.funnel` 의 `daily_hits`·`recent`·`matched`·`dispatched`·`analysis_limit`·`rejected[]`
+- **압축 목록**: `{"encoding":"zlib+base64","bytes":N,"data":"…"}` 를 Base64 → zlib 순서로 풀고 `bytes` 를 검증합니다. 길이 상한·중첩 오류를 검사하고 실패하면 빈 목록이 아니라 **자료 확인 필요**로 남깁니다
+- **상태 구분**: `검색 결과 0개` / `자료 확인 필요` / `대조 대기` / `유료 분석 한도 도달` / `이전 응답(블록 없음)`
+- **날짜별 조회**: 오라클 `GET /api/gems/scan-days`·`GET /api/gems/scan-log/{day}/{group}`(경로·질의 두 모양) → 없으면 PC 사설 `GET /api/v1/swing/scan-days`·`scan-log/{day}/{group}?offset=&limit=`(최대 250). 둘 다 없으면 그 사실을 그대로 보여 줍니다
+- **검증**: `testDebugUnitTest` 516개(신규 `GemsScanTest` 23개) · `lintDebug` 0 errors · `assembleDebug` 통과. 실제 오라클 스냅샷(2026-12-15 17:48 KST)으로 `closing_scan` 2,879행(포착 1,162) · `session` 266건/뉴스 141/AI 109/제외 344 · `funnel` 10/10(한도 도달) 파싱 확인
 
 ## v4.7.3 변경 (versionCode 38) — GEMS 시장 차트(지수·환율) · 종목 종가 · 일별 실현손익
 GEMS 화면에 **시장 차트**를 붙였습니다. 여전히 **보기만** 하고, 주문·계좌 권한은 늘지 않습니다. 시세는 네이버페이 증권의 공개 응답만 읽습니다.

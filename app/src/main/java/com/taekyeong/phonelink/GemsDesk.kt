@@ -24,9 +24,15 @@ internal fun JSONObject.hits():String {
     val a=optJSONArray("searchers") ?: return ""
     return (0 until a.length()).map { a.optString(it) }.map{ s-> routes.indexOf(s).let{if(it<0)s else ""+(it+1)+"호"} }.distinct().sorted().joinToString(" · ")
 }
-internal class GemsDeskData(relay:GemsJson.Relay?){
+internal class GemsDeskData(private val relay:GemsJson.Relay?){
     private val values=relay?.sections?.mapValues { runCatching{ JSONObject(it.value) }.getOrNull() }.orEmpty()
     fun sec(k:String)=values[k]
+    /** 섹션 안의 한 키를 JSON 글자로 — 없거나 null 이면 null(압축 블록·객체 모두). */
+    private fun raw(k:String,key:String):String?{
+        val v=values[k]?.opt(key) ?: return null
+        if(v==JSONObject.NULL)return null
+        return v.toString()
+    }
     val root=sec("system")
     val status=root?.optJSONObject("system")
     val capital=root?.optJSONObject("capital")
@@ -39,6 +45,20 @@ internal class GemsDeskData(relay:GemsJson.Relay?){
     val picks=live+close
     val perf=sec("performance")
     val history=sec("search_history").list("rows")
+    /** v4.8.1 — 종가 검색 전체 결과(`searchers.closing_scan`, 압축될 수 있음). */
+    val closingScan by lazy{ GemsScan.closingScan(raw("searchers","closing_scan")) }
+    /** v4.8.1 — 장중 누적 포착·6호 뉴스·AI 판단 이력(`search_history.session`). */
+    val session by lazy{ GemsScan.session(raw("search_history","session")) }
+    /** v4.8.1 — 지금 장중 실시간 포착(`system.system.live_scan`). */
+    val liveScan by lazy{ GemsScan.liveScan(status?.opt("live_scan")?.let{ if(it==JSONObject.NULL)null else it.toString() }) }
+    /** v4.8.1 — 전체 포착 ⟷ 유료 AI 분석 대상(`system.system.funnel`). */
+    val funnel by lazy{ GemsScan.funnel(status?.optJSONObject("funnel")) }
+    /** 이름표는 종가·세션 두 블록을 합쳐 쓴다. */
+    val scanNames by lazy{ GemsScan.mergeNames(closingScan.names,session.names) }
+    /** 오라클 `ai_scores` 의 한 종목 점수표 — 화면의 합의 줄이 쓴다. */
+    fun aiScore(symbol:String):GemsJson.ConsensusRow? = relay?.scores?.forSymbol(symbol)
+    /** 오라클 중계로 읽었는가 — 아니면 검색 이력 블록이 아예 없다. */
+    val relayed:Boolean get() = relay != null
     val age get()=status.str("pc_time").kst()?.let{ Duration.between(it,LocalDateTime.now(seoul)).seconds }
     val fresh get()=age?.let{it in 0..90}==true
     val state get()=when{
