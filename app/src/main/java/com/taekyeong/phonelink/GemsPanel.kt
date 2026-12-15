@@ -168,6 +168,8 @@ class GemsPanel(private val host: GemsHost) {
     private var lastActivity: Activity? = null
     /** v4.8.1 검색 이력 화면의 조회 조건(검색기·중복·종목·날짜) — 다시 그려도 남긴다. */
     private val scanState = GemsScanState()
+    /** 백그라운드에서 미리 만든 데스크 자료 — 화면이 zlib 을 메인 스레드에서 풀지 않게. */
+    private var deskData: GemsDeskData? = null
     /** 카드를 펼친 종목 — 접었다 폈다만 하고 화면을 다시 그리지 않는다. */
     private val expanded = LinkedHashSet<String>()
 
@@ -215,6 +217,13 @@ class GemsPanel(private val host: GemsHost) {
                     CrashCatcher.note(ctx, "GEMS 읽기", t)
                     empty(ctx, "읽지 못했습니다: " + (t.message ?: t.javaClass.simpleName))
                 }
+                // 무거운 데스크 자료(압축 해제·2,800행 JSON)는 **백그라운드에서** 미리 만든다.
+                val deskNext = try {
+                    next.relay?.let { GemsDeskData(it).also { d -> d.warm() } }
+                } catch (t: Throwable) {
+                    CrashCatcher.note(ctx, "GEMS 데스크 준비", t)
+                    null
+                }
                 loading = false
                 try {
                     Prefs.setGemsSyncAt(ctx, next.atMillis)
@@ -224,6 +233,7 @@ class GemsPanel(private val host: GemsHost) {
                 // 화면이 이미 닫혔으면 그리지 않는다 — 죽은 화면을 만지다 터지는 길을 막는다.
                 onUi(activity, "GEMS 화면 갱신") {
                     snapshot = next
+                    deskData = deskNext
                     if (menu != MENU_MARKET) render(activity)
                 }
             }
@@ -384,7 +394,7 @@ class GemsPanel(private val host: GemsHost) {
         // 메뉴 막대가 터져도 아래 카드는 그린다.
         guard(activity, "GEMS 메뉴") { renderNav(activity) }
         markets.detach()
-        val desk=GemsDeskData(snapshot?.relay)
+        val desk=deskData ?: GemsDeskData(snapshot?.relay)
         val workspace=GemsHome(activity,box,desk){menu=it;render(activity)}
         val scan=GemsScanUi(activity,box,desk,scanState){render(activity)}
         guard(activity,"GEMS 대시보드"){

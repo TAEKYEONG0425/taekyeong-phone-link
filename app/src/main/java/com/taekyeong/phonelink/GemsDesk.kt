@@ -59,6 +59,17 @@ internal class GemsDeskData(private val relay:GemsJson.Relay?){
     fun aiScore(symbol:String):GemsJson.ConsensusRow? = relay?.scores?.forSymbol(symbol)
     /** 오라클 중계로 읽었는가 — 아니면 검색 이력 블록이 아예 없다. */
     val relayed:Boolean get() = relay != null
+    /**
+     * 무거운 블록(압축 해제·2,800행 JSON)을 **백그라운드에서 미리** 읽어 둔다.
+     * 화면을 그리는 메인 스레드에서 zlib 을 풀지 않게 하려는 것이다(실패는 삼키고 화면이 사유를 보여 준다).
+     */
+    fun warm(){
+        runCatching{ closingScan }
+        runCatching{ session }
+        runCatching{ liveScan }
+        runCatching{ funnel }
+        runCatching{ scanNames }
+    }
     val age get()=status.str("pc_time").kst()?.let{ Duration.between(it,LocalDateTime.now(seoul)).seconds }
     val fresh get()=age?.let{it in 0..90}==true
     val state get()=when{
