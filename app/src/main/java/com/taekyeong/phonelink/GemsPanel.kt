@@ -166,6 +166,8 @@ class GemsPanel(private val host: GemsHost) {
     private val markets = GemsMarkets()
     private var showFills = false
     private var lastActivity: Activity? = null
+    /** v4.8.1 검색 이력 화면의 조회 조건(검색기·중복·종목·날짜) — 다시 그려도 남긴다. */
+    private val scanState = GemsScanState()
     /** 카드를 펼친 종목 — 접었다 폈다만 하고 화면을 다시 그리지 않는다. */
     private val expanded = LinkedHashSet<String>()
 
@@ -382,11 +384,16 @@ class GemsPanel(private val host: GemsHost) {
         // 메뉴 막대가 터져도 아래 카드는 그린다.
         guard(activity, "GEMS 메뉴") { renderNav(activity) }
         markets.detach()
-        val workspace=GemsHome(activity,box,GemsDeskData(snapshot?.relay)){menu=it;render(activity)}
+        val desk=GemsDeskData(snapshot?.relay)
+        val workspace=GemsHome(activity,box,desk){menu=it;render(activity)}
+        val scan=GemsScanUi(activity,box,desk,scanState){render(activity)}
         guard(activity,"GEMS 대시보드"){
             when(menu){
-                MENU_SYSTEM -> if(snapshot?.relay!=null)workspace.overview() else workspace.search()
-                MENU_MARKET,MENU_INTRADAY,MENU_CANDIDATES -> workspace.search()
+                MENU_SYSTEM -> if(snapshot?.relay!=null){workspace.overview();guard(activity,"검색 단계"){scan.funnel()}} else workspace.search()
+                MENU_MARKET -> workspace.search()
+                MENU_INTRADAY -> {workspace.search();if(snapshot!=null)guard(activity,"장중 실시간"){scan.live()}}
+                MENU_CANDIDATES -> {workspace.search();if(snapshot!=null)guard(activity,"종가 전체 결과"){scan.closing()}}
+                MENU_HISTORY -> {workspace.search();if(snapshot!=null)guard(activity,"검색 이력"){scan.session()}}
                 MENU_PERFORMANCE -> workspace.scores()
                 MENU_ACCOUNT -> {workspace.search();workspace.portfolio()}
                 MENU_JOURNAL -> workspace.journal()

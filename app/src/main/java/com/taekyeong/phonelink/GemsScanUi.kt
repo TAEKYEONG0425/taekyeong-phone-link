@@ -1,0 +1,742 @@
+package com.taekyeong.phonelink
+
+import android.app.Activity
+import android.graphics.Typeface
+import android.view.Gravity
+import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.TextView
+
+/**
+ * 검색 이력 화면 (v4.8.1) — `docs/GEMS_SEARCH_LOG_KO.md` 의 세 블록과 날짜별 조회.
+ *
+ *  - `searchers.closing_scan`  → [closing] : 종가 검색 **전체** 결과, 검색기별 중복, 제외 사유,
+ *    최종 압축 후보(유료 분석 대상)
+ *  - `search_history.session`  → [session] : 장중 누적 포착, 최초·최근 시각·가격, 6호 뉴스,
+ *    AI 판단 이력(GPT·Gemini·태콩 개별 점수·근거·매매 계획과 합의 구분)
+ *  - `system.system.live_scan` → [live] : 지금 장중 실시간 포착(`ttl`·`authority`·관측 시각)
+ *  - `system.system.funnel`    → [funnel] : 전체 검색 포착 ⟷ 유료 AI 분석 대상
+ *
+ * 지키는 것
+ *  - 화면은 **보기 전용**이다. 주문·취소·검토 제출 버튼을 이력에 붙이지 않는다.
+ *  - 값이 없으면 `--`, 상태(0개 / 자료 확인 필요 / 대조 대기 / 한도 도달 / 이전 응답)를 구분해 말한다.
+ *  - 필터(검색기·중복·종목·날짜)는 [GemsScanState] 에 남아 다시 그려도 유지된다.
+ */
+/**
+ * 검색 이력 화면의 조회 조건 — 화면을 다시 그려도 남는다(v4.8.1).
+ *
+ * [closingUnit]·[sessionUnit] 은 0=전체, 1~5= 그 호기, [closingMin] 은 '2개 이상' 중복,
+ * [closingMode] 는 전체/중복/순위/제외 칩의 자리, [day] 는 날짜별 조회에서 고른 날짜다.
+ */
+internal class GemsScanState {
+    var query: String = ""
+    var closingUnit: Int = 0
+    var closingMin: Int = 0
+    var closingMode: Int = 0
+    var sessionUnit: Int = 0
+    var sessionTab: Int = 0
+    var roundDay: Int = -1
+    var day: String = ""
+    var days: List<String> = emptyList()
+    var daysError: String? = null
+    var page: GemsScan.Page? = null
+    var pageError: String? = null
+    var pageVia: String = ""
+    var pageGroup: String = "hits"
+    var showing: Int = 40
+    var busy: Boolean = false
+}
+
+internal class GemsScanUi(
+    act: Activity,
+    val box: LinearLayout,
+    val data: GemsDeskData,
+    val state: GemsScanState,
+    val redraw: () -> Unit
+) : GemsDeskUi(act) {
+
+    private val red = 0xffb4232f.toInt()
+
+    // ------------------------------------------------------------ 공통 조각
+
+    private fun LinearLayout.chips(options: List<String>, selected: Int, pick: (Int) -> Unit) {
+        val line = row()
+        options.forEachIndexed { index, label ->
+            val on = index == selected
+            val chip = TextView(a).apply {
+                text = label
+                textSize = 12f
+                gravity = Gravity.CENTER
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(if (on) white else sub)
+                background = bg(if (on) blue else 0xffe8eef8.toInt(), 10)
+                minHeight = dp(36)
+                setPadding(dp(10), dp(4), dp(10), dp(4))
+                isClickable = true
+                setOnClickListener { pick(index) }
+            }
+            line.addView(chip, LinearLayout.LayoutParams(-2, -2).apply {
+                marginEnd = dp(4)
+                topMargin = dp(4)
+            })
+        }
+    }
+
+    private fun queryRow(hint: String, apply: (String) -> Unit) {
+        val line = box.row()
+        val input = EditText(a).apply {
+            this.hint = hint
+            setText(state.query)
+            setTextColor(ink)
+            setHintTextColor(sub)
+            textSize = 13f
+            setSingleLine(true)
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            background = bg(light, 12)
+            setPadding(dp(12), 0, dp(4), 0)
+        }
+        line.addView(input, LinearLayout.LayoutParams(0, dp(42), 3f).apply {
+            topMargin = dp(6)
+            marginEnd = dp(6)
+        })
+        val go = line.action("검색", true) {
+            state.query = input.text.toString().trim()
+            state.showing = 40
+            redraw()
+        }
+        input.setOnEditorActionListener { _, _, _ ->
+            go.performClick()
+            true
+        }
+    }
+
+    /** 종목 줄 — 코드가 6자리면 누르면 차트·판단 근거가 열린다(읽기 전용). */
+    private fun stockLine(
+        container: LinearLayout,
+        text: String,
+        code: String,
+        name: String,
+        tone: Int = ink,
+        bold: Boolean = false
+    ) {
+        val view = TextView(a).apply {
+            this.text = text
+            textSize = 13f
+            setTextColor(tone)
+            setLineSpacing(dp(2).toFloat(), 1f)
+            setPadding(0, dp(4), 0, dp(3))
+            if (bold) setTypeface(typeface, Typeface.BOLD)
+            minHeight = dp(38)
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        if (StockFeed.code.matches(code)) {
+            view.setOnClickListener { runCatching { StockSheet(a, data, code, name).show() } }
+        }
+        container.addView(view, LinearLayout.LayoutParams(-1, -2))
+    }
+
+    private fun statusChips() {
+        val notes = GemsScan.notes(data.closingScan, data.session, data.liveScan, data.funnel)
+        if (notes.isEmpty()) return
+        val sec = box.section(0xfffff4e5.toInt())
+        sec.txt(notes.joinToString("   ·   ") { it.label }, 12, red, true)
+        if (notes.any { it.code == "LEGACY" }) {
+            sec.txt(
+                if (data.relayed) "PC(집) 가 검색 이력 블록을 아직 올리지 않았습니다 — 후보 목록만 보입니다."
+                else "검색 이력은 오라클 중계로만 옵니다 — 설정에서 읽는 길을 「오라클 중계」로 바꾸면 보입니다.",
+                11, sub
+            )
+        }
+        if (notes.any { it.code == "DATA_CHECK" }) {
+            sec.txt("압축(zlib+base64)·JSON 을 풀지 못했거나 종가 대조에 실패했습니다. 값을 지어내지 않습니다.", 11, sub)
+        }
+    }
+
+    private fun busyLine() {
+        if (state.busy) box.txt("불러오는 중… · " + GemsScan.groupLabel(state.pageGroup), 12, sub, true)
+    }
+
+    // ------------------------------------------------------------ 1. 종가 검색 전체 결과
+
+    fun closing() {
+        val scan = data.closingScan
+        box.section(ink).apply {
+            txt("종가 검색 · 전체 결과", 15, mint, true)
+            txt("검색일  " + (scan.day ?: "--") + "     판정  " + (data.funnel?.status ?: scan.quality), 13, white, true)
+            txt(
+                "검색 " + num(scan.scanned) + "개    ·    시세 제외 " + num(scan.failed) + "개" +
+                    "    ·    종가 대조 " + num(scan.coverage) + "개", 13, white
+            )
+            txt("포착 " + scan.rows.count { it.captured } + "종목    ·    중복 1~5개 이상  " + GemsScan.overlapText(scan.overlap), 13, mint)
+            if (scan.packed) txt("큰 목록은 zlib+base64 로 압축돼 왔고, 앱에서 풀어 읽었습니다.", 11, 0xffb3c6dd.toInt())
+            if (scan.error != null) {
+                txt(
+                    if (scan.error == GemsScan.BLOCK_MISSING) "이전 응답 · 종가 전체 결과 블록이 아직 없습니다"
+                    else "자료 확인 필요 · " + scan.error,
+                    12, 0xffffca89.toInt(), true
+                )
+            }
+        }
+        statusChips()
+        funnel()
+
+        val modes = listOf("전체 종가", "2개 이상", "3개 이상", "5개 중복", "종가 순위", "종가 제외")
+        box.section().apply {
+            txt("조회 조건", 13, ink, true)
+            chips(modes, state.closingMode) { index ->
+                state.closingMode = index
+                state.closingMin = when (index) { 1 -> 2; 2 -> 3; 3 -> 5; else -> 0 }
+                state.showing = 40
+                redraw()
+            }
+            chips(listOf("전체 검색기", "1호", "2호", "3호", "4호", "5호"), state.closingUnit) { index ->
+                state.closingUnit = index
+                state.showing = 40
+                redraw()
+            }
+        }
+        queryRow("종목명 또는 6자리 코드") { redraw() }
+
+        val filter = GemsScan.Filter(
+            query = state.query,
+            unit = state.closingUnit,
+            minUnits = state.closingMin,
+            shortlistOnly = when (state.closingMode) { 4 -> true; 5 -> false; else -> null }
+        )
+        val rows = GemsScan.filterClosing(scan, filter)
+        val names = GemsScan.mergeNames(scan.names, data.session.names)
+        val sum = box.section()
+        sum.txt("표시 " + rows.size + "종목  /  전체 " + scan.rows.size + "종목", 13, ink, true)
+        if (rows.isEmpty()) {
+            sum.txt(
+                when {
+                    scan.rows.isEmpty() && scan.error != null -> "자료 확인 필요 · 종가 전체 결과를 받지 못했습니다."
+                    scan.rows.isEmpty() -> "검색 결과 0개 · 아직 받은 종가 결과가 없습니다."
+                    else -> "조건에 맞는 종목이 없습니다 · 조건을 바꿔 보세요."
+                }, 12, sub
+            )
+        }
+        val shown = ArrayList<String>()
+        for (row in rows.take(state.showing)) {
+            val name = GemsScan.nameOf(names, row.code)
+            val paid = if (row.code in scan.shortlisted) "  ·  유료 분석 대상" else ""
+            val units = row.units.joinToString("·").ifEmpty { "미포착" }
+            shown.add(row.code)
+            stockLine(sum,
+                name + "  (" + row.code + ")\n" + "종가 " + won(row.close) + "   거래량 " + count(row.volume) +
+                    "   포착 " + units + "  (중복 " + GemsScan.overlapCount(row.bits) + "개)" +
+                    paid + "\n" + (row.reason ?: "이유 미수신") + "   ·   " + clock(row.observed),
+                row.code, name,
+                if (row.captured) ink else sub,
+                row.captured
+            )
+        }
+        if (rows.size > state.showing) {
+            sum.action("더 보기 (" + (rows.size - state.showing) + "종목 남음)") {
+                state.showing += 40
+                redraw()
+            }
+        }
+
+        val shortlist = box.section(0xffe9f8f4.toInt())
+        shortlist.txt("최종 압축 후보 · 유료 AI 분석 대상 " + scan.shortlist.size + "종목", 14, ink, true)
+        if (scan.shortlist.isEmpty()) {
+            shortlist.txt("압축 후보를 받지 못했습니다 · --", 12, sub)
+        }
+        for (item in scan.shortlist.take(30)) {
+            val name = item.name ?: GemsScan.nameOf(names, item.code)
+            stockLine(shortlist,
+                (item.rank?.let { "순위 " + it + "  " } ?: "") + name + "  (" + item.code + ")   종가 " + won(item.close),
+                item.code, name, teal, true
+            )
+        }
+        remoteBar("close")
+    }
+
+    // ------------------------------------------------------------ 2. 장중 누적 포착 · AI 판단
+
+    fun session() {
+        val session = data.session
+        box.section(ink).apply {
+            txt("검색 이력 · 장중 누적", 15, mint, true)
+            txt("거래일  " + (session.day ?: "--") + "     authority " + (session.authority ?: "--"), 13, white, true)
+            txt(
+                "포착 " + session.symbols + "종목    ·    관측 " + session.hits.size + "건" +
+                    "    ·    AI 판단 " + session.reviews.size + "건    ·    6호 뉴스 " + session.news.size + "건", 13, white
+            )
+            if (session.packed) txt("누적 목록도 zlib+base64 로 압축돼 옵니다 — 풀어서 읽었습니다.", 11, 0xffb3c6dd.toInt())
+            if (session.error != null) {
+                txt(
+                    if (session.error == GemsScan.BLOCK_MISSING) "이전 응답 · 장중 누적 블록이 아직 없습니다"
+                    else "자료 확인 필요 · " + session.error,
+                    12, 0xffffca89.toInt(), true
+                )
+            }
+        }
+        statusChips()
+
+        val tabs = listOf("누적 포착", "6호 뉴스", "AI 판단", "제외 사유")
+        box.section().apply {
+            chips(tabs, state.sessionTab) { index ->
+                state.sessionTab = index
+                state.showing = 40
+                redraw()
+            }
+            if (state.sessionTab == 0) {
+                chips(listOf("전체 검색기", "1호", "2호", "3호", "4호", "5호"), state.sessionUnit) { index ->
+                    state.sessionUnit = index
+                    state.showing = 40
+                    redraw()
+                }
+            }
+        }
+        queryRow("종목명 또는 6자리 코드") { redraw() }
+
+        val names = GemsScan.mergeNames(session.names, data.closingScan.names)
+        val filter = GemsScan.Filter(query = state.query, unit = if (state.sessionTab == 0) state.sessionUnit else 0)
+        when (state.sessionTab) {
+            0 -> hitsList(session, filter, names)
+            1 -> newsList(session, names)
+            2 -> reviewsList(session, filter, names)
+            else -> excludedList(session, names)
+        }
+        rounds()
+        remoteBar(if (state.sessionTab == 2) "reviews" else "hits")
+    }
+
+    private fun hitsList(session: GemsScan.Session, filter: GemsScan.Filter, names: Map<String, String>) {
+        val rows = GemsScan.filterHits(session, filter)
+        val sec = box.section()
+        sec.txt(
+            "장중 누적 포착 " + rows.size + "건  /  " + session.symbols + "종목" +
+                "   ·   최초·최근 시각과 관측 횟수는 서로 다른 관측 기록 기준", 12, ink, true
+        )
+        if (rows.isEmpty()) {
+            sec.txt(
+                if (session.error != null) "자료 확인 필요 · 누적 포착을 받지 못했습니다."
+                else "검색 결과 0개 · 오늘 장중 누적 포착이 아직 없습니다.", 12, sub
+            )
+            return
+        }
+        for (row in rows.take(state.showing)) {
+            val name = GemsScan.nameOf(names, row.code)
+            stockLine(sec,
+                name + "  (" + row.code + ")   " + (row.venue ?: "--") + "\n" +
+                    "최초 " + clock(row.first) + " " + won(row.initial) + "  →  최근 " + clock(row.last) + " " + won(row.price) + "\n" +
+                    "검색기 " + row.units.joinToString("·").ifEmpty { "--" } +
+                    "   ·   관측 " + count(row.seen) + "회   ·   최근 대금 " + won(row.amount),
+                row.code, name, ink, true
+            )
+        }
+        if (rows.size > state.showing) {
+            sec.action("더 보기 (" + (rows.size - state.showing) + "건 남음)") {
+                state.showing += 40
+                redraw()
+            }
+        }
+    }
+
+    private fun newsList(session: GemsScan.Session, names: Map<String, String>) {
+        val sec = box.section()
+        sec.txt("6호 단독 뉴스 " + session.news.size + "건  ·  적격 기사와 실제 진입 승인은 다릅니다", 12, ink, true)
+        if (session.news.isEmpty()) {
+            sec.txt("6호 뉴스 기록이 없습니다 · --", 12, sub)
+            return
+        }
+        val term = state.query.trim().lowercase()
+        for (row in session.news.filter {
+            term.isEmpty() || it.code.lowercase().contains(term) ||
+                GemsScan.nameOf(names, it.code).lowercase().contains(term) ||
+                (it.title ?: "").lowercase().contains(term)
+        }.take(state.showing)) {
+            val name = GemsScan.nameOf(names, row.code)
+            stockLine(sec,
+                name + "  (" + row.code + ")   " + (row.status ?: "처리 미수신") + "\n" +
+                    (row.title ?: "제목 미수신") + "\n" + clock(row.published),
+                row.code, name, ink, true
+            )
+        }
+    }
+
+    private fun reviewsList(session: GemsScan.Session, filter: GemsScan.Filter, names: Map<String, String>) {
+        val rows = GemsScan.filterReviews(session, filter).sortedByDescending { it.updated ?: "" }
+        val sec = box.section()
+        sec.txt("AI 판단 이력 " + rows.size + "건  ·  점수는 그때 받은 값, 합의와 개별 응답을 구분합니다", 12, ink, true)
+        if (rows.isEmpty()) {
+            sec.txt(
+                if (session.error != null) "자료 확인 필요 · AI 판단 이력을 받지 못했습니다."
+                else "AI 판단 기록이 없습니다 · --", 12, sub
+            )
+            return
+        }
+        for (review in rows.take(state.showing)) {
+            val name = review.name ?: GemsScan.nameOf(names, review.symbol)
+            val head = column()
+            sec.addView(head)
+            head.txt(
+                name + "  (" + review.symbol + ")   " + (review.state ?: "상태 미수신") +
+                    if (review.opinionOnly) "   ·   개별 응답(합의 아님)" else "   ·   " + (review.phase ?: "기록"),
+                13, ink, true
+            )
+            head.txt("기록 " + clock(review.updated ?: review.foundAt), 11, sub)
+            if (review.models.isEmpty()) head.txt("모델별 점수 미수신", 12, sub)
+            for (model in review.models) {
+                head.txt(
+                    "· " + modelName(model.id) + "   " + (model.score?.let { it.toString() + "점" } ?: "--"),
+                    12, blue, true
+                )
+                model.reason?.let { head.txt("   근거  " + it, 12) }
+                val plan = model.tradePlan ?: review.tradePlan
+                head.txt("   계획  " + (plan ?: "기록 없음"), 12, sub)
+            }
+            if (review.opinionOnly) {
+                head.txt("이 건은 그 종목의 개별 응답입니다 — 3인 합의로 세지 않습니다.", 11, sub)
+            } else {
+                val merged = GemsConsensus.merge(
+                    review.symbol,
+                    review.models.associate { it.id to GemsJson.ModelScore(it.id, it.score, listOfNotNull(it.reason), emptyList()) },
+                    data.aiScore(review.symbol)
+                )
+                head.txt("합의  " + GemsConsensus.agreement(merged).label + "   (" + merged.countText() + ")", 12, teal, true)
+            }
+            if (StockFeed.code.matches(review.symbol)) {
+                head.action((name) + "  ·  차트와 지금 판단  ›") { StockSheet(a, data, review.symbol, name).show() }
+            }
+            sec.txt("─", 9, 0xffdde5f0.toInt())
+        }
+        if (rows.size > state.showing) {
+            sec.action("더 보기 (" + (rows.size - state.showing) + "건 남음)") {
+                state.showing += 40
+                redraw()
+            }
+        }
+    }
+
+    private fun excludedList(session: GemsScan.Session, names: Map<String, String>) {
+        val sec = box.section()
+        sec.txt("제외 사유 " + session.excluded.size + "종목  ·  제일 먼저 적용된 사유", 12, ink, true)
+        if (session.excluded.isEmpty()) {
+            sec.txt("제외 사유 기록이 없습니다 · --", 12, sub)
+            return
+        }
+        val term = state.query.trim().lowercase()
+        for ((code, reason) in session.excluded.filter {
+            term.isEmpty() || it.key.lowercase().contains(term) ||
+                GemsScan.nameOf(names, it.key).lowercase().contains(term)
+        }.entries.take(state.showing)) {
+            val name = GemsScan.nameOf(names, code)
+            stockLine(sec, name + "  (" + code + ")   " + reason, code, name, sub)
+        }
+    }
+
+    // ------------------------------------------------------------ 3. 지금 장중
+
+    fun live() {
+        val live = data.liveScan
+        box.section(ink).apply {
+            txt("지금 장중 실시간 포착", 15, mint, true)
+            txt(
+                "거래일  " + (live.day ?: "--") + "     ttl " + (live.ttl?.let { it.toString() + "초" } ?: "--") +
+                    "     authority " + (live.authority ?: "--"), 13, white, true
+            )
+            txt("현재 포착 " + live.rows.size + "종목  ·  ttl 이 지나면 현재 목록에서만 빠집니다(과거 기록은 남습니다)", 12, 0xffb3c6dd.toInt())
+            if (live.error != null) {
+                txt(
+                    if (live.error == GemsScan.BLOCK_MISSING) "이전 응답 · 실시간 포착(live_scan) 블록이 아직 없습니다"
+                    else "자료 확인 필요 · " + live.error,
+                    12, 0xffffca89.toInt(), true
+                )
+            }
+        }
+        statusChips()
+        val now = java.time.LocalDateTime.now(seoul)
+        val sec = box.section()
+        if (live.rows.isEmpty()) {
+            sec.txt(
+                if (live.error != null) "자료 확인 필요 · 실시간 포착을 받지 못했습니다."
+                else "지금 포착된 종목이 없습니다 (장 시간이 아니면 정상입니다).", 12, sub
+            )
+            return
+        }
+        val names = GemsScan.mergeNames(data.session.names, data.closingScan.names)
+        for (row in live.rows.take(state.showing)) {
+            val name = GemsScan.nameOf(names, row.code)
+            val observed = row.observed?.kst()
+            val age = observed?. let { java.time.Duration.between(it, now).seconds }
+            val ttl = live.ttl ?: 90
+            val stale = age != null && (age < 0 || age > ttl)
+            stockLine(sec,
+                name + "  (" + row.code + ")   " + (row.venue ?: "--") +
+                    (if (stale) "   ·   이전 관측(실시간 아님)" else "   ·   실시간") + "\n" +
+                    "체결 " + clock(row.tradedAt) + "   " + won(row.price) + "   대금 " + won(row.amount) + "\n" +
+                    "검색기 " + row.units.joinToString("·").ifEmpty { "--" } + "   ·   관측 " + clock(row.observed),
+                row.code, name,
+                if (stale) sub else ink, !stale
+            )
+        }
+    }
+
+    // ------------------------------------------------------------ 4. 전체 포착 ⟷ 유료 분석
+
+    fun funnel() {
+        val funnel = data.funnel
+        val sec = box.section()
+        sec.txt("검색에서 판단까지", 15, ink, true)
+        if (funnel == null) {
+            sec.txt("유료 분석 구분(funnel) 값을 받지 못했습니다 · --", 12, sub)
+            return
+        }
+        sec.txt("전체 검색 포착과 유료 AI 분석 대상은 다릅니다 — 예산이 차도 순위는 그대로 보입니다.", 11, sub)
+        sec.txt("장중 최근 포착   " + count(funnel.recent) + "종목    ·    장중 누적   " + count(funnel.dailyHits) + "종목", 13, teal, true)
+        sec.txt("종가 검색   대조 " + count(funnel.matched) + "종목    ·    중복 " + GemsScan.overlapText(funnel.overlap), 13)
+        sec.txt(
+            "유료 AI 분석   보냄 " + count(funnel.dispatched) + " / 한도 " + (funnel.analysisLimit?.toString() ?: "--") +
+                (if (funnel.limitReached) "   ·   한도 도달(순위는 계속 표시)" else ""),
+            13, if (funnel.limitReached) red else ink, true
+        )
+        funnel.errors?.let { sec.txt("시세 제외 " + it + "종목", 12, sub) }
+        funnel.status?.let { sec.txt("판정   " + it + "   ·   " + clock(funnel.updated), 12, sub) }
+        if (funnel.rejected.isNotEmpty()) {
+            val more = column()
+            more.visibility = View.GONE
+            sec.addView(more)
+            sec.action("제외 사유별 수 보기") {
+                more.visibility = if (more.visibility == View.GONE) View.VISIBLE else View.GONE
+            }
+            for (cut in funnel.rejected.take(20)) more.txt(cut.label + "    " + count(cut.count) + "종목", 12, sub)
+        }
+    }
+
+    /**
+     * 검색기별 **회차 기록** — `search_history.rows`(`{count, day, qualified, searcher, time, kind}`).
+     * 날짜·검색기·종목 조건으로 좁혀 볼 수 있다(오라클 날짜별 API 가 없어도 오늘 올라온 회차는 보인다).
+     */
+    private fun rounds() {
+        val rows = data.history
+        val sec = box.section()
+        sec.txt("검색기별 회차 기록 " + rows.size + "줄", 13, ink, true)
+        if (rows.isEmpty()) {
+            sec.txt("회차 기록을 받지 못했습니다 · --", 12, sub)
+            return
+        }
+        val days = rows.mapNotNull { it.str("day").ifBlank { null } }.distinct()
+        if (days.isNotEmpty()) {
+            sec.chips(listOf("전체 날짜") + days.take(8), state.roundDay + 1) { index ->
+                state.roundDay = index - 1
+                redraw()
+            }
+        }
+        val chosen = if (state.roundDay >= 0) days.getOrNull(state.roundDay) else null
+        val term = state.query.trim().lowercase()
+        val shown = rows.filter { row ->
+            (chosen == null || row.str("day") == chosen) &&
+                (term.isEmpty() || row.str("searcher").lowercase().contains(term) || row.str("day").contains(term))
+        }
+        sec.txt(
+            (chosen ?: "모든 날짜") + "   ·   " + shown.size + "줄" +
+                (if (chosen == null && state.roundDay >= 0) "   ·   고른 날짜가 목록에 없습니다" else ""),
+            12, sub, true
+        )
+        for (row in shown.take(40)) {
+            sec.txt(
+                row.str("day").ifBlank { "--" } + "   " + clock(row.str("time")) + "   " + row.str("searcher").ifBlank { "검색기 미수신" } +
+                    "   ·   검색 " + count(row.num("count")?.toLong()) + "건   적격 " + (row.num("qualified")?.toLong()?.toString() ?: "--") +
+                    (row.str("kind").ifBlank { "" }.let { if (it.isEmpty()) "" else "   ·   " + it }),
+                12, ink
+            )
+        }
+    }
+
+    // ------------------------------------------------------------ 5. 날짜별 조회
+
+    private fun remoteBar(group: String) {
+        val sec = box.section(0xfff4f7fc.toInt())
+        sec.txt("다른 날짜 · 검색 이력 조회 (보기 전용)", 13, ink, true)
+        sec.txt("오라클 /api/gems/scan-log · PC /api/v1/swing/scan-log — 서버가 아직 없으면 그 사실을 그대로 보여 줍니다.", 11, sub)
+        val bar = sec.row()
+        bar.action(if (state.days.isEmpty()) "날짜 불러오기" else "날짜 새로 고침") { loadDays(group) }
+        bar.action("닫기") {
+            state.page = null
+            state.pageError = null
+            redraw()
+        }
+        state.daysError?.let { sec.txt("날짜 조회 실패 · " + it.take(200), 12, red) }
+        if (state.days.isNotEmpty()) {
+            sec.txt("기록이 있는 날짜", 12, ink, true)
+            sec.chips(state.days.take(12), state.days.indexOf(state.day)) { index ->
+                state.page = null
+                state.pageError = null
+                loadPage(state.days[index], group)
+            }
+        }
+        busyLine()
+        state.pageError?.let { sec.txt("이력 조회 실패 · " + it.take(220), 12, red) }
+        val page = state.page
+        if (page != null) pageSection(sec, page, page.group ?: group)
+    }
+
+    private fun pageSection(sec: LinearLayout, page: GemsScan.Page, group: String) {
+        sec.txt(
+            (page.day ?: "--") + "  ·  " + GemsScan.groupLabel(group) +
+                "  ·  " + page.size + "건  /  전체 " + count(page.total) +
+                (if (page.offset != null && page.offset != 0L) "  ·  " + page.offset + "부터" else ""),
+            12, ink, true
+        )
+        sec.txt("읽은 길 " + state.pageVia, 11, sub)
+        if (page.overlap.isNotEmpty()) sec.txt("중복 " + GemsScan.overlapText(page.overlap) + "   ·   대조 " + count(page.coverage), 11, sub)
+        when (group) {
+            "close" -> {
+                val rows = GemsScan.closingRows(page)
+                if (rows.isEmpty()) sec.txt("이 날짜의 종가 결과가 없습니다.", 12, sub)
+                for (row in rows.take(state.showing.coerceAtMost(60))) {
+                    val name = GemsScan.nameOf(page.names, row.code)
+                    stockLine(sec,
+                        name + "  (" + row.code + ")   종가 " + won(row.close) + "   포착 " +
+                            row.units.joinToString("·").ifEmpty { "--" } + "\n" + (row.reason ?: "이유 미수신"),
+                        row.code, name, if (row.captured) ink else sub, row.captured
+                    )
+                }
+            }
+            "hits" -> {
+                val rows = GemsScan.hitRows(page)
+                if (rows.isEmpty()) sec.txt("이 날짜의 누적 포착이 없습니다.", 12, sub)
+                for (row in rows.take(state.showing.coerceAtMost(60))) {
+                    val name = GemsScan.nameOf(page.names, row.code)
+                    stockLine(sec,
+                        name + "  (" + row.code + ")   최초 " + clock(row.first) + " → 최근 " + clock(row.last) +
+                            "\n" + won(row.initial) + " → " + won(row.price) + "   검색기 " +
+                            row.units.joinToString("·").ifEmpty { "--" } + "   관측 " + count(row.seen) + "회",
+                        row.code, name, ink, true
+                    )
+                }
+            }
+            "current" -> {
+                val rows = GemsScan.liveRows(page)
+                if (rows.isEmpty()) sec.txt("이 날짜의 실시간 포착 기록이 없습니다.", 12, sub)
+                for (row in rows.take(state.showing.coerceAtMost(60))) {
+                    val name = GemsScan.nameOf(page.names, row.code)
+                    stockLine(sec,
+                        name + "  (" + row.code + ")   " + (row.venue ?: "--") + "   " + won(row.price) +
+                            "   " + row.units.joinToString("·").ifEmpty { "--" } + "   관측 " + clock(row.observed),
+                        row.code, name, ink
+                    )
+                }
+            }
+            "news" -> {
+                val rows = GemsScan.newsRows(page)
+                if (rows.isEmpty()) sec.txt("이 날짜의 6호 뉴스가 없습니다.", 12, sub)
+                for (row in rows.take(40)) {
+                    val name = GemsScan.nameOf(page.names, row.code)
+                    stockLine(sec, name + "  (" + row.code + ")   " + (row.status ?: "--") + "\n" + (row.title ?: "--") + "\n" + clock(row.published), row.code, name, ink)
+                }
+            }
+            "reviews" -> {
+                val rows = GemsScan.reviewRows(page)
+                if (rows.isEmpty()) sec.txt("이 날짜의 AI 판단 기록이 없습니다.", 12, sub)
+                for (review in rows.take(30)) {
+                    val name = review.name ?: GemsScan.nameOf(page.names, review.symbol)
+                    sec.txt(name + "  (" + review.symbol + ")   " + (review.state ?: "--") + (if (review.opinionOnly) "  ·  개별 응답" else ""), 12, ink, true)
+                    for (model in review.models) {
+                        sec.txt("· " + modelName(model.id) + " " + (model.score?.toString() ?: "--") + "점  " + (model.reason ?: ""), 12)
+                        sec.txt("   계획 " + (model.tradePlan ?: review.tradePlan ?: "기록 없음"), 11, sub)
+                    }
+                }
+            }
+            "shortlist" -> {
+                val rows = GemsScan.shortlistRows(page)
+                if (rows.isEmpty()) sec.txt("이 날짜의 압축 후보가 없습니다.", 12, sub)
+                for (row in rows.take(40)) {
+                    val name = row.name ?: GemsScan.nameOf(page.names, row.code)
+                    stockLine(sec, name + "  (" + row.code + ")   종가 " + won(row.close) + "   순위 " + (row.rank?.toString() ?: "--"), row.code, name, teal, true)
+                }
+            }
+        }
+        if (page.hasMore()) {
+            sec.action("다음 " + GemsScanLog.limit(100) + "건") { loadPage(page.day ?: state.day, group, ((page.offset ?: 0L) + page.size).toInt()) }
+        }
+    }
+
+    private fun loadDays(group: String) {
+        if (state.busy) return
+        state.busy = true
+        state.daysError = null
+        val ctx = a.applicationContext
+        Bg.start("gems-scan-days") {
+            val res = runCatching { GemsScanLog.days(ctx) }.getOrNull()
+            a.runOnUiThread {
+                state.busy = false
+                if (a.isFinishing || a.isDestroyed || !box.isShown) return@runOnUiThread
+                when {
+                    res == null -> state.daysError = "날짜를 읽지 못했습니다"
+                    res.ok -> {
+                        state.days = res.days
+                        state.daysError = null
+                        if (res.days.isNotEmpty()) {
+                            val day = state.day.takeIf { it.isNotBlank() && it in res.days } ?: res.days.first()
+                            state.day = day
+                            loadPage(day, group)
+                            return@runOnUiThread
+                        }
+                        state.daysError = "서버에 기록된 날짜가 없습니다"
+                    }
+                    else -> state.daysError = res.error
+                }
+                redraw()
+            }
+        }
+    }
+
+    private fun loadPage(day: String, group: String, offset: Int = 0) {
+        if (!GemsScanLog.valid(day, group)) {
+            state.pageError = "날짜·그룹 형식이 올바르지 않습니다"
+            redraw()
+            return
+        }
+        if (state.busy) return
+        state.busy = true
+        state.pageError = null
+        state.day = day
+        state.pageGroup = group
+        val ctx = a.applicationContext
+        Bg.start("gems-scan-log") {
+            val res = runCatching { GemsScanLog.page(ctx, day, group, offset, 60) }.getOrNull()
+            a.runOnUiThread {
+                state.busy = false
+                if (a.isFinishing || a.isDestroyed || !box.isShown) return@runOnUiThread
+                if (res == null) state.pageError = "이력을 읽지 못했습니다"
+                else if (res.ok && res.page != null) {
+                    state.page = res.page
+                    state.pageVia = res.via
+                    state.pageError = null
+                } else {
+                    state.page = null
+                    state.pageError = res.error ?: "이력을 받지 못했습니다"
+                }
+                redraw()
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ 값 표시
+
+    private fun num(value: Long?): String = if (value == null) "--" else GemsJson.group(value) + "개"
+
+    private fun count(value: Long?): String = if (value == null) "--" else GemsJson.group(value)
+
+    private fun won(value: Long?): String = if (value == null) "--" else GemsJson.group(value) + "원"
+
+    private fun clock(iso: String?): String {
+        if (iso.isNullOrBlank()) return "--"
+        val at = iso.kst() ?: return iso
+        return at.format(java.time.format.DateTimeFormatter.ofPattern("MM.dd HH:mm:ss"))
+    }
+
+    private fun modelName(id: String): String = when (id.trim().uppercase()) {
+        "GPT", "OPENAI" -> "GPT"
+        "GEMINI", "GOOGLE" -> "Gemini"
+        "TAEKONG", "GOLD", "GEUMKONG", "금콩" -> "태콩"
+        else -> id
+    }
+}
