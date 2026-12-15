@@ -91,6 +91,7 @@ class GemsPanel(private val host: GemsHost) {
 
     companion object {
         const val MENU_SYSTEM = "system"
+        const val MENU_MARKET = "market"
         const val MENU_INTRADAY = GemsJson.INTRADAY_SECTION
         const val MENU_CANDIDATES = "closing_candidates"
         const val MENU_HISTORY = "search_history"
@@ -107,6 +108,7 @@ class GemsPanel(private val host: GemsHost) {
 
         val ITEMS = listOf(
             Item(MENU_SYSTEM, "운용 현황", "▦", "모니터링", "실거래 · 호기 · 자금"),
+            Item(MENU_MARKET, "시장 차트", "↗", "모니터링", "국내외 지수 · 원화 환율"),
             Item(MENU_INTRADAY, "장중 검색", "◉", "모니터링", "장중 포착 종목"),
             Item(MENU_CANDIDATES, "종가 검색", "⌕", "모니터링", "후보와 3인 합의"),
             Item(MENU_HISTORY, "검색 기록", "◷", "모니터링", "검색기별 포착 기록"),
@@ -161,6 +163,7 @@ class GemsPanel(private val host: GemsHost) {
     private var snapshot: Snapshot? = null
     private var loading = false
     private var menu: String = MENU_SYSTEM
+    private val markets = GemsMarkets()
     private var showFills = false
     private var lastActivity: Activity? = null
     /** 카드를 펼친 종목 — 접었다 폈다만 하고 화면을 다시 그리지 않는다. */
@@ -188,6 +191,12 @@ class GemsPanel(private val host: GemsHost) {
     /** 필요한 값을 모두 읽어 화면을 다시 그린다. 네트워크는 백그라운드. */
     fun refresh(activity: Activity, force: Boolean = false) {
         lastActivity = activity
+        if (menu == MENU_MARKET) {
+            if (force) markets.refresh() else render(activity)
+            return
+        }
+        if (snapshot == null && !loading) render(activity)
+        if (force && menu == MENU_SYSTEM && snapshot != null) markets.refresh()
         if (loading) return
         val last = snapshot
         if (!force && last != null && System.currentTimeMillis() - last.atMillis < 5_000L) {
@@ -213,7 +222,7 @@ class GemsPanel(private val host: GemsHost) {
                 // 화면이 이미 닫혔으면 그리지 않는다 — 죽은 화면을 만지다 터지는 길을 막는다.
                 onUi(activity, "GEMS 화면 갱신") {
                     snapshot = next
-                    render(activity)
+                    if (menu != MENU_MARKET) render(activity)
                 }
             }
         } catch (t: Throwable) {
@@ -372,6 +381,20 @@ class GemsPanel(private val host: GemsHost) {
         }
         // 메뉴 막대가 터져도 아래 카드는 그린다.
         guard(activity, "GEMS 메뉴") { renderNav(activity) }
+        markets.detach()
+        if (menu == MENU_MARKET || (menu == MENU_SYSTEM && box.isShown)) {
+            guard(activity, "시장 차트") {
+                markets.mount(activity, box, menu == MENU_SYSTEM) {
+                    menu = MENU_MARKET
+                    render(activity)
+                }
+            }
+            if (menu == MENU_MARKET) {
+                view.text = "네이버페이 증권  ·  일별 지수와 원화 환율  ·  조회 전용"
+                view.setTextColor(color(activity, R.color.text_dim))
+                return
+            }
+        }
         val data = snapshot
         if (data == null) {
             guard(activity, "GEMS 첫 화면") {
@@ -532,6 +555,7 @@ class GemsPanel(private val host: GemsHost) {
                     if (menu != item.key) {
                         menu = item.key
                         render(activity)
+                        if (item.key != MENU_MARKET && snapshot == null) refresh(activity)
                     }
                 }
             }
@@ -892,6 +916,7 @@ class GemsPanel(private val host: GemsHost) {
         }
         box.addView(card)
 
+        MarketUi(activity).profits(box, performance.items)
         box.addView(section(activity, "기간별", "최근 순"))
         val rowsCard = card(activity)
         if (performance.items.isEmpty()) {
@@ -1099,7 +1124,8 @@ class GemsPanel(private val host: GemsHost) {
         val models: Map<String, GemsJson.ModelScore>,
         val fairPrice: Long?,
         val stopPrice: Long?,
-        val targetPrice: Long?
+        val targetPrice: Long?,
+        val lastCloses: List<Long>
     )
 
     private fun stockOf(row: GemsJson.IntradayRow): Stock = Stock(
@@ -1116,7 +1142,8 @@ class GemsPanel(private val host: GemsHost) {
         models = row.models,
         fairPrice = null,
         stopPrice = null,
-        targetPrice = null
+        targetPrice = null,
+        lastCloses = row.lastCloses
     )
 
     private fun stockOf(candidate: GemsJson.Candidate): Stock = Stock(
@@ -1133,7 +1160,8 @@ class GemsPanel(private val host: GemsHost) {
         models = candidate.models,
         fairPrice = candidate.fairPrice,
         stopPrice = candidate.stopPrice,
-        targetPrice = candidate.targetPrice
+        targetPrice = candidate.targetPrice,
+        lastCloses = candidate.lastCloses
     )
 
     /**
@@ -1191,6 +1219,7 @@ class GemsPanel(private val host: GemsHost) {
             setTextColor(toneColor(activity, pctTone(stock.changePct)))
         })
         card.addView(priceRow)
+        MarketUi(activity).closes(card, stock.lastCloses)
 
         // 3) 포착 검색기 · 거래대금 · 순위
         val meta = ArrayList<String>()
