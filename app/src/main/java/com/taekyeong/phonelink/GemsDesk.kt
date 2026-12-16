@@ -118,6 +118,18 @@ internal open class GemsDeskUi(val a:Activity){
         v.layoutParams=LinearLayout.LayoutParams(if(orientation==LinearLayout.HORIZONTAL)0 else -1,-2,if(orientation==LinearLayout.HORIZONTAL)1f else 0f).apply{topMargin=dp(6);marginEnd=dp(3)}
         v.setOnClickListener{click()};return v
     }
+    /**
+     * v4.8.4 — 긴 목록 카드의 공통 접기/펼치기. 단추를 카드에 붙이고 **펼쳐져 있으면 true**.
+     * 접힌 카드는 제목·요약 줄과 단추만 남아 아래 카드가 바로 보인다.
+     */
+    fun LinearLayout.listToggle(key: String, total: Int, noun: String = "목록", redraw: () -> Unit): Boolean {
+        val fold = GemsFolds.of(key)
+        action(GemsScanList.toggleLabel(fold.open, total, noun)) {
+            fold.toggle()
+            redraw()
+        }
+        return fold.open
+    }
     fun LinearLayout.link(id:String,name:String,data:GemsDeskData){
         if(StockFeed.code.matches(id)) action((name.ifBlank{id})+"   ·   차트와 판단 근거   ›"){StockSheet(a,data,id,name).show()}
     }

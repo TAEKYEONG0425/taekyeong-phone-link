@@ -50,6 +50,89 @@ internal class GemsScanState {
     var closingShowMissed: Boolean = false
     var closingMissedShowing: Int = 40
     var busy: Boolean = false
+
+    /** v4.8.4 — 목록 카드별 접기/펼치기 상태. 처음은 모두 **접힘**. */
+    private val folds = HashMap<String, GemsListFold>()
+
+    /** 이름으로 접기 상태를 꺼낸다 — 같은 이름이면 화면을 다시 그려도 그대로다. */
+    fun fold(key: String): GemsListFold = folds.getOrPut(key) { GemsListFold() }
+
+    val closingFold: GemsListFold get() = fold("closing")
+    val liveFold: GemsListFold get() = fold("live")
+    val hitsFold: GemsListFold get() = fold("hits")
+
+    /**
+     * v4.8.4 — 필터 칩이나 검색어를 바꿨을 때. 찾는 종목이 바로 보이도록 목록을 펼치고
+     * 처음 40종목부터 다시 보여 준다(미포착 목록은 다시 접는다).
+     */
+    fun expandClosingList() {
+        closingFold.expand()
+        showing = 40
+        closingShowMissed = false
+        closingMissedShowing = 40
+    }
+
+    /** v4.8.4 — 「목록 펼치기 ▼ / 목록 접기 ▲」 단추. 접을 때는 미포착 목록도 함께 접는다. */
+    fun toggleClosingList() {
+        closingFold.toggle()
+        if (!closingFold.open) closingShowMissed = false
+    }
+
+    /** v4.8.4 — 장중 실시간·누적 목록의 펼치기/접기. */
+    fun toggle(fold: GemsListFold) {
+        fold.toggle()
+        if (fold.open) showing = 40
+    }
+}
+
+/**
+ * 긴 목록 카드 하나의 접기/펼치기 상태 (v4.8.4).
+ *
+ * 종가 전체 목록·장중 실시간·장중 누적 세 카드가 **기본 접힘**과 같은 규칙을 쓰게 한다.
+ * 화면 없이도 검사할 수 있도록 상태만 따로 둔다(시험 [GemsScanListFoldTest]).
+ */
+internal class GemsListFold {
+    var open: Boolean = false
+        private set
+
+    fun expand() {
+        open = true
+    }
+
+    fun collapse() {
+        open = false
+    }
+
+    fun toggle() {
+        open = !open
+    }
+
+    /** 접혀 있으면 `true` — 목록 줄을 그리지 않는 자리. */
+    val collapsed: Boolean get() = !open
+}
+
+/**
+ * 화면을 다시 그려도 남는 목록 접기 상태 (v4.8.4) — 이름(키)마다 [GemsListFold] 하나.
+ *
+ * 홈·매매·분석처럼 화면 객체를 매번 새로 만드는 곳에서도 접어 둔 상태가 유지된다.
+ */
+internal object GemsFolds {
+    private val folds = HashMap<String, GemsListFold>()
+
+    fun of(key: String): GemsListFold = folds.getOrPut(key) { GemsListFold() }
+}
+
+/**
+ * 긴 목록 카드의 펼치기/접기 단추 글자 (v4.8.4).
+ *
+ * 화면과 단위 시험이 같은 글자를 쓰도록 따로 둔다 — 접힘 `목록 펼치기 ▼ · N종목`,
+ * 펼침 `목록 접기 ▲`.
+ */
+internal object GemsScanList {
+    fun toggleLabel(open: Boolean, total: Int, noun: String = "목록"): String {
+        val head = if (open) noun + " 접기 ▲" else noun + " 펼치기 ▼"
+        return if (total > 0) head + "   ·   " + GemsJson.group(total.toLong()) + "종목" else head
+    }
 }
 
 internal class GemsScanUi(
@@ -87,7 +170,7 @@ internal class GemsScanUi(
         }
     }
 
-    private fun queryRow(hint: String, apply: (String) -> Unit) {
+    private fun queryRow(hint: String, expand: () -> Unit) {
         val line = box.row()
         val input = EditText(a).apply {
             this.hint = hint
@@ -106,15 +189,27 @@ internal class GemsScanUi(
         })
         val go = line.action("검색", true) {
             state.query = input.text.toString().trim()
-            state.showing = 40
-            state.closingMissedShowing = 40
-            state.closingShowMissed = false
+            // v4.8.4 — 검색어를 직접 넣어 조회했으면 그 화면의 목록을 펼쳐 결과를 바로 보여 준다.
+            expand()
             redraw()
         }
         input.setOnEditorActionListener { _, _, _ ->
             go.performClick()
             true
         }
+    }
+
+    /**
+     * v4.8.4 — 긴 목록 카드의 공통 접기/펼치기. 단추를 붙이고, **펼쳐져 있으면 true**.
+     * 접힌 카드는 요약 줄과 단추만 남아 아래 카드가 바로 보인다.
+     */
+    private fun LinearLayout.listToggle(key: String, total: Int, noun: String = "목록"): Boolean {
+        val fold = state.fold(key)
+        action(GemsScanList.toggleLabel(fold.open, total, noun)) {
+            state.toggle(fold)
+            redraw()
+        }
+        return fold.open
     }
 
     /** 강조 표식 — '★ 3개 검색기 포착 · 유료 AI 분석 대상' 처럼 한눈에 보이게 배지를 붙인다(v4.8.3). */
@@ -196,6 +291,7 @@ internal class GemsScanUi(
 
     fun closing() {
         val scan = data.closingScan
+        val names = GemsScan.mergeNames(scan.names, data.session.names)
         box.section(ink).apply {
             txt("종가 검색 · 전체 결과", 15, mint, true)
             txt("검색일  " + (scan.day ?: "--") + "     판정  " + (data.funnel?.status ?: scan.quality), 13, white, true)
@@ -214,7 +310,12 @@ internal class GemsScanUi(
             }
         }
         statusChips()
-        funnel()
+
+        // v4.8.4 — 탭을 열자마자 가장 중요한 유료 AI 분석 후보가 먼저 보이게 맨 위로 올렸다.
+        //           2,879행 전체 목록은 그 아래에서 **기본 접힘**으로 기다린다.
+        closingShortlist(scan, names)
+        // 다른 날짜 조회도 긴 목록 밑에 깔리지 않게 후보 카드 바로 아래에 둔다.
+        remoteBar("close")
 
         val modes = listOf("전체 종가", "2개 이상", "3개 이상", "5개 중복", "종가 순위", "종가 제외")
         box.section().apply {
@@ -222,20 +323,17 @@ internal class GemsScanUi(
             chips(modes, state.closingMode) { index ->
                 state.closingMode = index
                 state.closingMin = when (index) { 1 -> 2; 2 -> 3; 3 -> 5; else -> 0 }
-                state.showing = 40
-                state.closingShowMissed = false
-                state.closingMissedShowing = 40
+                // v4.8.4 — 조건을 바꿔 조회하면 목록을 펼쳐 결과를 바로 보여 준다.
+                state.expandClosingList()
                 redraw()
             }
             chips(listOf("전체 검색기", "1호", "2호", "3호", "4호", "5호"), state.closingUnit) { index ->
                 state.closingUnit = index
-                state.showing = 40
-                state.closingShowMissed = false
-                state.closingMissedShowing = 40
+                state.expandClosingList()
                 redraw()
             }
         }
-        queryRow("종목명 또는 6자리 코드") { redraw() }
+        queryRow("종목명 또는 6자리 코드") { state.expandClosingList() }
 
         val filter = GemsScan.Filter(
             query = state.query,
@@ -245,15 +343,49 @@ internal class GemsScanUi(
         )
         // v4.8.3 — 검색기에 걸린 종목을 무조건 맨 위로. 중복 많은 순 → 유료 분석 대상 → 거래대금 순.
         val rows = GemsScan.sortClosing(scan, GemsScan.filterClosing(scan, filter))
+        closingList(scan, rows, names)
+
+        funnel()
+    }
+
+    /**
+     * 최종 압축 후보 · 유료 AI 분석 대상 — 종가 검색에서 **맨 먼저** 보이는 카드(v4.8.4).
+     * 이 카드가 긴 전체 목록에 밀려 아래로 숨지 않도록 화면 맨 위에 둔다.
+     */
+    private fun closingShortlist(scan: GemsScan.ClosingScan, names: Map<String, String>) {
+        val shortlist = box.section(0xffe9f8f4.toInt())
+        shortlist.txt("최종 압축 후보 · 유료 AI 분석 대상 " + scan.shortlist.size + "종목", 14, ink, true)
+        if (scan.shortlist.isEmpty()) {
+            shortlist.txt("압축 후보를 받지 못했습니다 · --", 12, sub)
+            return
+        }
+        val ordered = scan.shortlist.sortedWith(
+            compareByDescending<GemsScan.ShortlistRow> { it.rank ?: Long.MIN_VALUE }
+        )
+        for (item in ordered.take(30)) {
+            val name = item.name ?: GemsScan.nameOf(names, item.code)
+            stockLine(shortlist,
+                (item.rank?.let { "순위 " + it + "  " } ?: "") + name + "  (" + item.code + ")" +
+                    "   종가 " + won(item.close),
+                item.code, name, teal, true
+            )
+            scan.reviews[item.code]?.let { shortlist.closingReview(it) }
+        }
+        if (ordered.size > 30) shortlist.txt("위 30종목만 보여 줍니다 · 전체 " + ordered.size + "종목", 11, sub)
+    }
+
+    /**
+     * 종가 검색 **전체 목록** 카드 (v4.8.4).
+     *
+     * 기본은 접힘 — 요약(`표시 N종목 / 전체 N종목`, `포착 N 먼저 · 미포착 M 아래`)과
+     * `목록 펼치기 ▼` 단추만 남겨 아래 카드가 바로 보이게 한다. 필터·검색어를 바꾸면
+     * [GemsScanState.expandClosingList] 로 펼쳐지고, `목록 접기 ▲` 로 다시 접힌다.
+     */
+    private fun closingList(scan: GemsScan.ClosingScan, rows: List<GemsScan.ClosingRow>, names: Map<String, String>) {
         val matchedRows = rows.filter { it.matched }
         val missedRows = rows.filter { !it.matched }
-        val names = GemsScan.mergeNames(scan.names, data.session.names)
         val sum = box.section()
         sum.txt("표시 " + rows.size + "종목  /  전체 " + scan.rows.size + "종목", 13, ink, true)
-        if (rows.isNotEmpty()) {
-            sum.txt("포착 " + matchedRows.size + "종목 먼저  ·  미포착 " + missedRows.size + "종목 아래", 12, teal, true)
-            sum.txt("정렬 · 검색기에 걸린 종목 먼저 → 중복 많은 순 → 유료 분석 대상 → 거래대금 순", 11, sub)
-        }
         if (rows.isEmpty()) {
             sum.txt(
                 when {
@@ -262,7 +394,16 @@ internal class GemsScanUi(
                     else -> "조건에 맞는 종목이 없습니다 · 조건을 바꿔 보세요."
                 }, 12, sub
             )
+            return
         }
+        sum.txt("포착 " + matchedRows.size + "종목 먼저  ·  미포착 " + missedRows.size + "종목 아래", 12, teal, true)
+        sum.action(GemsScanList.toggleLabel(state.closingFold.open, rows.size)) {
+            state.toggleClosingList()
+            redraw()
+        }
+        if (state.closingFold.collapsed) return
+
+        sum.txt("정렬 · 검색기에 걸린 종목 먼저 → 중복 많은 순 → 유료 분석 대상 → 거래대금 순", 11, sub)
 
         fun addRow(row: GemsScan.ClosingRow) {
             val name = GemsScan.nameOf(names, row.code)
@@ -316,24 +457,10 @@ internal class GemsScanUi(
                 }
             }
         }
-
-        val shortlist = box.section(0xffe9f8f4.toInt())
-        shortlist.txt("최종 압축 후보 · 유료 AI 분석 대상 " + scan.shortlist.size + "종목", 14, ink, true)
-        if (scan.shortlist.isEmpty()) {
-            shortlist.txt("압축 후보를 받지 못했습니다 · --", 12, sub)
+        sum.action(GemsScanList.toggleLabel(true, rows.size)) {
+            state.toggleClosingList()
+            redraw()
         }
-        val orderedShortlist = scan.shortlist.sortedWith(
-            compareByDescending<GemsScan.ShortlistRow> { it.rank ?: Long.MIN_VALUE }
-        )
-        for (item in orderedShortlist.take(30)) {
-            val name = item.name ?: GemsScan.nameOf(names, item.code)
-            stockLine(shortlist,
-                (item.rank?.let { "순위 " + it + "  " } ?: "") + name + "  (" + item.code + ")   종가 " + won(item.close),
-                item.code, name, teal, true
-            )
-            scan.reviews[item.code]?.let { shortlist.closingReview(it) }
-        }
-        remoteBar("close")
     }
 
     // ------------------------------------------------------------ 2. 장중 누적 포착 · AI 판단
@@ -363,17 +490,23 @@ internal class GemsScanUi(
             chips(tabs, state.sessionTab) { index ->
                 state.sessionTab = index
                 state.showing = 40
+                state.hitsFold.collapse()
                 redraw()
             }
             if (state.sessionTab == 0) {
                 chips(listOf("전체 검색기", "1호", "2호", "3호", "4호", "5호"), state.sessionUnit) { index ->
                     state.sessionUnit = index
+                    // v4.8.4 — 검색기를 골라 조회하면 누적 목록을 펼쳐 결과를 바로 보여 준다.
+                    state.hitsFold.expand()
                     state.showing = 40
                     redraw()
                 }
             }
         }
-        queryRow("종목명 또는 6자리 코드") { redraw() }
+        queryRow("종목명 또는 6자리 코드") {
+            state.hitsFold.expand()
+            state.showing = 40
+        }
 
         val names = GemsScan.mergeNames(session.names, data.closingScan.names)
         val filter = GemsScan.Filter(query = state.query, unit = if (state.sessionTab == 0) state.sessionUnit else 0)
@@ -395,7 +528,6 @@ internal class GemsScanUi(
             "장중 누적 포착 " + rows.size + "건  /  " + session.symbols + "종목" +
                 "   ·   최초·최근 시각과 관측 횟수는 서로 다른 관측 기록 기준", 12, ink, true
         )
-        if (rows.isNotEmpty()) sec.txt("정렬 · 중복 포착 많은 순 → 거래대금 순 → 최근 관측이 늦은 순", 11, sub)
         if (rows.isEmpty()) {
             sec.txt(
                 if (session.error != null) "자료 확인 필요 · 누적 포착을 받지 못했습니다."
@@ -403,6 +535,13 @@ internal class GemsScanUi(
             )
             return
         }
+        // v4.8.4 — 긴 누적 목록은 기본 접힘. 검색기 칩·검색어로 조회하면 펼쳐진다.
+        sec.action(GemsScanList.toggleLabel(state.hitsFold.open, rows.size, "누적 목록")) {
+            state.toggle(state.hitsFold)
+            redraw()
+        }
+        if (state.hitsFold.collapsed) return
+        sec.txt("정렬 · 중복 포착 많은 순 → 거래대금 순 → 최근 관측이 늦은 순", 11, sub)
         for (row in rows.take(state.showing)) {
             val name = GemsScan.nameOf(names, row.code)
             val badge = captureBadge(row.combined, false)
@@ -432,6 +571,7 @@ internal class GemsScanUi(
             sec.txt("6호 뉴스 기록이 없습니다 · --", 12, sub)
             return
         }
+        if (!sec.listToggle("news", session.news.size, "뉴스 목록")) return
         val term = state.query.trim().lowercase()
         for (row in session.news.filter {
             term.isEmpty() || it.code.lowercase().contains(term) ||
@@ -458,6 +598,7 @@ internal class GemsScanUi(
             )
             return
         }
+        if (!sec.listToggle("reviews", rows.size, "AI 판단 목록")) return
         for (review in rows.take(state.showing)) {
             val name = review.name ?: GemsScan.nameOf(names, review.symbol)
             val head = column()
@@ -515,6 +656,7 @@ internal class GemsScanUi(
             sec.txt("제외 사유 기록이 없습니다 · --", 12, sub)
             return
         }
+        if (!sec.listToggle("excluded", session.excluded.size, "제외 목록")) return
         val term = state.query.trim().lowercase()
         for ((code, reason) in session.excluded.filter {
             term.isEmpty() || it.key.lowercase().contains(term) ||
@@ -557,6 +699,12 @@ internal class GemsScanUi(
         val names = GemsScan.mergeNames(data.session.names, data.closingScan.names)
         // v4.8.3 — 중복 포착 수 많은 순 → 거래대금 순 → 관측이 늦은 순.
         val rows = GemsScan.sortLive(live.rows)
+        // v4.8.4 — 포착 종목 목록은 기본 접힘. 요약(현재 포착·유료 분석)을 먼저 보여 준다.
+        sec.action(GemsScanList.toggleLabel(state.liveFold.open, rows.size, "실시간 목록")) {
+            state.toggle(state.liveFold)
+            redraw()
+        }
+        if (state.liveFold.collapsed) return
         sec.txt("정렬 · 중복 포착 많은 순 → 거래대금 순 → 관측 최신 순", 11, sub)
         for (row in rows.take(state.showing)) {
             val name = GemsScan.nameOf(names, row.code)
@@ -626,6 +774,7 @@ internal class GemsScanUi(
             sec.txt("회차 기록을 받지 못했습니다 · --", 12, sub)
             return
         }
+        if (!sec.listToggle("rounds", rows.size, "회차 기록")) return
         val days = rows.mapNotNull { it.str("day").ifBlank { null } }.distinct()
         if (days.isNotEmpty()) {
             sec.chips(listOf("전체 날짜") + days.take(8), state.roundDay + 1) { index ->
@@ -691,6 +840,8 @@ internal class GemsScanUi(
         )
         sec.txt("읽은 길 " + state.pageVia, 11, sub)
         if (page.overlap.isNotEmpty()) sec.txt("중복 " + GemsScan.overlapText(page.overlap) + "   ·   대조 " + count(page.coverage), 11, sub)
+        // v4.8.4 — 날짜별 이력도 기본 접힘. 요약만 보고 필요할 때 펼친다.
+        if (!sec.listToggle("page-" + group, page.size, "이력 목록")) return
         when (group) {
             "close" -> {
                 // v4.8.3 — 이 날짜의 종착 목록도 걸린 종목을 맨 위로.

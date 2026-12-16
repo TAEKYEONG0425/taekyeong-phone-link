@@ -170,6 +170,8 @@ class GemsPanel(private val host: GemsHost) {
     private val scanState = GemsScanState()
     /** 백그라운드에서 미리 만든 데스크 자료 — 화면이 zlib 을 메인 스레드에서 풀지 않게. */
     private var deskData: GemsDeskData? = null
+    /** v4.8.4 — 장중 후보 종목 카드 묶음을 펼쳐 두었는지. 처음은 접힘. */
+    private var intradayOpen = false
     /** 카드를 펼친 종목 — 접었다 폈다만 하고 화면을 다시 그리지 않는다. */
     private val expanded = LinkedHashSet<String>()
 
@@ -395,13 +397,30 @@ class GemsPanel(private val host: GemsHost) {
         guard(activity, "GEMS 메뉴") { renderNav(activity) }
         markets.detach()
         val desk=deskData ?: GemsDeskData(snapshot?.relay)
-        val workspace=GemsHome(activity,box,desk){menu=it;render(activity)}
+        val workspace=GemsHome(activity,box,desk,{menu=it;render(activity)}){render(activity)}
         val scan=GemsScanUi(activity,box,desk,scanState){render(activity)}
+        // v4.8.4 — 홈에서는 「시장 한눈에」를 맨 위에 둔다. 시세가 늦게 와도 이 카드만 다시 그리고
+        //           (host 컨테이너) 아래 운용 현황 카드는 그대로 남는다.
+        if (menu == MENU_SYSTEM && box.isShown) {
+            guard(activity, "시장 한눈에") {
+                markets.mount(activity, box, true) {
+                    menu = MENU_MARKET
+                    render(activity)
+                }
+            }
+        }
         guard(activity,"GEMS 대시보드"){
             when(menu){
                 MENU_SYSTEM -> if(snapshot?.relay!=null){workspace.overview();guard(activity,"검색 단계"){scan.funnel()}} else workspace.search()
                 MENU_MARKET -> workspace.search()
-                MENU_INTRADAY -> {workspace.search();if(snapshot!=null)guard(activity,"장중 실시간"){scan.live()}}
+                MENU_INTRADAY -> {
+                    workspace.search()
+                    // v4.8.4 — 장중 후보(승격 후보) 요약을 먼저, 긴 실시간 목록은 그 아래에 접어 둔다.
+                    if (snapshot != null) {
+                        guard(activity, "장중 후보") { renderIntraday(activity, snapshot!!) }
+                        guard(activity, "장중 실시간") { scan.live() }
+                    }
+                }
                 MENU_CANDIDATES -> {workspace.search();if(snapshot!=null)guard(activity,"종가 전체 결과"){scan.closing()}}
                 MENU_HISTORY -> {workspace.search();if(snapshot!=null)guard(activity,"검색 이력"){scan.session()}}
                 MENU_PERFORMANCE -> workspace.scores()
@@ -410,19 +429,17 @@ class GemsPanel(private val host: GemsHost) {
                 MENU_NEWS -> if(snapshot?.relay!=null)workspace.news()
             }
         }
-        if (menu == MENU_MARKET || (menu == MENU_SYSTEM && box.isShown)) {
+        if (menu == MENU_MARKET) {
             guard(activity, "시장 차트") {
-                markets.mount(activity, box, menu == MENU_SYSTEM) {
+                markets.mount(activity, box, false) {
                     menu = MENU_MARKET
                     render(activity)
                 }
             }
-            if (menu == MENU_MARKET) {
-                guard(activity,"시장 동향"){GemsBreadth(activity).mount(box)}
-                view.text = "네이버페이 증권 · Yahoo Finance  |  지연 가능"
-                view.setTextColor(color(activity, R.color.text_dim))
-                return
-            }
+            guard(activity,"시장 동향"){GemsBreadth(activity).mount(box)}
+            view.text = "네이버페이 증권 · Yahoo Finance  |  지연 가능"
+            view.setTextColor(color(activity, R.color.text_dim))
+            return
         }
         val data = snapshot
         if (data == null) {
@@ -441,7 +458,6 @@ class GemsPanel(private val host: GemsHost) {
         }
 
         when (menu) {
-            MENU_INTRADAY -> guard(activity, "장중 검색") { renderIntraday(activity, data) }
             MENU_CANDIDATES -> guard(activity, "종가 검색") { renderCandidates(activity, data) }
             // 오라클 중계면 검색 이력 화면(회차·누적·뉴스·AI 판단)이 같은 회차 기록을 이미 보여 준다 —
             // 같은 줄을 두 번 그리지 않도록 예전 카드는 PC 게이트웨이 직접일 때만 쓴다.
@@ -788,7 +804,34 @@ class GemsPanel(private val host: GemsHost) {
         for (row in intraday.items.take(40)) {
             cards.add(stockCard(activity, data, stockOf(row)))
         }
-        addStockCards(activity, cards)
+        // v4.8.4 — 40장짜리 종목 카드는 기본 접힘. 단추 하나로 접고 편다(요약 줄은 늘 보인다).
+        val rows = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = if (intradayOpen) View.VISIBLE else View.GONE
+        }
+        val toggle = TextView(activity).apply {
+            text = GemsScanList.toggleLabel(intradayOpen, intraday.items.size, "장중 후보 목록")
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(color(activity, if (intradayOpen) R.color.primary_dark else R.color.primary))
+            setBackgroundResource(if (intradayOpen) R.drawable.bg_pill_blue else R.drawable.bg_pill_soft)
+            minHeight = dp(activity, 44)
+            isClickable = true
+            setPadding(dp(activity, 10), dp(activity, 8), dp(activity, 10), dp(activity, 8))
+        }
+        toggle.setOnClickListener {
+            intradayOpen = !intradayOpen
+            rows.visibility = if (intradayOpen) View.VISIBLE else View.GONE
+            toggle.text = GemsScanList.toggleLabel(intradayOpen, intraday.items.size, "장중 후보 목록")
+            toggle.setTextColor(color(activity, if (intradayOpen) R.color.primary_dark else R.color.primary))
+            toggle.setBackgroundResource(if (intradayOpen) R.drawable.bg_pill_blue else R.drawable.bg_pill_soft)
+        }
+        box.addView(toggle, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(activity, 6)
+        })
+        box.addView(rows)
+        addStockCards(activity, cards, rows)
         if (intraday.items.size > 40) {
             box.addView(note(activity, "위 40종목만 보여 줍니다 · 전체 " + intraday.items.size + "종목"))
         }
@@ -846,11 +889,16 @@ class GemsPanel(private val host: GemsHost) {
             box.addView(note(activity, "지금 승격된 후보가 없습니다. PC 가 검색기를 돌리면 여기에 들어옵니다."))
             return
         }
-        val cards = ArrayList<View>()
-        for (candidate in candidates.items.take(20)) {
-            cards.add(stockCard(activity, data, stockOf(candidate)))
+        // v4.8.4 — 후보 종목 카드 20장은 기본 접힘.
+        val candidateRows = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        if (foldButton(activity, candidateRows, "candidates", candidates.items.size, "후보 목록")) {
+            val cards = ArrayList<View>()
+            for (candidate in candidates.items.take(20)) {
+                cards.add(stockCard(activity, data, stockOf(candidate)))
+            }
+            addStockCards(activity, cards, candidateRows)
         }
-        addStockCards(activity, cards)
+        box.addView(candidateRows)
         if (candidates.items.size > 20) {
             box.addView(note(activity, "위 20개만 보여 줍니다 · 전체 " + candidates.items.size + "개"))
         }
@@ -876,6 +924,11 @@ class GemsPanel(private val host: GemsHost) {
         val card = card(activity)
         card.addView(titleRow(activity, "기록 " + history.items.size + "줄 · " + history.status, R.color.text))
         if (history.items.isEmpty()) card.addView(note(activity, "검색 기록이 없습니다 · 상태 " + history.status))
+        // v4.8.4 — 긴 기록 목록은 기본 접힘.
+        if (!foldButton(activity, card, "history", history.items.size, "기록 목록")) {
+            box.addView(card)
+            return
+        }
         for (row in history.items.take(60)) {
             val head = ArrayList<String>()
             (GemsJson.clock(row.at) ?: row.day ?: "--").let { head.add(it) }
@@ -914,6 +967,11 @@ class GemsPanel(private val host: GemsHost) {
         val card = card(activity)
         card.addView(titleRow(activity, "기록 " + journal.items.size + "건 · " + journal.status, R.color.text))
         if (journal.items.isEmpty()) card.addView(note(activity, "매매일지가 아직 없습니다 · 상태 " + journal.status))
+        // v4.8.4 — 매매일지도 기본 접힘.
+        if (!foldButton(activity, card, "journal-legacy", journal.items.size, "일지 목록")) {
+            box.addView(card)
+            return
+        }
         for (row in journal.items.take(60)) {
             card.addView(
                 titleRow(
@@ -971,6 +1029,11 @@ class GemsPanel(private val host: GemsHost) {
         if (performance.items.isEmpty()) {
             rowsCard.addView(note(activity, "기간별 기록이 없습니다 · 상태 " + performance.status))
         }
+        // v4.8.4 — 기간별 목록은 기본 접힘.
+        if (!foldButton(activity, rowsCard, "performance", performance.items.size, "기간별 목록")) {
+            box.addView(rowsCard)
+            return
+        }
         for (row in performance.items.take(40)) {
             rowsCard.addView(line(activity, row.label, metricText(row), metricTone(row)))
         }
@@ -998,6 +1061,12 @@ class GemsPanel(private val host: GemsHost) {
         val card = card(activity)
         if (searchers.items.isEmpty()) {
             card.addView(note(activity, "검색기 목록을 받지 못했습니다 · 상태 " + searchers.status))
+        }
+        // v4.8.4 — 검색기 목록은 기본 접힘.
+        if (!foldButton(activity, card, "searchers", searchers.items.size, "검색기 목록")) {
+            card.addView(note(activity, "상태 " + searchers.status + reasons(searchers.reasons)))
+            box.addView(card)
+            return
         }
         for (row in searchers.items) {
             card.addView(
@@ -1078,17 +1147,19 @@ class GemsPanel(private val host: GemsHost) {
         if (data.relay != null) {
             box.addView(section(activity, "받은 메뉴", "오라클 중계가 보관한 섹션"))
             val menuCard = card(activity)
-            for (item in ITEMS) {
-                val incoming = data.relay.has(item.key)
-                val at = data.relay.at(item.key)
-                menuCard.addView(
-                    line(
-                        activity,
-                        item.label,
-                        if (incoming) (GemsJson.clock(at) ?: "받음") else "안 옴",
-                        if (incoming) "OK" else "WARN"
+            if (foldButton(activity, menuCard, "relay-menu", ITEMS.size, "받은 메뉴")) {
+                for (item in ITEMS) {
+                    val incoming = data.relay.has(item.key)
+                    val at = data.relay.at(item.key)
+                    menuCard.addView(
+                        line(
+                            activity,
+                            item.label,
+                            if (incoming) (GemsJson.clock(at) ?: "받음") else "안 옴",
+                            if (incoming) "OK" else "WARN"
+                        )
                     )
-                )
+                }
             }
             box.addView(menuCard)
         }
@@ -1102,7 +1173,7 @@ class GemsPanel(private val host: GemsHost) {
             connectionCard.addView(note(activity, if (data.missing(MENU_CONNECTIONS)) "아직 오지 않았습니다 · --" else "연결 목록을 받지 못했습니다 · --"))
         } else if (connections.items.isEmpty()) {
             connectionCard.addView(note(activity, "연결 목록이 비어 있습니다 · 상태 " + connections.status))
-        } else {
+        } else if (foldButton(activity, connectionCard, "connections", connections.items.size, "연결 목록")) {
             for (row in connections.items) {
                 connectionCard.addView(
                     line(
@@ -1424,8 +1495,8 @@ class GemsPanel(private val host: GemsHost) {
     }
 
     /** 좁은 폰/접힌 폴드는 1열, 펼친 폴드(600dp~)는 2열. */
-    private fun addStockCards(activity: Activity, cards: List<View>) {
-        val box = body ?: return
+    private fun addStockCards(activity: Activity, cards: List<View>, into: LinearLayout? = null) {
+        val box = into ?: body ?: return
         val columns = if (wide(activity)) 2 else 1
         if (columns == 1) {
             cards.forEach { box.addView(it) }
@@ -1933,6 +2004,46 @@ class GemsPanel(private val host: GemsHost) {
     private fun roomLabel(activity: Activity): String {
         val saved = Prefs.gemsRoom(activity).ifBlank { GemsJson.GEMS_ROOM_DEFAULT }
         return saved + if (saved == GemsJson.GEMS_ROOM_DEFAULT) " (기본)" else ""
+    }
+
+    /**
+     * v4.8.4 — 목록 카드의 접기/펼치기 단추. **펼쳐져 있으면 true**.
+     * 접힌 카드는 제목·요약 줄과 단추만 남는다.
+     */
+    private fun foldButton(
+        activity: Activity,
+        card: LinearLayout,
+        key: String,
+        total: Int,
+        noun: String = "목록"
+    ): Boolean {
+        val fold = GemsFolds.of(key)
+        val button = TextView(activity).apply {
+            text = GemsScanList.toggleLabel(fold.open, total, noun)
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(color(activity, if (fold.open) R.color.primary_dark else R.color.primary))
+            setBackgroundResource(if (fold.open) R.drawable.bg_pill_blue else R.drawable.bg_pill_soft)
+            minHeight = dp(activity, 44)
+            isClickable = true
+            setPadding(dp(activity, 10), dp(activity, 8), dp(activity, 10), dp(activity, 8))
+            setOnClickListener {
+                fold.toggle()
+                render(activity)
+            }
+        }
+        card.addView(
+            button,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(activity, 6)
+                bottomMargin = dp(activity, 4)
+            }
+        )
+        return fold.open
     }
 
     private fun card(activity: Activity): LinearLayout = LinearLayout(activity).apply {
