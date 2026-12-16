@@ -685,6 +685,15 @@ object Prefs {
         sp(c).edit().putString("gems_relay_token", v.trim()).apply()
 
     /**
+     * 오라클 경유 한 종목 AI 분석 요청 전용 토큰(`GEMS_SINGLE_REVIEW_TOKEN`, v4.8.6).
+     * 조회 열쇠(`gems_relay_token`)와 **따로** 저장한다 — 읽기 권한을 분석 요청에 섞지 않는다.
+     */
+    fun gemsSingleReviewToken(c: Context): String = sp(c).getString("gems_single_review_token", "") ?: ""
+
+    fun setGemsSingleReviewToken(c: Context, v: String) =
+        sp(c).edit().putString("gems_single_review_token", v.trim()).apply()
+
+    /**
      * GEMS 게이트웨이 주소. 저장값이 비었거나 형식이 틀리면 기본 PC 주소를 쓴다
      * ([GemsJson.normalizeBase]). 토큰과 함께 이 파일에만 있고 저장소에는 없다.
      */

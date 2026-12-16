@@ -222,73 +222,181 @@ internal class StockSheet(a:Activity,private var data:GemsDeskData,private val i
     }
     private fun Activity.lifecycleOK()=!isFinishing && !isDestroyed
 
-    // ------------------------------------------------------------ v4.8.5 한 종목 AI 분석 (gems-single-v481)
-    // PC Tailscale HTTPS 경로로만 새 분석을 요청한다. 오라클 조회 열쇠만으로는 유료 요청을 보낼 수 없다.
+    // ------------------------------------------------------------ v4.8.6 오라클 경유 한 종목 AI 분석
+    // 오라클 중계 모드(sslip.io/중계 주소)는 `POST/GET /api/gems/single-review/{day}/{symbol}` 을
+    // `GEMS_SINGLE_REVIEW_TOKEN`(읽기 열쇠와 분리) Bearer 로 부른다.
+    // PC 게이트웨이 직접 모드의 Tailscale HTTPS 경로(`/api/v1/swing/single-review/…`)도 그대로 둔다.
     private val manualBox=column()
     private var requesting=false
     private var manualTag=0
     private var manualStartAt=0L
+
+    private fun manualTargetMode():SingleReviewMode?=GemsPrivate.singleReviewMode(
+        GemsJson.sourceOf(Prefs.gemsSource(a))==GemsJson.SOURCE_RELAY,
+        GemsApi.base(a),
+        GemsRelay.base(a)
+    )
+
+    private fun manualBase(mode:SingleReviewMode):String =
+        if(mode==SingleReviewMode.ORACLE_RELAY) GemsRelay.base(a) else GemsApi.base(a)
+
     private fun askManual(){
         val day=data.closingScan.day
         if(requesting || stopped) return
         if(day==null || !Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}").matches(day)){
             manualBox.txt("PC에서 최근 종가 기준일을 먼저 받아 주세요.",13,sub);return
         }
-        val base=GemsApi.base(a)
-        if(runCatching{GemsPrivate.endpoint(base)}.isFailure){
-            manualBox.txt("새 분석은 PC Tailscale HTTPS 연결에서 요청할 수 있습니다. 오라클에서는 저장된 결과를 봅니다.",13,sub);return
+        val mode=manualTargetMode()
+        if(mode==null){
+            manualBox.txt("설정에서 오라클 중계 주소 또는 PC Tailscale HTTPS 주소를 확인하세요.",13,sub);return
         }
+        if(mode==SingleReviewMode.ORACLE_RELAY){
+            val saved=Prefs.gemsSingleReviewToken(a).trim()
+            if(saved.isEmpty()){
+                promptSingleReviewToken(day)
+                return
+            }
+            val token=GemsPrivate.singleReviewToken(mode,saved,"",Prefs.gemsRelayToken(a))
+            if(token==null){
+                manualBox.txt("분석 요청 전용 토큰(GEMS_SINGLE_REVIEW_TOKEN)이 조회용 중계 열쇠와 다르지 않거나 형식이 올바르지 않습니다. 설정에서 확인해 주세요.",13,sub);return
+            }
+            confirmManual(day,mode,token)
+            return
+        }
+        val base=GemsApi.base(a)
         val field=EditText(a).apply{
             inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             hint="PC 전용 제어 토큰";isSingleLine=true
             importantForAutofill=View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         }
         val confirm=AlertDialog.Builder(a).setTitle("$name ($id) 한 종목 분석")
-            .setMessage("$day 확정 종가 기준입니다. 기존 의견을 먼저 확인합니다. GPT·Gemini 유료 호출과 태콩방 요청이 발생할 수 있습니다. 자동매매에는 반영되지 않습니다.\n$base")
+            .setMessage("$day 확정 종가 기준입니다. 분석을 요청할까요? 기존 의견을 먼저 확인합니다. GPT·Gemini 유료 호출과 태콩방 요청이 발생할 수 있습니다. 자동매매에는 반영되지 않습니다.\n$base")
             .setView(field).setNegativeButton("취소",null).setPositiveButton("분석 요청"){_,_ ->
                 val key=field.text.toString().trim()
                 field.text.clear()
                 if(!stopped && !requesting && key.isNotEmpty()) {
-                    requesting=true
-                    val tag=++manualTag
-                    manualStartAt=android.os.SystemClock.elapsedRealtime()
-                    manualBox.removeAllViews()
-                    manualBox.txt("PC에 개별 분석 요청 중 · 최대 40초 기다립니다",13,blue)
-                    pool.execute { fetchManual(base,key,day,true,tag) }
+                    if(!GemsPrivate.validToken(key)) manualBox.txt("PC 전용 토큰 형식을 확인하세요.",13,sub)
+                    else startManual(day,mode,key)
                 }
             }.create()
         confirm.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         confirm.show()
     }
-    private fun fetchManual(base:String,key:String,day:String,submit:Boolean,tag:Int){
+
+    private fun promptSingleReviewToken(day:String){
+        val field=EditText(a).apply{
+            inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            hint="GEMS_SINGLE_REVIEW_TOKEN";isSingleLine=true
+            importantForAutofill=View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        }
+        val dlg=AlertDialog.Builder(a).setTitle("분석 요청 전용 토큰")
+            .setMessage("오라클 경유 분석 요청에는 조회 열쇠(GEMS_RELAY_TOKEN)와 다른 GEMS_SINGLE_REVIEW_TOKEN 이 필요합니다. 여기에 입력하면 이 폰에 저장합니다.")
+            .setView(field).setNegativeButton("닫기",null).setPositiveButton("저장하고 계속"){_,_ ->
+                val entered=field.text.toString().trim()
+                field.text.clear()
+                if(stopped || requesting || entered.isEmpty()) return@setPositiveButton
+                if(entered==Prefs.gemsRelayToken(a).trim()){
+                    manualBox.txt("조회용 중계 열쇠와 다른 분석 요청 전용 토큰을 넣어 주세요.",13,sub);return@setPositiveButton
+                }
+                if(!GemsPrivate.validToken(entered)){
+                    manualBox.txt("공백 없는 토큰 값을 넣어 주세요.",13,sub);return@setPositiveButton
+                }
+                Prefs.setGemsSingleReviewToken(a,entered)
+                confirmManual(day,SingleReviewMode.ORACLE_RELAY,entered)
+            }.create()
+        dlg.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        dlg.show()
+    }
+
+    private fun confirmManual(day:String,mode:SingleReviewMode,token:String){
+        if(requesting || stopped) return
+        val base=manualBase(mode)
+        val where=if(mode==SingleReviewMode.ORACLE_RELAY) "오라클 중계" else "PC Tailscale"
+        val confirm=AlertDialog.Builder(a).setTitle("$name ($id) 한 종목 분석")
+            .setMessage("$day 확정 종가 기준입니다. 분석을 요청할까요?\n기존 의견을 먼저 확인합니다. GPT·Gemini 유료 호출과 태콩방 요청이 발생할 수 있습니다. 자동매매에는 반영되지 않습니다.\n$where · $base")
+            .setNegativeButton("취소",null).setPositiveButton("분석 요청"){_,_ ->
+                if(!stopped && !requesting) startManual(day,mode,token)
+            }.create()
+        confirm.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        confirm.show()
+    }
+
+    private fun startManual(day:String,mode:SingleReviewMode,token:String){
+        requesting=true
+        val tag=++manualTag
+        manualStartAt=android.os.SystemClock.elapsedRealtime()
+        manualBox.removeAllViews()
+        manualBox.txt(if(mode==SingleReviewMode.ORACLE_RELAY) "오라클 중계로 개별 분석 요청 중 · 최대 40초 기다립니다" else "PC에 개별 분석 요청 중 · 최대 40초 기다립니다",13,blue)
+        val base=manualBase(mode)
+        pool.execute { fetchManual(mode,base,token,day,true,tag) }
+    }
+
+    private class ManualReply(val code:Int,val body:String)
+    private class ManualResult(val review:GemsScan.SessionReview?,val pending:Boolean)
+
+    private fun parseManual(body:String,day:String,symbol:String):ManualResult?{
+        val obj=runCatching{JSONObject(body)}.getOrNull() ?: return null
+        val row=obj.optJSONObject("review") ?: obj.optJSONObject("row") ?: obj
+        val review=GemsScan.manualRow(row,day)?.takeIf{it.symbol==symbol}
+        val pending=obj.optBoolean("pending") || row.optBoolean("pending")
+        if(review==null && !pending) return null
+        return ManualResult(review,pending)
+    }
+
+    private fun manualError(code:Int,body:String):String{
+        val server=runCatching{
+            val o=JSONObject(body)
+            listOf("error","message","detail").firstNotNullOfOrNull{k->o.optString(k).trim().takeIf{it.isNotEmpty()}}
+        }.getOrNull()
+        return when(code){
+            200 -> server ?: "결과 미확인 · 응답을 해석하지 못했습니다. 자동 재요청하지 않습니다."
+            401,403 -> "분석 요청이 거절되었습니다 · 분석 요청 전용 토큰(GEMS_SINGLE_REVIEW_TOKEN)을 확인하세요"+(server?.let{" (서버: $it)"}?: "")
+            404 -> "분석 요청 경로를 찾지 못했습니다 · 중계 서버 버전을 확인하세요"
+            409 -> server ?: "이미 처리 중이거나 상태가 바뀌었습니다"
+            429 -> "분석 요청 한도에 걸렸습니다"+(server?.let{" · $it"}?: " · 잠시 뒤 다시 시도하세요")
+            in 500..599 -> server ?: "서버 오류(HTTP $code)"
+            else -> server ?: "결과 미확인(HTTP $code) · 연결과 기준일을 확인하세요"
+        }
+    }
+
+    private fun fetchManual(mode:SingleReviewMode,base:String,key:String,day:String,submit:Boolean,tag:Int){
         if(stopped || tag!=manualTag)return
-        val result=runCatching {
-            val conn=GemsPrivate.connect(base,"/single-review/$day/$id",key)
+        val reply=runCatching {
+            val url=GemsPrivate.singleReviewUrl(mode,base,day,id)
+            val conn=GemsPrivate.open(url,key)
             try {
                 if(submit){
                     conn.requestMethod="POST";conn.doOutput=true
                     conn.setRequestProperty("Content-Type","application/json")
-                    conn.outputStream.use { it.write("""{"confirm":true}""".toByteArray()) }
+                    conn.setRequestProperty("Accept","application/json")
+                    val bytes="""{"confirm":true}""".toByteArray(Charsets.UTF_8)
+                    conn.setFixedLengthStreamingMode(bytes.size)
+                    conn.outputStream.use { it.write(bytes) }
                 }
-                require(conn.responseCode==200)
-                val obj=JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
-                val r=requireNotNull(GemsScan.manualRow(obj,day))
-                require(r.symbol==id)
-                Pair(r,obj.optBoolean("pending"))
+                val code=conn.responseCode
+                val stream=if(code in 200..299) conn.inputStream else conn.errorStream
+                val body=stream?.bufferedReader()?.use{it.readText()}.orEmpty()
+                ManualReply(code,body)
             } finally {conn.disconnect()}
         }.getOrNull()
         a.runOnUiThread {
             if(stopped || tag!=manualTag)return@runOnUiThread
             manualBox.removeAllViews()
             val elapsed=android.os.SystemClock.elapsedRealtime()-manualStartAt
-            requesting=result?.second==true && elapsed<40_000L
-            if(result==null) manualBox.txt("결과 미확인 · PC 연결, 전용 토큰, 기준일을 확인하세요. 자동 재요청하지 않습니다.",13,sub)
-            else {
-                manualBox.closingReview(result.first)
-                if(result.second && !requesting) manualBox.txt("40초가 지나 더 기다리지 않았습니다 · 위는 지금까지 받은 의견입니다.",12,sub)
+            val result=reply?.takeIf{it.code in 200..299}?.let{parseManual(it.body,day,id)}
+            requesting=result?.pending==true && elapsed<40_000L
+            when{
+                reply==null -> manualBox.txt("결과 미확인 · 연결, 분석 요청 전용 토큰, 기준일을 확인하세요. 자동 재요청하지 않습니다.",13,sub)
+                reply.code !in 200..299 -> manualBox.txt(manualError(reply.code,reply.body),13,sub)
+                result==null -> manualBox.txt(manualError(reply.code,reply.body),13,sub)
+                result.review==null -> manualBox.txt(if(requesting) "분석 진행 중 · 최대 40초 기다립니다" else "40초 안에 분석 결과를 받지 못했습니다 · 잠시 뒤 다시 확인하세요.",13,if(requesting) blue else sub)
+                else -> {
+                    manualBox.closingReview(result.review)
+                    if(result.pending && !requesting) manualBox.txt("40초가 지나 더 기다리지 않았습니다 · 위는 지금까지 받은 의견입니다.",12,sub)
+                }
             }
             if(requesting) manualBox.postDelayed({
-                if(!stopped && tag==manualTag) pool.execute { fetchManual(base,key,day,false,tag) }
+                if(!stopped && tag==manualTag) pool.execute { fetchManual(mode,base,key,day,false,tag) }
             },2000)
         }
     }
