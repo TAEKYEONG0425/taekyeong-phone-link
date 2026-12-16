@@ -121,6 +121,11 @@ object GemsRelay {
         try {
             val body = GemsMerge.encode(relay)
             if (body.length > CACHE_LIMIT) return
+            // 15초마다 화면을 다시 그려도 같은 내용을 계속 쓰지 않는다(내용이 바뀌면 바로, 아니면 1분에 한 번).
+            val stamp = System.currentTimeMillis()
+            if (body.hashCode() == lastBody && stamp - lastWrite < 60_000L) return
+            lastBody = body.hashCode()
+            lastWrite = stamp
             val file = java.io.File(ctx.filesDir, CACHE)
             val temp = java.io.File(ctx.filesDir, CACHE + ".tmp")
             temp.writeText(body, Charsets.UTF_8)
@@ -132,4 +137,7 @@ object GemsRelay {
             CrashCatcher.note(ctx, "GEMS 캐시 저장", t)
         }
     }
+
+    private var lastBody: Int = 0
+    private var lastWrite: Long = 0L
 }
