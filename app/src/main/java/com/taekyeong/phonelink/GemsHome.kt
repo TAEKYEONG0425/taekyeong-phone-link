@@ -2,6 +2,7 @@ package com.taekyeong.phonelink
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.graphics.Typeface
 import android.widget.*
 import android.view.*
 import android.text.InputType
@@ -22,7 +23,7 @@ internal class GemsHome(
             val input=EditText(a).apply{
                 hint="종목명 또는 6자리 코드";setHintTextColor(sub);setTextColor(ink);textSize=14f
                 setSingleLine(true);imeOptions=EditorInfo.IME_ACTION_SEARCH
-                background=bg(light,12);setPadding(dp(12),0,dp(4),0)
+                background=bg(GemsD.CARD,16,GemsD.BORDER);setPadding(dp(14),0,dp(4),0)
             }
             addView(input,LinearLayout.LayoutParams(0,dp(44),3.2f).apply{topMargin=dp(6);marginEnd=dp(6)})
             val button=action("차트",true){
@@ -46,23 +47,24 @@ internal class GemsHome(
     }
     fun overview(){
         val cap=data.capital
-        box.section(ink).apply{
-            txt("GEMS   /   "+data.state,14,if(data.fresh)mint else 0xffffca89.toInt(),true)
-            txt("주문 가능 금액",12,0xffb3c6dd.toInt())
-            txt(cap.num("buying_power").krw(),28,white,true)
-            txt("운용한도   "+cap.num("capital_limit").krw()+"     평가손익   "+cap.num("unrealized_pnl").krw(),13,white)
-            txt("총 평가   "+cap.num("total_equity").krw()+"     실현   "+data.perf?.optJSONObject("summary").num("net_realized").krw(),13,white)
+        // v4.8.5 D안 — 웜 아이보리 바탕 위의 순백 카드 · 보라/민트 대신 잉크와 보라 포인트
+        box.section().apply{
+            txt("GEMS   /   "+data.state,14,if(data.fresh)blue else GemsD.ORANGE_TEXT,true)
+            txt("주문 가능 금액",12,sub)
+            txt(cap.num("buying_power").krw(),28,ink,true)
+            txt("운용한도   "+cap.num("capital_limit").krw()+"     평가손익   "+cap.num("unrealized_pnl").krw(),13,ink)
+            txt("총 평가   "+cap.num("total_equity").krw()+"     실현   "+data.perf?.optJSONObject("summary").num("net_realized").krw(),13,ink)
             val equity=cap.num("total_equity")
-            if(cap.num("reserved")!=null)txt("미체결 예약   "+cap.num("reserved").krw(),12,white)
-            if(equity!=null && equity>0 && cap.num("buying_power")!=null)txt("평가액 대비 주문 가능   "+(100*cap.num("buying_power")!!/equity).fmt(1)+"%",12,mint)
-            txt("PC  "+data.status.str("pc_time").clockLabel()+"    계좌  "+cap.str("observed_at").clockLabel(),11,0xffb3c6dd.toInt())
+            if(cap.num("reserved")!=null)txt("미체결 예약   "+cap.num("reserved").krw(),12,ink)
+            if(equity!=null && equity>0 && cap.num("buying_power")!=null)txt("평가액 대비 주문 가능   "+(100*cap.num("buying_power")!!/equity).fmt(1)+"%",12,blue,true)
+            txt("PC  "+data.status.str("pc_time").clockLabel()+"    계좌  "+cap.str("observed_at").clockLabel(),11,sub)
             row().apply{
                 action("장중 "+data.live.size){open("intraday_candidates")}
                 action("종가 "+data.close.size){open("closing_candidates")}
                 action("계좌"){open("account")}
             }
         }
-        box.section(if(data.fresh)0xffe9f8f4.toInt() else 0xfffff3df.toInt()).apply{
+        box.section(if(data.fresh)GemsD.PURPLE_TINT else GemsD.RED_TINT).apply{
             txt("지금 매수할 수 있나요?",16,ink,true)
             txt(data.why(),14)
             val st=data.status
@@ -111,6 +113,83 @@ internal class GemsHome(
             action("전체 거래 기록"){open("journal")}
         }
         search()
+    }
+    /**
+     * v4.8.5 D안 — 홈 맨 위 「최종 압축 후보」.
+     * 합의 점수 도넛 게이지와 GPT·Gemini·태콩 3색 프로그레스 바로 후보를 보여 준다.
+     * 값은 실제 종가 검색 스냅샷(shortlist·reviews)과 후보(`closing_candidates`)뿐이며, 없으면 `--`.
+     */
+    fun homeCandidates(){
+        val scan=data.closingScan
+        val ordered=scan.shortlist.sortedWith(compareByDescending<GemsScan.ShortlistRow>{it.rank ?: Long.MIN_VALUE})
+        val total=maxOf(ordered.size,data.close.size)
+        if(total==0){
+            if(scan.error!=null)box.txt("최종 압축 후보",15,ink,true).setPadding(0,dp(10),0,dp(2))
+            if(scan.error!=null)box.section().txt("압축 후보를 받지 못했습니다 · --",12,sub)
+            return
+        }
+        box.txt("최종 압축 후보",15,ink,true).apply{setPadding(dp(2),dp(12),dp(2),0)}
+        box.txt("유료 AI 분석 대상 · "+total+"종목",11,sub).apply{setPadding(dp(2),0,dp(2),dp(2))}
+        val cards=ArrayList<GemsScorecard>()
+        for(item in ordered.take(3)){
+            val name=item.name?.takeIf{it.isNotBlank()} ?: GemsScan.nameOf(scan.names,item.code)
+            val cand=data.close.firstOrNull{it.str("symbol")==item.code}
+            cards.add(GemsScorecards.fromShortlist(item,name,scan.reviews[item.code],cand))
+        }
+        if(cards.isEmpty()){
+            data.close.take(3).forEach{ cards.add(GemsScorecards.fromCandidate(it,scan.reviews[it.str("symbol")],paid=true)) }
+        }
+        for(c in cards){
+            box.candidateCard(c){ if(StockFeed.code.matches(c.code)) StockSheet(a,data,c.code,c.name).show() }
+        }
+        if(total>cards.size) box.action("검색 탭에서 전체 "+total+"종목 보기  ›"){ open("closing_candidates") }
+    }
+    /**
+     * v4.8.5 D안 — 홈 「검색기 포착」 카드. 검색기에 걸린 종목과 포착 배지, 접기/펼치기.
+     * 긴 목록은 v4.8.4 규칙대로 기본 접힘이다.
+     */
+    fun homeCapture(){
+        val scan=data.closingScan
+        val matched=GemsScan.sortClosing(scan,scan.rows.filter{it.matched})
+        if(matched.isEmpty() && scan.rows.isEmpty())return
+        val missed=scan.rows.size-matched.size
+        val fold=GemsFolds.of("home-capture")
+        val card=box.section()
+        val head=LinearLayout(a).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
+        head.addView(TextView(a).apply{text="검색기 포착";textSize=15f;setTextColor(ink);setTypeface(typeface,Typeface.BOLD);layoutParams=LinearLayout.LayoutParams(0,-2,1f)})
+        head.addView(TextView(a).apply{
+            text=if(fold.open)"접기 ▲" else "펼치기 ▼";textSize=11.5f;setTextColor(blue);setTypeface(typeface,Typeface.BOLD)
+            minHeight=dp(36);gravity=Gravity.CENTER;setPadding(dp(8),0,dp(4),0)
+            setOnClickListener{fold.toggle();redraw()}
+        })
+        card.addView(head)
+        if(matched.isEmpty()){
+            card.txt("포착 "+scan.rows.count{it.matched}+"종목  ·  미포착 "+GemsJson.group(missed.toLong())+"종목 [접힘]",12,sub)
+            return
+        }
+        if(!fold.open){
+            card.txt("포착 "+matched.size+"종목  ·  미포착 "+GemsJson.group(missed.toLong())+"종목 [접힘]",12,sub)
+            card.action(GemsScanList.toggleLabel(false,matched.size)){fold.toggle();redraw()}
+            return
+        }
+        for(row in matched.take(6)){
+            val name=GemsScan.nameOf(scan.names,row.code)
+            val paid=row.code in scan.shortlisted
+            val lineVal=LinearLayout(a).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL;setPadding(0,dp(7),0,dp(7))}
+            lineVal.addView(TextView(a).apply{
+                text=name;textSize=14.5f;setTextColor(ink);setTypeface(typeface,Typeface.BOLD)
+                maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END
+                layoutParams=LinearLayout.LayoutParams(0,-2,1f)
+            })
+            lineVal.addView(TextView(a).apply{text="  "+row.code;textSize=11.5f;setTextColor(sub)})
+            val badge=GemsCapture.badge(row.bits,paid)
+            if(badge.isNotBlank())lineVal.addView(pill(badge,if(paid)GemsD.PURPLE_LIGHT else GemsD.ORANGE_LIGHT,if(paid)blue else GemsD.ORANGE_TEXT).apply{layoutParams=LinearLayout.LayoutParams(-2,-2).apply{marginStart=dp(6)}})
+            if(StockFeed.code.matches(row.code))lineVal.setOnClickListener{StockSheet(a,data,row.code,name).show()}
+            card.addView(lineVal)
+        }
+        if(matched.size>6)card.txt("위 6종목만 보여 줍니다 · 전체 "+matched.size+"종목",11,sub)
+        card.txt("미포착 "+GemsJson.group(missed.toLong())+"종목 [접힘]",12,sub)
+        card.action(GemsScanList.toggleLabel(true,matched.size)){fold.toggle();redraw()}
     }
     fun portfolio(){
         val list=(data.positions+data.orders).distinctBy{it.str("symbol")}
@@ -177,34 +256,35 @@ internal class GemsHome(
     }
     fun scores(){
         val api=data.status?.optJSONObject("usage")
-        box.section(ink).apply{
-            txt("AI 사용료   ·   추정",14,mint,true)
-            txt(data.status.num("api_estimate_usd")?.let{"$"+it.fmt(4)} ?: "비용 미수신",23,white,true)
-            txt("누적 추정액   ·   증권 거래비용과 별도",12,white)
-            for(r in api.list("items"))txt(r.str("provider")+"  "+r.str("source")+"   "+r.num("count").fmt()+"회   "+(r.num("usd")?.let{"$"+it.fmt(5)} ?: "미확정"),13,white)
-            txt("이번 달 기록   "+api.num("calls").fmt()+"회    비용 미확정   "+api.num("missing").fmt()+"회",12,mint)
+        // v4.8.5 D안 — 어두운 카드 대신 순백 카드에 보라 포인트
+        box.section().apply{
+            txt("AI 사용료   ·   추정",14,blue,true)
+            txt(data.status.num("api_estimate_usd")?.let{"$"+it.fmt(4)} ?: "비용 미수신",23,ink,true)
+            txt("누적 추정액   ·   증권 거래비용과 별도",12,sub)
+            for(r in api.list("items"))txt(r.str("provider")+"  "+r.str("source")+"   "+r.num("count").fmt()+"회   "+(r.num("usd")?.let{"$"+it.fmt(5)} ?: "미확정"),13,ink)
+            txt("이번 달 기록   "+api.num("calls").fmt()+"회    비용 미확정   "+api.num("missing").fmt()+"회",12,sub)
             val p=api.list("items")
             if(p.isNotEmpty() && api.num("missing")==0.0 && p.all{it.num("usd")!=null}){
                 val monthly=p.sumOf{it.num("usd")!!}
-                txt("이번 달 확인분   $"+monthly.fmt(4),14,white,true)
+                txt("이번 달 확인분   $"+monthly.fmt(4),14,ink,true)
                 val at=data.status.str("pc_time").kst()
                 if(at!=null && at.dayOfMonth>=2){
-                    txt("기록 일평균 환산 월 예상   $"+(monthly*at.toLocalDate().lengthOfMonth()/at.dayOfMonth).fmt(3),12,mint)
+                    txt("기록 일평균 환산 월 예상   $"+(monthly*at.toLocalDate().lengthOfMonth()/at.dayOfMonth).fmt(3),12,sub)
                 }
                 val n=api.num("calls")
-                if(n!=null && n>0)txt("호출당 평균   $"+(monthly/n).fmt(5)+"    ·    외부 AI 별도",12,white)
-            }else txt("누락 비용이 있으면 월 예상을 계산하지 않아요.",12,mint)
+                if(n!=null && n>0)txt("호출당 평균   $"+(monthly/n).fmt(5)+"    ·    외부 AI 별도",12,ink)
+            }else txt("누락 비용이 있으면 월 예상을 계산하지 않아요.",12,sub)
             val won=data.perf.list("by_day")
             val confirmed=won.filter{it.num("pnl")!=null}
             if(confirmed.size>=2){
                 val path=mutableListOf<Double>()
                 var sum=0.0
                 for(v in confirmed.sortedBy{it.str("day")}){sum+=v.num("pnl")!!;path.add(sum)}
-                txt("기간 누적 순실현   "+sum.krw(),15,white,true)
-                addView(GemsChart(a,path,mint,"누적 순실현손익"),LinearLayout.LayoutParams(-1,dp(100)))
-                txt("정산된 "+confirmed.size+"일  ·  입출금과 AI 비용 제외",11,white)
+                txt("기간 누적 순실현   "+sum.krw(),15,ink,true)
+                addView(GemsChart(a,path,blue,"누적 순실현손익"),LinearLayout.LayoutParams(-1,dp(100)))
+                txt("정산된 "+confirmed.size+"일  ·  입출금과 AI 비용 제외",11,sub)
             }
-            txt("PC 거래비용   "+data.capital.str("cost").ifBlank{"미수신"},12,white)
+            txt("PC 거래비용   "+data.capital.str("cost").ifBlank{"미수신"},12,sub)
         }
         val settled=data.perf.list("by_day").filter{it.num("basis")?.let{v->v>0}==true && it.num("pnl")!=null}
         box.section().apply{

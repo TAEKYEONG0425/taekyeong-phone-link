@@ -157,9 +157,10 @@ internal class GemsScanUi(
                 gravity = Gravity.CENTER
                 setTypeface(typeface, Typeface.BOLD)
                 setTextColor(if (on) white else sub)
-                background = bg(if (on) blue else 0xffe8eef8.toInt(), 10)
+                // v4.8.5 D안 — 고른 칩은 다크 네이비 알약, 나머지는 순백 테두리 알약
+                background = if (on) bg(GemsD.NAVY, 99) else bg(GemsD.CARD, 99, GemsD.BORDER)
                 minHeight = dp(36)
-                setPadding(dp(10), dp(4), dp(10), dp(4))
+                setPadding(dp(12), dp(4), dp(12), dp(4))
                 isClickable = true
                 setOnClickListener { pick(index) }
             }
@@ -180,7 +181,7 @@ internal class GemsScanUi(
             textSize = 13f
             setSingleLine(true)
             imeOptions = EditorInfo.IME_ACTION_SEARCH
-            background = bg(light, 12)
+            background = bg(GemsD.CARD, 16, GemsD.BORDER)
             setPadding(dp(12), 0, dp(4), 0)
         }
         line.addView(input, LinearLayout.LayoutParams(0, dp(42), 3f).apply {
@@ -212,34 +213,15 @@ internal class GemsScanUi(
         return fold.open
     }
 
-    /** 강조 표식 — '★ 3개 검색기 포착 · 유료 AI 분석 대상' 처럼 한눈에 보이게 배지를 붙인다(v4.8.3). */
+    /** 강조 표식 — '★ 3개 검색기 포착 · 유료 AI 분석 대상' 을 D안 알약 배지로 보여 준다(v4.8.3 → v4.8.5). */
     private fun LinearLayout.badge(text: String, color: Int) {
         if (text.isBlank()) return
-        val view = TextView(a).apply {
-            this.text = text
-            textSize = 11f
-            gravity = Gravity.CENTER
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(white)
-            background = bg(color, 8)
-            setPadding(dp(8), dp(2), dp(8), dp(2))
-            setLineSpacing(dp(1).toFloat(), 1f)
-        }
-        addView(view, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(6) })
+        val paid = color == teal || text.contains("유료")
+        captureBadgeView(text, paid = paid, muted = color == sub || color == GemsD.SUB)
     }
 
     /** 검색기 포착·유료 분석 배지 글자. 걸리지 않은 종목이면 빈 글자다. */
-    private fun captureBadge(bits: Int, paid: Boolean): String {
-        val parts = ArrayList<String>()
-        val count = GemsScan.overlapCount(bits)
-        when {
-            count >= 2 -> parts.add("★ " + count + "개 검색기 포착")
-            count == 1 -> parts.add("검색기 포착")
-            bits and 32 != 0 -> parts.add("6호 단독 뉴스")
-        }
-        if (paid) parts.add("★ 유료 AI 분석 대상")
-        return parts.joinToString("  ·  ")
-    }
+    private fun captureBadge(bits: Int, paid: Boolean): String = GemsCapture.badge(bits, paid)
 
     /** 종목 줄 — 코드가 6자리면 누르면 차트·판단 근거가 열린다(읽기 전용). */
     private fun stockLine(
@@ -269,7 +251,7 @@ internal class GemsScanUi(
     private fun statusChips() {
         val notes = GemsScan.notes(data.closingScan, data.session, data.liveScan, data.funnel)
         if (notes.isEmpty()) return
-        val sec = box.section(0xfffff4e5.toInt())
+        val sec = box.section(GemsD.RED_TINT)
         sec.txt(notes.joinToString("   ·   ") { it.label }, 12, red, true)
         if (notes.any { it.code == "LEGACY" }) {
             sec.txt(
@@ -292,27 +274,26 @@ internal class GemsScanUi(
     fun closing() {
         val scan = data.closingScan
         val names = GemsScan.mergeNames(scan.names, data.session.names)
-        box.section(ink).apply {
-            txt("종가 검색 · 전체 결과", 15, mint, true)
-            txt("검색일  " + (scan.day ?: "--") + "     판정  " + (data.funnel?.status ?: scan.quality), 13, white, true)
+        box.section().apply {
+            txt("종가 검색 · 전체 결과", 15, ink, true)
+            txt("검색일  " + (scan.day ?: "--") + "     판정  " + (data.funnel?.status ?: scan.quality), 13, ink, true)
             txt(
                 "검색 " + num(scan.scanned) + "개    ·    시세 제외 " + num(scan.failed) + "개" +
-                    "    ·    종가 대조 " + num(scan.coverage) + "개", 13, white
+                    "    ·    종가 대조 " + num(scan.coverage) + "개", 13, sub
             )
-            txt("포착 " + scan.rows.count { it.matched } + "종목    ·    중복 1~5개 이상  " + GemsScan.overlapText(scan.overlap), 13, mint)
-            if (scan.packed) txt("큰 목록은 zlib+base64 로 압축돼 왔고, 앱에서 풀어 읽었습니다.", 11, 0xffb3c6dd.toInt())
+            txt("포착 " + scan.rows.count { it.matched } + "종목    ·    중복 1~5개 이상  " + GemsScan.overlapText(scan.overlap), 13, blue, true)
+            if (scan.packed) txt("큰 목록은 zlib+base64 로 압축돼 왔고, 앱에서 풀어 읽었습니다.", 11, sub)
             if (scan.error != null) {
                 txt(
                     if (scan.error == GemsScan.BLOCK_MISSING) "이전 응답 · 종가 전체 결과 블록이 아직 없습니다"
                     else "자료 확인 필요 · " + scan.error,
-                    12, 0xffffca89.toInt(), true
+                    12, GemsD.ORANGE_TEXT, true
                 )
             }
         }
         statusChips()
 
-        // v4.8.4 — 탭을 열자마자 가장 중요한 유료 AI 분석 후보가 먼저 보이게 맨 위로 올렸다.
-        //           2,879행 전체 목록은 그 아래에서 **기본 접힘**으로 기다린다.
+        // v4.8.5 D안 — 최종 압축 후보는 합의 게이지·3인 프로그레스 바가 있는 카드로.
         closingShortlist(scan, names)
         // 다른 날짜 조회도 긴 목록 밑에 깔리지 않게 후보 카드 바로 아래에 둔다.
         remoteBar("close")
@@ -353,25 +334,29 @@ internal class GemsScanUi(
      * 이 카드가 긴 전체 목록에 밀려 아래로 숨지 않도록 화면 맨 위에 둔다.
      */
     private fun closingShortlist(scan: GemsScan.ClosingScan, names: Map<String, String>) {
-        val shortlist = box.section(0xffe9f8f4.toInt())
-        shortlist.txt("최종 압축 후보 · 유료 AI 분석 대상 " + scan.shortlist.size + "종목", 14, ink, true)
+        box.txt("최종 압축 후보", 15, ink, true).apply { setPadding(dp(2), dp(12), dp(2), 0) }
+        box.txt("유료 AI 분석 대상 · " + scan.shortlist.size + "종목", 11, sub).apply { setPadding(dp(2), 0, dp(2), dp(2)) }
         if (scan.shortlist.isEmpty()) {
-            shortlist.txt("압축 후보를 받지 못했습니다 · --", 12, sub)
+            box.section().apply { txt("압축 후보를 받지 못했습니다 · --", 12, sub) }
             return
         }
         val ordered = scan.shortlist.sortedWith(
             compareByDescending<GemsScan.ShortlistRow> { it.rank ?: Long.MIN_VALUE }
         )
         for (item in ordered.take(30)) {
-            val name = item.name ?: GemsScan.nameOf(names, item.code)
-            stockLine(shortlist,
-                (item.rank?.let { "순위 " + it + "  " } ?: "") + name + "  (" + item.code + ")" +
-                    "   종가 " + won(item.close),
-                item.code, name, teal, true
-            )
-            scan.reviews[item.code]?.let { shortlist.closingReview(it) }
+            val name = item.name?.takeIf { it.isNotBlank() } ?: GemsScan.nameOf(names, item.code)
+            val cand = data.close.firstOrNull { it.str("symbol") == item.code }
+            val review = scan.reviews[item.code]
+            val card = box.candidateCard(GemsScorecards.fromShortlist(item, name, review, cand)) {
+                if (StockFeed.code.matches(item.code)) StockSheet(a, data, item.code, name).show()
+            }
+            // v4.8.2 종가 AI 분석(기준 종가 날짜·개별 근거·가격 계획)은 카드 안에 그대로 남긴다.
+            review?.let { card.closingReview(it, compact = true) }
+            if (review == null) {
+                card.txt((item.rank?.let { "순위 " + it + "   ·   " } ?: "") + "종가 " + won(item.close) + "   ·   AI 분석 기록 미수신", 12, sub)
+            }
         }
-        if (ordered.size > 30) shortlist.txt("위 30종목만 보여 줍니다 · 전체 " + ordered.size + "종목", 11, sub)
+        if (ordered.size > 30) box.txt("위 30종목만 보여 줍니다 · 전체 " + ordered.size + "종목", 11, sub)
     }
 
     /**
@@ -467,19 +452,19 @@ internal class GemsScanUi(
 
     fun session() {
         val session = data.session
-        box.section(ink).apply {
-            txt("검색 이력 · 장중 누적", 15, mint, true)
-            txt("거래일  " + (session.day ?: "--") + "     authority " + (session.authority ?: "--"), 13, white, true)
+        box.section().apply {
+            txt("검색 이력 · 장중 누적", 15, ink, true)
+            txt("거래일  " + (session.day ?: "--") + "     authority " + (session.authority ?: "--"), 13, ink, true)
             txt(
                 "포착 " + session.symbols + "종목    ·    관측 " + session.hits.size + "건" +
-                    "    ·    AI 판단 " + session.reviews.size + "건    ·    6호 뉴스 " + session.news.size + "건", 13, white
+                    "    ·    AI 판단 " + session.reviews.size + "건    ·    6호 뉴스 " + session.news.size + "건", 13, sub
             )
-            if (session.packed) txt("누적 목록도 zlib+base64 로 압축돼 옵니다 — 풀어서 읽었습니다.", 11, 0xffb3c6dd.toInt())
+            if (session.packed) txt("누적 목록도 zlib+base64 로 압축돼 옵니다 — 풀어서 읽었습니다.", 11, sub)
             if (session.error != null) {
                 txt(
                     if (session.error == GemsScan.BLOCK_MISSING) "이전 응답 · 장중 누적 블록이 아직 없습니다"
                     else "자료 확인 필요 · " + session.error,
-                    12, 0xffffca89.toInt(), true
+                    12, GemsD.ORANGE_TEXT, true
                 )
             }
         }
@@ -671,18 +656,18 @@ internal class GemsScanUi(
 
     fun live() {
         val live = data.liveScan
-        box.section(ink).apply {
-            txt("지금 장중 실시간 포착", 15, mint, true)
+        box.section().apply {
+            txt("지금 장중 실시간 포착", 15, ink, true)
             txt(
                 "거래일  " + (live.day ?: "--") + "     ttl " + (live.ttl?.let { it.toString() + "초" } ?: "--") +
-                    "     authority " + (live.authority ?: "--"), 13, white, true
+                    "     authority " + (live.authority ?: "--"), 13, ink, true
             )
-            txt("현재 포착 " + live.rows.size + "종목  ·  ttl 이 지나면 현재 목록에서만 빠집니다(과거 기록은 남습니다)", 12, 0xffb3c6dd.toInt())
+            txt("현재 포착 " + live.rows.size + "종목  ·  ttl 이 지나면 현재 목록에서만 빠집니다(과거 기록은 남습니다)", 12, sub)
             if (live.error != null) {
                 txt(
                     if (live.error == GemsScan.BLOCK_MISSING) "이전 응답 · 실시간 포착(live_scan) 블록이 아직 없습니다"
                     else "자료 확인 필요 · " + live.error,
-                    12, 0xffffca89.toInt(), true
+                    12, GemsD.ORANGE_TEXT, true
                 )
             }
         }
@@ -806,7 +791,7 @@ internal class GemsScanUi(
     // ------------------------------------------------------------ 5. 날짜별 조회
 
     private fun remoteBar(group: String) {
-        val sec = box.section(0xfff4f7fc.toInt())
+        val sec = box.section(GemsD.TRACK_WARM)
         sec.txt("다른 날짜 · 검색 이력 조회 (보기 전용)", 13, ink, true)
         sec.txt("오라클 /api/gems/scan-log · PC /api/v1/swing/scan-log — 서버가 아직 없으면 그 사실을 그대로 보여 줍니다.", 11, sub)
         val bar = sec.row()

@@ -11,13 +11,14 @@ import org.json.JSONObject
 import java.time.*
 import java.util.concurrent.Executors
 
-internal const val ink=0xff12243c.toInt()
-internal const val sub=0xff536681.toInt()
-internal const val blue=0xff2059bb.toInt()
-internal const val teal=0xff007561.toInt()
-internal const val red=0xffc03346.toInt()
-internal const val light=0xfff1f5fb.toInt()
-internal const val mint=0xff78efd0.toInt()
+// v4.8.5 — GEMS D안 팔레트 (GemsThemeD.kt 의 GemsD 와 같은 값)
+internal const val ink=0xff1D2438.toInt()
+internal const val sub=0xff8A8FA3.toInt()
+internal const val blue=0xff6A5AE0.toInt()
+internal const val teal=0xff0E8F6F.toInt()
+internal const val red=0xffF04452.toInt()
+internal const val light=0xffF4F1EA.toInt()
+internal const val mint=0xffC9BFFF.toInt()
 internal const val white=0xffffffff.toInt()
 internal val routes=listOf("dante_256","dante_rice_bowl_stage3","dante_pullback","dante_ma_strike","dante_gonguri","NEWS_ONLY")
 internal fun JSONObject.hits():String {
@@ -98,10 +99,16 @@ internal class GemsDeskData(private val relay:GemsJson.Relay?){
 
 internal open class GemsDeskUi(val a:Activity){
     fun dp(x:Int)=(x*a.resources.displayMetrics.density+.5f).toInt()
-    fun bg(col:Int,r:Int=16)=GradientDrawable().apply{setColor(col);cornerRadius=dp(r).toFloat()}
+    fun bg(col:Int,r:Int=16,stroke:Int=0,strokeDp:Int=1)=GradientDrawable().apply{
+        setColor(col);cornerRadius=dp(r).toFloat()
+        if(stroke!=0)setStroke(dp(strokeDp),stroke)
+    }
+    /** v4.8.5 D안 카드 — 순백/크림 바탕 + #EFEAE0 테두리 + 20dp 둥근 모서리. */
+    fun cardBg(fill:Int=GemsD.CARD,r:Int=20,stroke:Int=GemsD.BORDER)=bg(fill,r,stroke)
     fun column()=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
-    fun LinearLayout.section(col:Int=light):LinearLayout=column().also{
-        it.background=bg(col);it.setPadding(dp(15),dp(13),dp(15),dp(15))
+    fun LinearLayout.section(col:Int=GemsD.CARD):LinearLayout=column().also{
+        it.background=cardBg(col)
+        it.setPadding(dp(15),dp(13),dp(15),dp(15))
         addView(it,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(10)})
     }
     fun LinearLayout.txt(s:String,size:Int=14,c:Int=ink,b:Boolean=false):TextView=TextView(a).also{
@@ -113,10 +120,155 @@ internal open class GemsDeskUi(val a:Activity){
     fun LinearLayout.action(s:String,strong:Boolean=false,click:()->Unit):TextView{
         val v=txt(s,13,if(strong)white else blue,true)
         v.gravity=Gravity.CENTER;v.minHeight=dp(44)
-        v.setPadding(dp(10),dp(6),dp(10),dp(6))
-        v.background=bg(if(strong)blue else 0xffe1ecfe.toInt(),12)
+        v.setPadding(dp(12),dp(6),dp(12),dp(6))
+        // v4.8.5 D안 — 굵은 단추는 다크 네이비 알약, 보통 단추는 연보라 알약
+        v.background=bg(if(strong)GemsD.NAVY else GemsD.PURPLE_LIGHT,18)
         v.layoutParams=LinearLayout.LayoutParams(if(orientation==LinearLayout.HORIZONTAL)0 else -1,-2,if(orientation==LinearLayout.HORIZONTAL)1f else 0f).apply{topMargin=dp(6);marginEnd=dp(3)}
         v.setOnClickListener{click()};return v
+    }
+    /** D안 작은 알약 라벨 — 상태·배지에 쓴다. */
+    fun pill(text:String,fill:Int,fg:Int,size:Float=10.5f):TextView=TextView(a).apply{
+        this.text=text;textSize=size;setTypeface(typeface,Typeface.BOLD)
+        setTextColor(fg);background=bg(fill,99);setPadding(dp(8),dp(3),dp(8),dp(3));maxLines=1
+    }
+    /**
+     * v4.8.5 D안 — GPT · Gemini · 태콩 3인 컬러 프로그레스 바.
+     * 점수 비례 막대(초록·파랑·주황) + 수치, 응답이 없으면 `--` 와 빈 막대.
+     */
+    fun LinearLayout.scoreBars(gpt:Long?,gemini:Long?,taekong:Long?){
+        val line=row();line.setPadding(0,dp(8),0,0)
+        val entries=listOf(
+            Triple("GPT",gpt,intArrayOf(GemsD.GPT,GemsD.GPT_2)),
+            Triple("Gemini",gemini,intArrayOf(GemsD.BLUE,GemsD.BLUE_2)),
+            Triple("태콩",taekong,intArrayOf(GemsD.ORANGE,GemsD.ORANGE_2))
+        )
+        entries.forEachIndexed{idx,(label,score,colors)->
+            val cell=column()
+            val head=LinearLayout(a).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
+            head.addView(TextView(a).apply{
+                text=label;textSize=10.5f;setTextColor(GemsD.MID);setTypeface(typeface,Typeface.BOLD)
+                layoutParams=LinearLayout.LayoutParams(0,-2,1f)
+            })
+            head.addView(TextView(a).apply{
+                text=score?.toString() ?: "--";textSize=11.5f
+                setTextColor(if(score!=null)GemsD.INK else GemsD.SUB);setTypeface(typeface,Typeface.BOLD)
+            })
+            cell.addView(head,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(3)})
+            val track=LinearLayout(a).apply{orientation=LinearLayout.HORIZONTAL;background=bg(GemsD.TRACK,99)}
+            if(score!=null){
+                val frac=(score.coerceIn(0L,100L)/100.0).toFloat()
+                if(frac>0f){
+                    track.addView(View(a).apply{
+                        background=GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,colors).apply{cornerRadius=dp(99).toFloat()}
+                    },LinearLayout.LayoutParams(0,dp(6),frac))
+                    if(frac<1f)track.addView(View(a),LinearLayout.LayoutParams(0,dp(6),1f-frac))
+                }else track.addView(View(a),LinearLayout.LayoutParams(-1,dp(6)))
+            }else track.addView(View(a),LinearLayout.LayoutParams(-1,dp(6)))
+            cell.addView(track,LinearLayout.LayoutParams(-1,dp(6)))
+            line.addView(cell,LinearLayout.LayoutParams(0,-2,1f).apply{if(idx<entries.lastIndex)marginEnd=dp(8)})
+        }
+    }
+    /** D안 검색기 포착·유료 분석 배지 — 흰 글자 대신 크림/연보라 알약. */
+    fun LinearLayout.captureBadgeView(text:String,paid:Boolean,muted:Boolean=false){
+        if(text.isBlank())return
+        val view=if(muted)pill(text,GemsD.TRACK,GemsD.SUB) else if(paid)pill(text,GemsD.PURPLE_LIGHT,GemsD.PURPLE)
+            else pill(text,GemsD.ORANGE_LIGHT,GemsD.ORANGE_TEXT)
+        addView(view,LinearLayout.LayoutParams(-2,-2).apply{topMargin=dp(5)})
+    }
+    /**
+     * v4.8.5 D안 — 후보 카드 하나.
+     * 합의 점수 도넛 게이지 + 3인 컬러 프로그레스 바. 모델 의견이 하나뿐이고 합의가 없으면
+     * D안의 `덕성` 카드처럼 한 줄 프로그레스 바로 그린다.
+     */
+    fun LinearLayout.candidateCard(c:GemsScorecard,onClick:(()->Unit)?=null):LinearLayout{
+        val card=column()
+        card.background=cardBg(GemsD.CARD,20,GemsD.BORDER)
+        card.setPadding(dp(15),dp(12),dp(15),dp(13))
+        val stateText=c.state?.takeIf{it.isNotBlank()}
+        val priceText=if(c.price!=null)GemsJson.group(c.price)+"원" else "--"
+        val changeText=c.changePct?.let{ (if(it>0)"+" else "")+String.format(java.util.Locale.US,"%.2f",it)+"%" }
+        val changeColor=c.changePct?.let{ if(it>=0)GemsD.UP else GemsD.DOWN } ?: GemsD.SUB
+        if(c.modelCount<=1 && c.score==null && !c.paid){
+            // 한 모델만 있는 개별 응답 — 한 줄 프로그레스 바
+            val line=LinearLayout(a).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
+            val left=column()
+            val nl=LinearLayout(a).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
+            nl.addView(TextView(a).apply{text=c.name;textSize=15f;setTextColor(GemsD.INK);setTypeface(typeface,Typeface.BOLD)})
+            nl.addView(TextView(a).apply{text="  "+c.code;textSize=11.5f;setTextColor(GemsD.SUB)})
+            left.addView(nl)
+            val pl=LinearLayout(a).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
+            pl.addView(TextView(a).apply{text=priceText;textSize=12f;setTextColor(GemsD.INK);setTypeface(typeface,Typeface.BOLD)})
+            if(changeText!=null)pl.addView(TextView(a).apply{text="  "+changeText;textSize=12f;setTextColor(changeColor);setTypeface(typeface,Typeface.BOLD)})
+            left.addView(pl)
+            line.addView(left,LinearLayout.LayoutParams(0,-2,1f))
+            val right=column()
+            val hit=when{
+                c.gemini!=null->Triple("Gemini",c.gemini,GemsD.BLUE)
+                c.gpt!=null->Triple("GPT",c.gpt,GemsD.GPT)
+                else->Triple("태콩",c.taekong,GemsD.ORANGE)
+            }
+            val rh=LinearLayout(a).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
+            rh.addView(TextView(a).apply{
+                text=hit.first+(hit.second?.let{"  ${it}점"} ?: "  --");textSize=11f;setTextColor(GemsD.MID);setTypeface(typeface,Typeface.BOLD)
+                layoutParams=LinearLayout.LayoutParams(0,-2,1f)
+            })
+            rh.addView(TextView(a).apply{
+                text=hit.second?.toString() ?: "--";textSize=16f;setTextColor(if(hit.second!=null)hit.third else GemsD.SUB);setTypeface(typeface,Typeface.BOLD)
+            })
+            right.addView(rh,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(4)})
+            val track=LinearLayout(a).apply{orientation=LinearLayout.HORIZONTAL;background=bg(GemsD.TRACK_BLUE,99)}
+            if(hit.second!=null && hit.second!!>0){
+                val frac=(hit.second!!.coerceIn(0L,100L)/100.0).toFloat()
+                track.addView(View(a).apply{
+                    background=GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,when(hit.first){"GPT"->intArrayOf(GemsD.GPT,GemsD.GPT_2);"태콩"->intArrayOf(GemsD.ORANGE,GemsD.ORANGE_2);else->intArrayOf(GemsD.BLUE,GemsD.BLUE_2)}).apply{cornerRadius=dp(99).toFloat()}
+                },LinearLayout.LayoutParams(0,dp(7),frac))
+                if(frac<1f)track.addView(View(a),LinearLayout.LayoutParams(0,dp(7),1f-frac))
+            }else track.addView(View(a),LinearLayout.LayoutParams(-1,dp(7)))
+            right.addView(track,LinearLayout.LayoutParams(-1,dp(7)))
+            line.addView(right,LinearLayout.LayoutParams(0,-2,1f).apply{marginStart=dp(10)})
+            card.addView(line)
+        }else{
+            val top=LinearLayout(a).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
+            val left=column()
+            val nl=LinearLayout(a).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
+            nl.addView(TextView(a).apply{text=c.name;textSize=17f;setTextColor(GemsD.INK);setTypeface(typeface,Typeface.BOLD);maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END})
+            nl.addView(TextView(a).apply{text="  "+c.code;textSize=11.5f;setTextColor(GemsD.SUB)})
+            if(stateText!=null){
+                val warmText=stateText.contains("보류")||stateText.contains("대기")||stateText.contains("관망")
+                val danger=stateText.contains("제외")||stateText.contains("불가")||stateText.contains("거절")
+                val p=when{
+                    danger->pill(stateText,0xFFFFE4E8.toInt(),0xFFC03346.toInt())
+                    warmText->pill(stateText,GemsD.ORANGE_LIGHT,GemsD.ORANGE_TEXT)
+                    else->pill(stateText,GemsD.PURPLE_LIGHT,GemsD.PURPLE)
+                }
+                nl.addView(p,LinearLayout.LayoutParams(-2,-2).apply{marginStart=dp(6)})
+            }
+            left.addView(nl)
+            val pl=LinearLayout(a).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
+            pl.addView(TextView(a).apply{text=priceText;textSize=12f;setTextColor(GemsD.INK);setTypeface(typeface,Typeface.BOLD)})
+            if(changeText!=null)pl.addView(TextView(a).apply{text="  "+changeText;textSize=12f;setTextColor(changeColor);setTypeface(typeface,Typeface.BOLD)})
+            pl.addView(TextView(a).apply{
+                text=when{
+                    c.opinionOnly->"  ·  개별 응답"
+                    c.modelCount>0||c.score!=null->"  ·  AI 3인 점수"
+                    else->"  ·  AI 분석 대기"
+                };textSize=11f;setTextColor(GemsD.SUB)
+            })
+            left.addView(pl,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(2)})
+            top.addView(left,LinearLayout.LayoutParams(0,-2,1f))
+            top.addView(GemsDonutGauge(a,c.score),LinearLayout.LayoutParams(dp(62),dp(62)).apply{marginStart=dp(8)})
+            card.addView(top)
+            card.scoreBars(c.gpt,c.gemini,c.taekong)
+        }
+        if(!c.summary.isNullOrBlank()){
+            card.addView(TextView(a).apply{text=c.summary;textSize=11.5f;setTextColor(GemsD.SUB);setPadding(0,dp(5),0,0)})
+        }
+        if(onClick!=null){
+            card.isClickable=true
+            card.setOnClickListener{onClick()}
+        }
+        addView(card,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(8)})
+        return card
     }
     /**
      * v4.8.4 — 긴 목록 카드의 공통 접기/펼치기. 단추를 카드에 붙이고 **펼쳐져 있으면 true**.
@@ -133,10 +285,25 @@ internal open class GemsDeskUi(val a:Activity){
     fun LinearLayout.link(id:String,name:String,data:GemsDeskData){
         if(StockFeed.code.matches(id)) action((name.ifBlank{id})+"   ·   차트와 판단 근거   ›"){StockSheet(a,data,id,name).show()}
     }
-    fun LinearLayout.closingReview(review: GemsScan.SessionReview) {
+    fun LinearLayout.closingReview(review: GemsScan.SessionReview, compact: Boolean = false) {
         val total = if (review.opinionOnly) null else review.consensus
-        txt("${review.day} 종가   ·   ${review.state ?: "판단 대기"}" +
-            (total?.let { "   ·   합의 ${it.fmt(2)}점" } ?: ""), 14, ink, true)
+        if (!compact) {
+            // v4.8.5 D안 — 합의 점수 도넛 게이지와 3인 컬러 프로그레스 바를 먼저 보여 준다.
+            val head = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            val headText = column()
+            headText.txt("${review.day ?: "--"} 종가   ·   ${review.state ?: "판단 대기"}" +
+                (total?.let { "   ·   합의 ${GemsDonutGauge.formatScore(it)}점" } ?: ""), 14, ink, true)
+            if (review.opinionOnly) headText.txt("개별 응답 · 합의 기록 없음", 12, sub)
+            head.addView(headText, LinearLayout.LayoutParams(0, -2, 1f))
+            head.addView(GemsDonutGauge(a, total), LinearLayout.LayoutParams(dp(56), dp(56)).apply { marginStart = dp(8) })
+            addView(head)
+            val models = review.models.associateBy { it.id.uppercase() }
+            fun scoreOf(key: String): Long? = models[key]?.score
+            scoreBars(scoreOf("GPT"), scoreOf("GEMINI"), scoreOf("TAEKONG"))
+        } else {
+            // 후보 카드 안 — 카드가 이미 게이지와 3인 바를 그렸으니 날짜·개별 근거만 덧붙인다.
+            txt("${review.day ?: "--"} 종가 기준   ·   AI 3인 상세" + if (review.opinionOnly) "   ·   개별 응답(합의 아님)" else "", 12, sub, true)
+        }
         val models = review.models.associateBy { it.id.uppercase() }
         for ((key, label) in listOf("GPT" to "GPT", "GEMINI" to "Gemini", "TAEKONG" to "태콩")) {
             val vote = models[key]
@@ -151,7 +318,6 @@ internal open class GemsDeskUi(val a:Activity){
                 ?: "근거 미수신", 13)
             vote?.tradePlan?.let { txt(it, 12, sub) }
         }
-        if (review.opinionOnly) txt("개별 응답 · 합의 기록 없음", 12, sub)
     }
 
     fun LinearLayout.models(v:JSONObject){

@@ -18,7 +18,8 @@ internal class GemsChart(
     private val ink: Int,
     description: String,
     private val bars: Boolean = false,
-    private val onPick: ((Int) -> Unit)? = null
+    private val onPick: ((Int) -> Unit)? = null,
+    private val areaAlpha: Int = 0x4f
 ) : View(context) {
     private val d = resources.displayMetrics.density
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -76,7 +77,7 @@ internal class GemsChart(
             path.lineTo(x(0), height.toFloat())
             path.close()
             paint.style = Paint.Style.FILL
-            paint.shader = LinearGradient(0f, 0f, 0f, height.toFloat(), ink and 0x4fffffff, ink and 0x00ffffff, Shader.TileMode.CLAMP)
+            paint.shader = LinearGradient(0f, 0f, 0f, height.toFloat(), (ink and 0x00ffffff) or (areaAlpha shl 24), ink and 0x00ffffff, Shader.TileMode.CLAMP)
             canvas.drawPath(path, paint)
             paint.shader = null
             paint.color = ink

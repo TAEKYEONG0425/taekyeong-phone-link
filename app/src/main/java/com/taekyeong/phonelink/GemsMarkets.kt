@@ -87,27 +87,46 @@ internal class GemsMarkets {
             host.addView(box)
             with(ui) {
                 if (compact) {
-                    val panel = hero()
+                    // v4.8.5 D안 — 시장 한눈에: 보라→크림 그라데이션 히어로 + 굵은 수치 + 스파크라인
+                    val panel = heroLight()
                     val header = row()
-                    header.cell(label("시장 한눈에", 14, white, true))
-                    header.addView(label("차트 보기  ›", 13, mint, true))
+                    header.gravity = Gravity.CENTER_VERTICAL
+                    header.cell(label("시장 한눈에", 15, GemsD.INK_DEEP, true))
+                    val today = LocalDate.now(ZoneId.of("Asia/Seoul"))
+                    val week = "월화수목금토일"[(today.dayOfWeek.value - 1).coerceIn(0, 6)]
+                    val dayLabel = today.format(DateTimeFormatter.ofPattern("MM.dd")) + " " + week + "  ·  오늘의 브리핑  ›"
+                    header.addView(label(dayLabel, 11, GemsD.PURPLE, true).apply {
+                        gravity = Gravity.END
+                        setPadding(0, dp(4), 0, dp(4))
+                        setOnClickListener { open() }
+                    })
                     panel.addView(header)
                     val line = row()
-                    for (m in visible) {
+                    line.gravity = Gravity.TOP
+                    for ((index, m) in visible.withIndex()) {
                         val cell = column()
                         val points = series[m].orEmpty()
                         val last = points.lastOrNull()
-                        cell.addView(label(if (m.fx) "달러 / 원" else m.label, 12, soft))
-                        cell.addView(label(last?.let { decimal(it.price) } ?: "—", 16, white, true))
-                        cell.addView(label(state(m) ?: pct(last?.change), 12, tone(last?.change, true), true))
-                        if (last != null) cell.addView(label(last.day.toString().takeLast(5) + " 기준", 11, soft))
-                        if (points.size > 1) cell.plot(points.takeLast(10).map { it.price }, tone(last?.change, true), 32, m.label)
+                        cell.addView(label(if (m.fx) "달러 / 원" else m.label, 11, GemsD.SOFT, true))
+                        cell.addView(label(last?.let { decimal(it.price) } ?: "—", 19, GemsD.INK, true).apply {
+                            setIncludeFontPadding(false)
+                            setPadding(0, dp(2), 0, dp(1))
+                        })
+                        val chg = state(m) ?: pct(last?.change)
+                        cell.addView(label(chg, 11, if (state(m) != null) muted else tone(last?.change), true))
+                        if (points.size > 1) {
+                            cell.plot(points.takeLast(13).map { it.price }, tone(last?.change), 25, m.label, areaAlpha = 0x24)
+                        } else {
+                            cell.addView(View(activity), LayoutParams(LayoutParams.MATCH_PARENT, dp(25)).apply { topMargin = dp(5) })
+                        }
                         cell.setOnClickListener { selected = m; open() }
-                        line.cell(cell)
+                        line.addView(cell, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+                            if (index < visible.lastIndex) marginEnd = dp(8)
+                        })
                     }
-                    panel.gap(line, 12)
+                    panel.gap(line, 8)
                     panel.setOnClickListener { open() }
-                    box.gap(panel, 0, 12)
+                    box.gap(panel, 0, 10)
                 } else {
                     box.gap(segments(listOf("주요 지수", "원화 환율"), if (selected.fx) 1 else 0) { index ->
                         selected = if (index == 0) Market.KOSPI else Market.USD
@@ -190,17 +209,17 @@ private fun pct(value: Double?) = value?.let { String.format(Locale.US, "%+.2f%%
 
 internal class MarketUi(private val ctx: Activity) {
     val white = Color.WHITE
-    val dark = 0xff13223d.toInt()
-    val muted = 0xff52637b.toInt()
-    val soft = 0xffbfd1eb.toInt()
-    val blue = 0xff2458c9.toInt()
-    val mint = 0xff5ce4ce.toInt()
-    val border = 0xffdce5f1.toInt()
+    val dark = GemsD.INK
+    val muted = GemsD.SUB
+    val soft = GemsD.SOFT
+    val blue = GemsD.PURPLE
+    val mint = GemsD.ORANGE_2
+    val border = GemsD.BORDER
 
     fun tone(value: Double?, onDark: Boolean = false) = when {
         value == null || value == 0.0 -> if (onDark) soft else muted
-        value > 0 -> if (onDark) 0xffff9d9d.toInt() else 0xffc72f46.toInt()
-        else -> if (onDark) 0xff91c5ff.toInt() else blue
+        value > 0 -> if (onDark) 0xffffa8a8.toInt() else GemsD.UP
+        else -> if (onDark) 0xff9cc7ff.toInt() else GemsD.DOWN
     }
 
     fun dp(n: Int) = (n * ctx.resources.displayMetrics.density + .5f).toInt()
@@ -223,18 +242,27 @@ internal class MarketUi(private val ctx: Activity) {
     }
     fun rounded(fill: Int, stroke: Int) = GradientDrawable().apply {
         setColor(fill)
-        cornerRadius = dp(14).toFloat()
+        cornerRadius = dp(16).toFloat()
         setStroke(dp(1), stroke)
     }
     fun hero() = column().apply {
+        // v4.8.5 D안 — 다크 네이비에서 보라로 이어지는 차트용 카드
         background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
-            intArrayOf(0xff11213e.toInt(), 0xff17375a.toInt(), 0xff104956.toInt())).apply {
-            cornerRadius = dp(20).toFloat()
+            intArrayOf(0xff1D2438.toInt(), 0xff2A2356.toInt(), 0xff4A3AA8.toInt())).apply {
+            cornerRadius = dp(24).toFloat()
         }
         setPadding(dp(16), dp(15), dp(16), dp(16))
     }
+    fun heroLight() = column().apply {
+        background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
+            intArrayOf(GemsD.HERO_A, GemsD.HERO_A, GemsD.HERO_B)).apply {
+            cornerRadius = dp(24).toFloat()
+            setStroke(dp(1), 0xCCFFFFFF.toInt())
+        }
+        setPadding(dp(16), dp(13), dp(16), dp(12))
+    }
     fun segments(labels: List<String>, selected: Int, choose: (Int) -> Unit) = row().apply {
-        background = rounded(0xffedf2f9.toInt(), border)
+        background = rounded(GemsD.TRACK_WARM, border)
         setPadding(dp(4), dp(4), dp(4), dp(4))
         labels.forEachIndexed { i, name ->
             val active = i == selected
@@ -252,8 +280,8 @@ internal class MarketUi(private val ctx: Activity) {
         addView(label(b, 11, color))
     }
     fun LinearLayout.plot(values: List<Double>, ink: Int, heightDp: Int, name: String,
-                          bars: Boolean = false, pick: ((Int) -> Unit)? = null) {
-        addView(GemsChart(ctx, values, ink, name, bars, pick), LayoutParams(LayoutParams.MATCH_PARENT, dp(heightDp)))
+                          bars: Boolean = false, areaAlpha: Int = 0x4f, pick: ((Int) -> Unit)? = null) {
+        addView(GemsChart(ctx, values, ink, name, bars, pick, areaAlpha), LayoutParams(LayoutParams.MATCH_PARENT, dp(heightDp)))
     }
 
     fun closes(box: LinearLayout, values: List<Long>) {

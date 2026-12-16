@@ -3,6 +3,7 @@ package com.taekyeong.phonelink
 import android.app.Activity
 import android.content.Context
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
@@ -411,7 +412,12 @@ class GemsPanel(private val host: GemsHost) {
         }
         guard(activity,"GEMS 대시보드"){
             when(menu){
-                MENU_SYSTEM -> if(snapshot?.relay!=null){workspace.overview();guard(activity,"검색 단계"){scan.funnel()}} else workspace.search()
+                MENU_SYSTEM -> if(snapshot?.relay!=null){
+                    // v4.8.5 D안 — 히어로 아래에 최종 압축 후보(도넛 게이지·3인 바)와 검색기 포착 카드
+                    guard(activity,"최종 압축 후보"){workspace.homeCandidates()}
+                    guard(activity,"검색기 포착"){workspace.homeCapture()}
+                    workspace.overview();guard(activity,"검색 단계"){scan.funnel()}
+                } else workspace.search()
                 MENU_MARKET -> workspace.search()
                 MENU_INTRADAY -> {
                     workspace.search()
@@ -580,15 +586,19 @@ class GemsPanel(private val host: GemsHost) {
                 val on = group == current
                 val tab = TextView(activity).apply {
                     text = group
-                    textSize = 13f
+                    textSize = 13.5f
                     gravity = Gravity.CENTER
                     setTypeface(typeface, Typeface.BOLD)
-                    setTextColor(color(activity, if (on) R.color.primary else R.color.text_dim))
-                    setBackgroundResource(if (on) R.drawable.bg_pill_blue else R.drawable.bg_pill_soft)
+                    // v4.8.5 D안 — 고른 탭은 다크 네이비 알약, 나머지는 투명 바탕 회색 글씨
+                    setTextColor(if (on) 0xFFFFFFFF.toInt() else GemsD.SUB)
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(activity, 16).toFloat()
+                        setColor(if (on) GemsD.NAVY else 0x00000000)
+                    }
+                    elevation = if (on) dp(activity, 2).toFloat() else 0f
                     isClickable = true
-                    minHeight = dp(activity, 40)
-                    gravity = Gravity.CENTER
-                    setPadding(0, dp(activity, 10), 0, dp(activity, 10))
+                    minHeight = dp(activity, 36)
+                    setPadding(0, dp(activity, 7), 0, dp(activity, 7))
                     setOnClickListener {
                         val first = groups5[group]?.firstOrNull()
                         if (first != null && current != group) {
@@ -598,7 +608,7 @@ class GemsPanel(private val host: GemsHost) {
                     }
                 }
                 val params = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                params.marginEnd = dp(activity, 6)
+                params.marginEnd = dp(activity, 4)
                 row.addView(tab, params)
             }
         }
@@ -611,10 +621,15 @@ class GemsPanel(private val host: GemsHost) {
                 textSize = 12.5f
                 gravity = Gravity.CENTER
                 setTypeface(typeface, if (on) Typeface.BOLD else Typeface.NORMAL)
-                setTextColor(color(activity, if (on) R.color.primary else R.color.text_dim))
-                setBackgroundResource(if (on) R.drawable.bg_pill_blue else R.drawable.bg_pill_soft)
-                minHeight = dp(activity, 40)
-                setPadding(dp(activity, 14), dp(activity, 10), dp(activity, 14), dp(activity, 10))
+                // v4.8.5 D안 — 하위 메뉴도 다크 네이비 / 순백 테두리 알약
+                setTextColor(if (on) 0xFFFFFFFF.toInt() else GemsD.SUB)
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(activity, 16).toFloat()
+                    setColor(if (on) GemsD.NAVY else GemsD.CARD)
+                    if (!on) setStroke(dp(activity, 1), GemsD.BORDER)
+                }
+                minHeight = dp(activity, 36)
+                setPadding(dp(activity, 14), dp(activity, 7), dp(activity, 14), dp(activity, 7))
                 isClickable = true
                 setOnClickListener {
                     if (menu != item.key) {
@@ -814,8 +829,11 @@ class GemsPanel(private val host: GemsHost) {
             textSize = 13f
             gravity = Gravity.CENTER
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(color(activity, if (intradayOpen) R.color.primary_dark else R.color.primary))
-            setBackgroundResource(if (intradayOpen) R.drawable.bg_pill_blue else R.drawable.bg_pill_soft)
+            setTextColor(if (intradayOpen) 0xFFFFFFFF.toInt() else GemsD.PURPLE)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(activity, 18).toFloat()
+                setColor(if (intradayOpen) GemsD.NAVY else GemsD.PURPLE_LIGHT)
+            }
             minHeight = dp(activity, 44)
             isClickable = true
             setPadding(dp(activity, 10), dp(activity, 8), dp(activity, 10), dp(activity, 8))
@@ -824,8 +842,11 @@ class GemsPanel(private val host: GemsHost) {
             intradayOpen = !intradayOpen
             rows.visibility = if (intradayOpen) View.VISIBLE else View.GONE
             toggle.text = GemsScanList.toggleLabel(intradayOpen, intraday.items.size, "장중 후보 목록")
-            toggle.setTextColor(color(activity, if (intradayOpen) R.color.primary_dark else R.color.primary))
-            toggle.setBackgroundResource(if (intradayOpen) R.drawable.bg_pill_blue else R.drawable.bg_pill_soft)
+            toggle.setTextColor(if (intradayOpen) 0xFFFFFFFF.toInt() else GemsD.PURPLE)
+            toggle.background = GradientDrawable().apply {
+                cornerRadius = dp(activity, 18).toFloat()
+                setColor(if (intradayOpen) GemsD.NAVY else GemsD.PURPLE_LIGHT)
+            }
         }
         box.addView(toggle, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(activity, 6)
@@ -2023,8 +2044,11 @@ class GemsPanel(private val host: GemsHost) {
             textSize = 13f
             gravity = Gravity.CENTER
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(color(activity, if (fold.open) R.color.primary_dark else R.color.primary))
-            setBackgroundResource(if (fold.open) R.drawable.bg_pill_blue else R.drawable.bg_pill_soft)
+            setTextColor(if (fold.open) 0xFFFFFFFF.toInt() else GemsD.PURPLE)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(activity, 18).toFloat()
+                setColor(if (fold.open) GemsD.NAVY else GemsD.PURPLE_LIGHT)
+            }
             minHeight = dp(activity, 44)
             isClickable = true
             setPadding(dp(activity, 10), dp(activity, 8), dp(activity, 10), dp(activity, 8))
@@ -2049,7 +2073,12 @@ class GemsPanel(private val host: GemsHost) {
     private fun card(activity: Activity): LinearLayout = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(activity, 16), dp(activity, 14), dp(activity, 16), dp(activity, 14))
-        background = ContextCompat.getDrawable(activity, R.drawable.bg_card)
+        // v4.8.5 D안 — 순백 카드 + #EFEAE0 테두리 + 20dp 둥근 모서리
+        background = GradientDrawable().apply {
+            setColor(GemsD.CARD)
+            cornerRadius = dp(activity, 20).toFloat()
+            setStroke(dp(activity, 1), GemsD.BORDER)
+        }
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
@@ -2068,13 +2097,13 @@ class GemsPanel(private val host: GemsHost) {
             text = title
             textSize = 14f
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(color(activity, R.color.text))
+            setTextColor(GemsD.INK)
         })
         if (!subtitle.isNullOrBlank()) {
             box.addView(TextView(activity).apply {
                 text = subtitle
                 textSize = 10.5f
-                setTextColor(color(activity, R.color.text_dim))
+                setTextColor(GemsD.SUB)
                 setPadding(0, dp(activity, 2), 0, 0)
             })
         }
@@ -2345,10 +2374,11 @@ class GemsPanel(private val host: GemsHost) {
     }
 
     private fun toneColor(activity: Activity, tone: String): Int = when (tone) {
-        "OK" -> color(activity, R.color.primary)
-        "WARN" -> color(activity, R.color.warn)
-        "BAD" -> color(activity, R.color.danger)
-        else -> color(activity, R.color.text_dim)
+        // v4.8.5 D안 팔레트
+        "OK" -> GemsD.GREEN
+        "WARN" -> GemsD.ORANGE_TEXT
+        "BAD" -> GemsD.UP
+        else -> GemsD.SUB
     }
 
     private fun color(activity: Activity, id: Int): Int = ContextCompat.getColor(activity, id)
