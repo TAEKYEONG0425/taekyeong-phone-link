@@ -46,24 +46,28 @@ internal class GemsHome(
         }
     }
     fun overview(){
-        val cap=data.capital
+        val ops=data.opsCapital
         // v4.8.5 D안 — 웜 아이보리 바탕 위의 순백 카드 · 보라/민트 대신 잉크와 보라 포인트
         box.section().apply{
             txt("GEMS   /   "+data.state,14,if(data.fresh)blue else GemsD.ORANGE_TEXT,true)
-            txt("주문 가능 금액",12,sub)
-            txt(cap.num("buying_power").krw(),28,ink,true)
-            txt("운용한도   "+cap.num("capital_limit").krw()+"     평가손익   "+cap.num("unrealized_pnl").krw(),13,ink)
-            txt("총 평가   "+cap.num("total_equity").krw()+"     실현   "+data.perf?.optJSONObject("summary").num("net_realized").krw(),13,ink)
-            val equity=cap.num("total_equity")
-            if(cap.num("reserved")!=null)txt("미체결 예약   "+cap.num("reserved").krw(),12,ink)
-            if(equity!=null && equity>0 && cap.num("buying_power")!=null)txt("평가액 대비 주문 가능   "+(100*cap.num("buying_power")!!/equity).fmt(1)+"%",12,blue,true)
-            txt("PC  "+data.status.str("pc_time").clockLabel()+"    계좌  "+cap.str("observed_at").clockLabel(),11,sub)
+            txt("실제 주문 가능 금액"+(if(ops.verified) "" else " · 대조 전"),12,sub)
+            txt(ops.buyingPower?.let{fmtWon(it)} ?: "--",28,ink,true)
+            txt("초기 운용 상한   "+(ops.capitalLimitKrw?.let{fmtWon(it)} ?: "--")+"     평가손익   "+(ops.unrealizedPnl?.let{signedWon(it)} ?: "--"),13,ink)
+            txt("총 평가   "+(ops.totalEquity?.let{fmtWon(it)} ?: "--")+"     순실현   "+(ops.realizedNet?.let{signedWon(it)} ?: "--"),13,ink)
+            val equity=ops.totalEquity
+            if(ops.reservedKrw!=null)txt("미체결 예약   "+fmtWon(ops.reservedKrw!!),12,ink)
+            if(equity!=null && equity>0 && ops.buyingPower!=null)txt("평가액 대비 주문 가능   "+(100.0*ops.buyingPower!!/equity).fmt(1)+"%",12,blue,true)
+            txt("PC  "+data.status.str("pc_time").clockLabel()+"    계좌  "+(ops.observedAt?.clockLabel() ?: "미수신"),11,sub)
             row().apply{
                 action("장중 "+data.live.size){open("intraday_candidates")}
                 action("종가 "+data.close.size){open("closing_candidates")}
                 action("계좌"){open("account")}
             }
         }
+        // v4.9.0 — 실거래 상태·거래소·승인 기간·다음 예약과 실제 운용자금을 홈 맨 앞에.
+        opsState()
+        opsCapital()
+        opsAlerts()
         box.section(if(data.fresh)GemsD.PURPLE_TINT else GemsD.RED_TINT).apply{
             txt("지금 매수할 수 있나요?",16,ink,true)
             txt(data.why(),14)
@@ -201,23 +205,39 @@ internal class GemsHome(
     }
     fun journal(){
         val trades=data.orders
-        if(trades.isEmpty())return
-        box.txt("주문별 기록",18,ink,true)
-        // v4.8.4 — 주문 30건짜리 긴 목록은 기본 접힘.
-        val sum = box.section()
-        sum.txt("주문 " + trades.size + "건  ·  최근 30건 표시", 12, sub, true)
-        if (!sum.listToggle("journal", trades.size, "주문 목록", redraw)) return
+        val card=box.section()
+        card.txt("매매일지   ·   주문 · 체결 · 정산",15,ink,true)
+        if(trades.isEmpty()){
+            card.txt("주문 기록 미수신 · 중계에 아직 매매일지가 없습니다(0건과 구분).",12,sub)
+            card.txt("마지막 동기화   "+data.status.str("pc_time").clockLabel(),11,sub)
+            return
+        }
+        val settled=trades.filter{it.num("pnl")!=null}
+        card.txt("주문 "+trades.size+"건   ·   정산 확인 "+settled.size+"건   ·   체결 기록 "+data.executions.size+"건",12,sub,true)
+        if(settled.isNotEmpty())card.txt("정산 순손익 합   "+
+            signedWon(settled.sumOf{it.num("pnl")!!.toLong()}),14,ink,true)
+        card.txt("주문 누적 체결량과 개별 체결을 더해 합산한 값은 없습니다(중복 합산 금지).",11,sub)
+        if(!card.listToggle("journal",trades.size,"주문 목록",redraw))return
         for(t in trades.take(30)){
             box.section().apply{
-                txt(t.str("time")+"   "+t.str("venue"),12,sub)
-                txt(t.str("name")+"   "+t.str("side")+"   "+t.str("state"),15,ink,true)
-                txt("체결 "+t.num("filled").fmt()+" / "+t.num("quantity").fmt()+"주    지정가 "+t.num("limit_price").krw(),13)
-                if(t.num("basis")!=null)txt("매도 원가 "+t.num("basis").krw()+"   순손익 "+t.num("pnl").krw(),13)
-                if(t.str("reason").isNotEmpty())txt(t.str("reason"),13,sub)
+                txt((t.str("date").ifBlank{""}+" "+t.str("time")).trim()+"   "+t.str("venue").ifBlank{"거래소 미수신"},12,sub)
+                txt((t.str("name").ifBlank{t.str("symbol")})+"   "+t.str("side").ifBlank{"--"}+"   "+t.str("state").ifBlank{"상태 미수신"},15,ink,true)
+                txt("체결 "+t.num("filled").fmt()+" / "+t.num("quantity").fmt()+"주    지정가 "+t.num("limit_price").krw(),13,ink)
+                if(t.str("progress").isNotBlank())txt(t.str("progress"),12,if(t.str("progress").contains("확인 필요")||t.str("progress").contains("미확정"))GemsD.ORANGE_TEXT else sub)
+                if(t.num("basis")!=null){
+                    val pnl=t.num("pnl")
+                    val rate=pnl?.let{p->t.num("basis")?.takeIf{b->b>0}?.let{b->100*p/b}}
+                    txt("매도 원가 "+t.num("basis").krw()+"   순손익 "+(pnl?.let{sign(it)+"원"}?:"미확정")+
+                        (rate?.let{"   ·   "+it.fmt(2)+"%"}?:""),13,if(pnl!=null&&pnl<0)GemsD.UP else ink)
+                }
+                if(t.str("searchers").isNotBlank())txt("포착 근거   "+t.str("searchers"),12,sub)
+                if(t.str("reason").isNotBlank())txt(t.str("reason"),13,sub)
                 link(t.str("symbol"),"진입·청산 기록",data)
             }
         }
+        if(trades.size>30)box.txt("위 30건만 보여 줍니다 · 전체 "+trades.size+"건",11,sub)
     }
+    private fun sign(v:Double):String=(if(v>0)"+" else "")+String.format(java.util.Locale.US,"%,.0f",v)
     fun news(){
         val all=data.news.distinctBy{listOf(it.str("symbol"),it.str("title"),it.str("published_at"))}
         // v4.8.4 — 기사 목록은 기본 접힘. 분류 칩과 기사는 펼쳤을 때 보인다.
@@ -254,35 +274,196 @@ internal class GemsHome(
         listOf("전체","보유","긴급위험","악재","호재","관찰").forEach{s->nav.action(s){show(s)}.apply{setPadding(0,0,0,0);textSize=11f}}
         box.addView(area);show("전체")
     }
+    // ------------------------------------------------------------ v4.9.0 운용본(pc/ops-20261217)
+
+    private fun fmtWon(value: Long): String = GemsJson.group(value) + "원"
+    private fun signedWon(value: Long): String = (if (value > 0) "+" else "") + GemsJson.group(value) + "원"
+
+    /** 실거래 가동·꺼짐·시작 점검·긴급정지와 거래소·운영 시간·승인 기간·다음 예약. */
+    fun opsState() {
+        val st = data.status ?: return
+        val runner = st.str("runner")
+        val stage = st.str("stage")
+        val live = st.optBoolean("live")
+        val emergency = st.optBoolean("emergency_stop")
+        val next = data.nextStart
+        val (label, tone) = when {
+            !data.fresh -> "동기화 확인 필요" to GemsD.ORANGE_TEXT
+            emergency || runner == "FULL_STOP" -> "긴급정지" to GemsD.UP
+            runner == "STARTING" || stage.contains("시작 점검") -> "시작 점검 중" to GemsD.ORANGE_TEXT
+            live || runner == "ACTIVE" -> "실거래 가동" to GemsD.GREEN
+            runner == "OFF" -> "실거래 꺼짐" to GemsD.MID
+            next.isNotBlank() -> "시작 예약 대기" to GemsD.PURPLE
+            else -> "상태 미수신" to GemsD.SUB
+        }
+        val card = box.section()
+        val head = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        head.addView(TextView(a).apply {
+            text = "실거래 · 운영"; textSize = 15f; setTextColor(ink); setTypeface(typeface, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        })
+        head.addView(pill(label, when {
+            label == "실거래 가동" -> GemsD.GREEN_TINT
+            label == "긴급정지" -> 0xFFFFE4E8.toInt()
+            else -> GemsD.ORANGE_LIGHT
+        }, tone))
+        card.addView(head)
+        card.txt("거래소 범위   " + (st.str("scope").ifBlank { "미수신" }), 13, ink, true)
+        card.txt("운영 시간   " + (st.str("hours").ifBlank { "미수신" }) + "     지금   " + (st.str("session").ifBlank { "미수신" }), 13, ink)
+        val end = st.str("end").kst()
+        card.txt(
+            "승인 종료   " + (end?.let { it.format(java.time.format.DateTimeFormatter.ofPattern("MM.dd HH:mm")) } ?: "미수신") +
+                (end?.let { runCatching { Duration.between(LocalDateTime.now(seoul), it).toMinutes() }.getOrNull() }
+                    ?.let { left -> if (left >= 0) "   ·   남은 " + (left / 60) + "시간 " + (left % 60) + "분" else "   ·   기간 지남" } ?: ""),
+            13, if (end == null) sub else ink
+        )
+        card.txt("다음 시작 예약   " + (next.ifBlank { "미수신" }) + (if (next.isBlank()) "  ·  PC 가 아직 보내지 않음" else ""), 13, if (next.isBlank()) sub else ink, true)
+        if (stage.isNotBlank()) card.txt("단계   " + stage + (if (runner.isNotBlank()) "   ·   실행기 " + runner else ""), 12, sub)
+        if (st.str("blockers").isNotBlank()) card.txt("막는 사유   " + st.str("blockers"), 12, red)
+        card.txt("마지막 정상 동기화   " + data.status.str("pc_time").clockLabel() +
+            (data.age?.let { "   ·   " + it + "초 전" } ?: "   ·   시각 미수신"), 11, sub)
+        if (data.carried.contains("system")) {
+            card.txt("운용 현황은 이전에 받은 값입니다 · " + (data.sectionAt("system")?.clockLabel() ?: "시각 미수신"), 11, GemsD.ORANGE_TEXT)
+        }
+    }
+
+    /** 실제 운용자금 — 초기 상한(계좌 잔액 아님)·예수금·매수 여력·보유 원가·예약금·평가자산. */
+    fun opsCapital() {
+        val ops = data.opsCapital
+        val card = box.section()
+        val head = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        head.addView(TextView(a).apply {
+            text = "자금"; textSize = 15f; setTextColor(ink); setTypeface(typeface, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        })
+        head.addView(pill(
+            when (ops.reconciled) { true -> "계좌 대조 완료"; false -> "계좌 대조 안 됨"; null -> "계좌 대조 미확인" },
+            if (ops.reconciled == true) GemsD.GREEN_TINT else GemsD.ORANGE_LIGHT,
+            if (ops.reconciled == true) GemsD.GREEN else GemsD.ORANGE_TEXT
+        ))
+        card.addView(head)
+        card.txt("실제 운용자금", 12, sub)
+        card.txt(ops.fundedKrw?.let { fmtWon(it) } ?: "--", 26, ink, true)
+        card.txt("함께 보기 · 초기 운용 상한은 계좌 잔액이 아닙니다", 11, sub)
+        fun row(label: String, value: Long?, signed: Boolean = false) {
+            card.txt(label + "   " + (value?.let { if (signed) signedWon(it) else fmtWon(it) } ?: "--"), 13,
+                if (value == null) sub else ink)
+        }
+        row("초기 운용 상한", ops.capitalLimitKrw)
+        row("키움 예수금", null)
+        card.txt("   키움 예수금은 이번 중계에 없습니다 · 대조 후 실제 주문 가능 금액을 보세요", 11, sub)
+        row("실제 주문 가능 금액", ops.buyingPower)
+        row("보유 투자금", ops.investedKrw ?: GemsOps.investedFromPositions(data.positions))
+        row("미체결 예약금", ops.reservedKrw)
+        row("총 평가자산", ops.totalEquity)
+        row("평가손익", ops.unrealizedPnl, true)
+        row("순실현손익", ops.realizedNet, true)
+        card.txt("최종 계좌 조회   " + (ops.observedAt?.clockLabel() ?: "미수신"), 12, sub)
+        ops.lossLimit?.let { card.txt("손실 한도   " + it, 12, sub) }
+        ops.cost?.let { card.txt("거래비용   " + it, 12, sub) }
+        if (ops.reconciled != true) card.txt("계좌 대조 전에는 금액을 확정으로 보지 않습니다(0원으로 채우지 않음).", 11, sub)
+    }
+
+    /** 운영 알림 — 실거래 시작·종료, 주문·체결, 거절·차단, 연결 장애 이력. */
+    fun opsAlerts() {
+        val alerts = data.alerts
+        val card = box.section()
+        card.txt("운영 알림", 15, ink, true)
+        if (alerts.isEmpty()) {
+            card.txt("최근 운영 이벤트 없음 · PC 가 이벤트를 올리면 여기에 남습니다", 12, sub)
+        } else {
+            for (alert in alerts.take(12)) {
+                val tone = when (alert.group) { 0 -> GemsD.BLUE; 2 -> GemsD.ORANGE_TEXT; else -> GemsD.UP }
+                card.txt((alert.time?.clockLabel() ?: "시각 미수신") + "   " + alert.event, 13, tone, true)
+            }
+            if (alerts.size > 12) card.txt("위 12건만 보여 줍니다 · 전체 " + alerts.size + "건", 11, sub)
+        }
+        card.txt("마지막 정상 동기화   " + data.status.str("pc_time").clockLabel(), 11, sub)
+        card.txt("휴대폰 알림은 감시를 켠 동안만 동작합니다(중복 발송 없음).", 11, sub)
+        card.action("운영 알림 감시 켜기 · 끄기") { runCatching { DeskAlerts.choose(a) } }
+    }
+
+    /** v4.9.0 — 일·주·월·전체 실현손익과 누적 수익률(정산된 날만). */
+    fun returnsSummary() {
+        val r = data.returns
+        val card = box.section()
+        card.txt("수익률   ·   실현손익(정산 기준)", 15, ink, true)
+        card.txt("오늘(" + (r.dayLabel ?: "--") + ")   " + (r.dayPnl?.let { signedWon(it) } ?: "--"), 14, ink, true)
+        card.txt("최근 5거래일   " + (r.weekPnl?.let { signedWon(it) } ?: "--") +
+            "     최근 20거래일   " + (r.monthPnl?.let { signedWon(it) } ?: "--"), 13, ink)
+        card.txt("전체 누적   " + (r.totalPnl?.let { signedWon(it) } ?: "--") +
+            "     정산된 날   " + r.settledDays + "일", 13, ink)
+        card.txt("누적 수익률(매도 원가 대비)   " + (r.cumulativePct?.let { it.fmt(2) + "%" } ?: "--"), 20, blue, true)
+        if (r.points.size >= 2) {
+            val path = ArrayList<Double>()
+            var sum = 0.0
+            for (point in r.points) {
+                sum += point.pnl ?: 0L
+                path.add(sum)
+            }
+            card.addView(GemsChart(a, path, blue, "누적 순실현손익"), LinearLayout.LayoutParams(-1, dp(110)))
+        }
+        card.txt("운용자금 · 평가자산 변화 그래프는 이번 중계에 없습니다(필드 미수신 · 만들지 않음).", 11, sub)
+        card.txt("입출금과 AI 비용은 제외 · 후보 사후 변화와 섞지 않습니다.", 11, sub)
+    }
+
+    /** v4.9.0 — 1~6호 포착 수·AI 판단 결과·다음 거래일 종가 변화. */
+    fun searcherCompare() {
+        val stats = runCatching { data.searcherStats }.getOrNull().orEmpty()
+        val card = box.section()
+        card.txt("검색기별 포착 · AI 판단 · 다음 종가", 15, ink, true)
+        if (stats.all { it.captured == 0 }) {
+            card.txt("종가 검색 결과를 받지 못했습니다 · --", 12, sub)
+            return
+        }
+        if (!card.listToggle("searcher-compare", stats.size, "검색기 비교", redraw)) return
+        val peak = stats.maxOf { it.captured }.coerceAtLeast(1)
+        for (s in stats) {
+            card.comparisonBar(
+                s.label,
+                "포착 " + s.captured + "  ·  AI " + s.analyzed + "  ·  두 모델 " + s.judged,
+                s.captured.toDouble() / peak,
+                if (s.analyzed > 0) GemsD.PURPLE else GemsD.SUB_LIGHT
+            )
+            card.txt(
+                "     다음 종가 확인 " + s.known + "건   상승 " + s.up +
+                    "   평균 " + (s.avgChange?.let { it.fmt(2) + "%" } ?: "평가 대기"),
+                12, sub
+            )
+        }
+        card.txt("중복 포착은 각 검색기에 포함 · 그 종목을 실제로 샀다고 가정하지 않습니다.", 11, sub)
+    }
+
     fun scores(){
         val api=data.status?.optJSONObject("usage")
+        returnsSummary()
+        searcherCompare()
         // v4.8.5 D안 — 어두운 카드 대신 순백 카드에 보라 포인트
         box.section().apply{
             txt("AI 사용료   ·   추정",14,blue,true)
             txt(data.status.num("api_estimate_usd")?.let{"$"+it.fmt(4)} ?: "비용 미수신",23,ink,true)
             txt("누적 추정액   ·   증권 거래비용과 별도",12,sub)
-            for(r in api.list("items"))txt(r.str("provider")+"  "+r.str("source")+"   "+r.num("count").fmt()+"회   "+(r.num("usd")?.let{"$"+it.fmt(5)} ?: "미확정"),13,ink)
-            txt("이번 달 기록   "+api.num("calls").fmt()+"회    비용 미확정   "+api.num("missing").fmt()+"회",12,sub)
-            val p=api.list("items")
-            if(p.isNotEmpty() && api.num("missing")==0.0 && p.all{it.num("usd")!=null}){
-                val monthly=p.sumOf{it.num("usd")!!}
-                txt("이번 달 확인분   $"+monthly.fmt(4),14,ink,true)
-                val at=data.status.str("pc_time").kst()
-                if(at!=null && at.dayOfMonth>=2){
-                    txt("기록 일평균 환산 월 예상   $"+(monthly*at.toLocalDate().lengthOfMonth()/at.dayOfMonth).fmt(3),12,sub)
-                }
-                val n=api.num("calls")
-                if(n!=null && n>0)txt("호출당 평균   $"+(monthly/n).fmt(5)+"    ·    외부 AI 별도",12,ink)
-            }else txt("누락 비용이 있으면 월 예상을 계산하지 않아요.",12,sub)
+            val ops=data.usage
+            for(p in ops?.byProvider.orEmpty()){
+                txt(p.provider+"   "+p.calls+"회   "+(p.usd?.let{"$"+it.fmt(5)+" 확정"}?:"비용 미확인 "+p.missing+"건"),13,ink)
+            }
+            for(r in if(ops==null) api.list("items") else emptyList())txt(r.str("provider")+"  "+r.str("source")+"   "+r.num("count").fmt()+"회   "+(r.num("usd")?.let{"$"+it.fmt(5)} ?: "미확정"),13,ink)
+            txt("이번 달 기록   "+(ops?.calls?.let{"$it"} ?: api.num("calls").fmt())+"회    비용 미확인   "+(ops?.missing?.let{"$it"} ?: api.num("missing").fmt())+"회"+(if(ops?.daysElapsed!=null) "    "+ops.daysElapsed+"일분" else ""),12,sub)
+            val confirmed=ops?.confirmedUsd
+            if(confirmed!=null){
+                txt("이번 달 확인된 비용   $"+confirmed.fmt(4)+"   (확정)",14,ink,true)
+                ops.monthEstimateUsd?.let{txt("기록 일수로 환산한 월 예상   $"+it.fmt(3)+"   (예상 · 확정 아님)",12,sub)}
+                ops.calls?.takeIf{it>0}?.let{c->txt("호출당 평균   $"+(confirmed/c).fmt(5)+"    ·    외부 AI 별도",12,ink)}
+            }else txt("누락 비용이 있으면 월 예상을 계산하지 않아요(미확인 "+(ops?.missing?.toString() ?: "--")+"건).",12,sub)
             val won=data.perf.list("by_day")
-            val confirmed=won.filter{it.num("pnl")!=null}
-            if(confirmed.size>=2){
+            val confirmedDays=won.filter{it.num("pnl")!=null}
+            if(confirmedDays.size>=2){
                 val path=mutableListOf<Double>()
                 var sum=0.0
-                for(v in confirmed.sortedBy{it.str("day")}){sum+=v.num("pnl")!!;path.add(sum)}
-                txt("기간 누적 순실현   "+sum.krw(),15,ink,true)
+                for(v in confirmedDays.sortedBy{it.str("day")}){sum+=v.num("pnl")!!;path.add(sum)}
+                txt("기간 누적 순실현   "+signedWon(sum.toLong()),15,ink,true)
                 addView(GemsChart(a,path,blue,"누적 순실현손익"),LinearLayout.LayoutParams(-1,dp(100)))
-                txt("정산된 "+confirmed.size+"일  ·  입출금과 AI 비용 제외",11,sub)
+                txt("정산된 "+confirmedDays.size+"일  ·  입출금과 AI 비용 제외",11,sub)
             }
             txt("PC 거래비용   "+data.capital.str("cost").ifBlank{"미수신"},12,sub)
         }
@@ -312,6 +493,14 @@ internal class GemsHome(
             val ratings=data.perf.list("reviews").ifEmpty{data.picks}
             val models=ratings.flatMap{it.optJSONObject("models")?.keys()?.asSequence()?.toList().orEmpty()}.distinct()
             if(models.isEmpty())txt("모델별 점수 대기",13,sub)
+            val stats=runCatching{data.modelStats}.getOrNull().orEmpty()
+            for(m in stats)txt(m.id+"   "+m.votes+"건   평균 "+(m.avgScore?.let{it.fmt(1)+"점"}?:"--")+
+                "   매수 의견 "+m.buyVotes+"건",14,blue,true)
+            // v4.4.0 — 비교 그래프. 다음 거래일 종가가 확인된 건만 막대 길이로 씩는다.
+            for(m in stats.filter{it.known>0}){
+                comparisonBar(m.id,"상승 "+m.up+"/"+m.known+"   평균 "+(m.avgChange?.let{it.fmt(2)+"%"}?:"--"),
+                    m.up.toDouble()/m.known, when(m.id){"GPT"->GemsD.GPT;"GEMINI"->GemsD.BLUE;else->GemsD.ORANGE})
+            }
             // v4.8.4 — 모델별 비교 줄도 기본 접힘.
             if (models.isNotEmpty() && !listToggle("scores-models", models.size, "비교 목록", redraw)) return@apply
             models.forEach{k->
@@ -326,6 +515,7 @@ internal class GemsHome(
                 txt(label+"   "+items.size+"건    다음 종가 비교 "+values.size+"건"+if(values.isEmpty())"" else " · 평균 "+values.average().fmt(2)+"%",12,sub)
             }
             txt("가격 변화는 실현손익과 구분합니다. 미응답은 점수에 포함하지 않아요.",12,sub)
+            txt("보여 주는 것은 후보의 사후 가격 변화이고, 실현 수익률은 위 실현손익 칸입니다.",11,sub)
         }
     }
 }

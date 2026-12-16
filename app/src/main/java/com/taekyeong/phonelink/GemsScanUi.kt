@@ -720,30 +720,87 @@ internal class GemsScanUi(
 
     fun funnel() {
         val funnel = data.funnel
+        val ops = data.opsFunnel
         val sec = box.section()
-        sec.txt("검색에서 판단까지", 15, ink, true)
-        if (funnel == null) {
+        sec.txt("매수 진행   ·   검색 → 판단 → 주문 → 체결", 15, ink, true)
+        if (ops == null) {
             sec.txt("유료 분석 구분(funnel) 값을 받지 못했습니다 · --", 12, sub)
             return
         }
-        sec.txt("전체 검색 포착과 유료 AI 분석 대상은 다릅니다 — 예산이 차도 순위는 그대로 보입니다.", 11, sub)
-        sec.txt("장중 최근 포착   " + count(funnel.recent) + "종목    ·    장중 누적   " + count(funnel.dailyHits) + "종목", 13, teal, true)
-        sec.txt("종가 검색   대조 " + count(funnel.matched) + "종목    ·    중복 " + GemsScan.overlapText(funnel.overlap), 13)
+        sec.txt("단계마다 기준 시각이 다릅니다 — 장전 계획이 남아 있을 수 있습니다.", 11, sub)
+        // v4.9.0 — 7단계 수. 값이 없는 단계는 `--` 로 두고 0과 구분한다.
+        for (stage in ops.stages()) {
+            val line = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(5), 0, dp(5)) }
+            line.addView(TextView(a).apply {
+                text = stage.label; textSize = 13f; setTextColor(ink); setTypeface(typeface, Typeface.BOLD)
+                layoutParams = LinearLayout.LayoutParams(0, -2, 1.2f)
+            })
+            line.addView(TextView(a).apply {
+                text = if (stage.count == null) "--" else GemsJson.group(stage.count) + (if (stage.key == "fills") "주" else "개")
+                textSize = 15f; setTextColor(if (stage.count == null) sub else blue); setTypeface(typeface, Typeface.BOLD)
+                gravity = Gravity.END; layoutParams = LinearLayout.LayoutParams(0, -2, 0.5f)
+            })
+            line.addView(TextView(a).apply {
+                text = stage.note; textSize = 10.5f; setTextColor(sub)
+                gravity = Gravity.END; layoutParams = LinearLayout.LayoutParams(0, -2, 1.3f)
+            })
+            sec.addView(line)
+        }
         sec.txt(
-            "유료 AI 분석   보냄 " + count(funnel.dispatched) + " / 한도 " + (funnel.analysisLimit?.toString() ?: "--") +
-                (if (funnel.limitReached) "   ·   한도 도달(순위는 계속 표시)" else ""),
-            13, if (funnel.limitReached) red else ink, true
+            "기준   종가 " + (ops.closingDay ?: "--") + "   ·   장중 누적 " + count(ops.dailyHits) + "종목   ·   지금 장중 " + count(ops.recent) + "종목",
+            12, sub, true
         )
-        funnel.errors?.let { sec.txt("시세 제외 " + it + "종목", 12, sub) }
-        funnel.status?.let { sec.txt("판정   " + it + "   ·   " + clock(funnel.updated), 12, sub) }
-        if (funnel.rejected.isNotEmpty()) {
+        sec.txt(
+            "유료 AI 분석   보냄 " + count(ops.dispatched) + " / 한도 " + (ops.analysisLimit?.toString() ?: "--") +
+                (if (ops.limitReached) "   ·   한도 도달(순위는 계속 표시)" else ""),
+            12, if (ops.limitReached) red else ink, true
+        )
+        ops.affordable?.let { sec.txt("매수 하단 1주 현금 충족   " + it + "개   ·   30초 내 대조 진액 기준(비용 전)", 12, sub) }
+        ops.errors?.let { sec.txt("시세 제외 " + it + "종목", 12, sub) }
+        ops.status?.let { sec.txt("판정   " + it + "   ·   " + clock(ops.updated), 12, sub) }
+        if (funnel != null && funnel.overlap.isNotEmpty()) {
+            sec.txt("검색기 중복   " + GemsScan.overlapText(funnel.overlap), 12, sub)
+        }
+        val blockers = data.status.str("blockers")
+        if (blockers.isNotBlank()) sec.txt("막는 사유   " + blockers, 12, red, true)
+        if (ops.rejected.isNotEmpty()) {
             val more = column()
             more.visibility = View.GONE
             sec.addView(more)
             sec.action("제외 사유별 수 보기") {
                 more.visibility = if (more.visibility == View.GONE) View.VISIBLE else View.GONE
             }
-            for (cut in funnel.rejected.take(20)) more.txt(cut.label + "    " + count(cut.count) + "종목", 12, sub)
+            for (cut in ops.rejected.take(20)) more.txt(cut.first + "    " + count(cut.second) + "종목", 12, sub)
+        }
+        // v4.9.0 — 단계별 종목과 보류 사유. 체결→주문→진입 허용→보류→대기 순으로 한 곳에만 센다.
+        val stages = data.stages
+        if (stages.isEmpty()) {
+            sec.txt("받은 후보가 없어 단계별 종목을 그릴 수 없습니다 · --", 12, sub)
+            return
+        }
+        sec.txt("단계별 종목  " + stages.size + "개  ·  중복 없이 한 단계에만", 13, ink, true)
+        if (!sec.listToggle("funnel-stages", stages.size, "단계별 종목")) return
+        val order = listOf("체결", "주문", "진입 허용", "매수 보류", "판단 완료", "분석 대기")
+        for (stage in order) {
+            val group = stages.filter { it.stage == stage }
+            if (group.isEmpty()) continue
+            sec.txt(stage + "   " + group.size + "종목", 13, when (stage) {
+                "진입 허용" -> teal
+                "매수 보류" -> GemsD.ORANGE_TEXT
+                "주문", "체결" -> blue
+                else -> sub
+            }, true)
+            for (row in group.take(12)) {
+                val reference = if (row.referenceOnly) "   ·   참고용" else ""
+                stockLine(
+                    sec,
+                    (row.name ?: row.symbol) + "  (" + row.symbol + ")" + reference +
+                        (row.note?.takeIf { it.isNotBlank() }?.let { "\n" + it } ?: ""),
+                    row.symbol, row.name ?: "",
+                    if (row.referenceOnly) sub else ink, false
+                )
+            }
+            if (group.size > 12) sec.txt("   위 12종목만 표시 · 남은 " + (group.size - 12) + "종목", 11, sub)
         }
     }
 

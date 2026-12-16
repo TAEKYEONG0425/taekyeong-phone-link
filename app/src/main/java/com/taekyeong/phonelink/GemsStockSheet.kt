@@ -67,7 +67,9 @@ internal class StockSheet(a:Activity,private var data:GemsDeskData,private val i
             for(v in positions)txt(v.num("quantity").fmt()+"주   ·   평단 "+v.num("average_price").krw()+"   ·   평가손익 "+v.num("unrealized_pnl").krw())
             for(v in executions.take(30))txt(v.str("filled_at").clockLabel()+"   "+v.str("venue")+" "+v.str("side")+" "+v.num("quantity").fmt()+"주 @ "+v.num("price").krw(),13)
             for(v in orders.take(15)){
-                txt(v.str("time")+"  "+v.str("side")+" "+v.str("state")+"   "+v.num("filled").fmt()+"/"+v.num("quantity").fmt()+"주",13,blue,true)
+                txt(v.str("time")+"  "+v.str("venue")+"  "+v.str("side")+" "+v.str("state")+"   "+v.num("filled").fmt()+"/"+v.num("quantity").fmt()+"주",13,blue,true)
+                if(v.str("progress").isNotBlank())txt(v.str("progress"),12,sub)
+                if(v.num("basis")!=null)txt("매도 원가 "+v.num("basis").krw()+"   순손익 "+v.num("pnl").krw(),12,sub)
                 if(v.str("reason").isNotBlank())txt(v.str("reason"),13)
             }
             if(executions.isEmpty())txt("실제 체결가가 있는 거래만 차트에 표시해요.",12,sub)
@@ -86,7 +88,7 @@ internal class StockSheet(a:Activity,private var data:GemsDeskData,private val i
                 v.num("trade_value")?.let{txt("거래대금 "+(it/1e8).fmt(2)+"억원",13,sub)}
                 v.list("hit_reasons").forEach { txt(it.str("label")+"   "+it.str("reason").replace("support_held","지지 유지").replace("prior_resistance_exists","이전 저항선 확인").replace("breakout_this_bar","현재 봉 돌파"),12,sub) }
                 txt(v.str("state")+"   "+v.num("score")?.let{"합의 "+it.fmt(1)+"점"}.orEmpty(),16,ink,true)
-                models(v)
+                aiDetail(v)
             }
         }
         facts.section().apply{

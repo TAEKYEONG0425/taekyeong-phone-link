@@ -60,6 +60,20 @@ internal class GemsDeskData(private val relay:GemsJson.Relay?){
     fun aiScore(symbol:String):GemsJson.ConsensusRow? = relay?.scores?.forSymbol(symbol)
     /** 오라클 중계로 읽었는가 — 아니면 검색 이력 블록이 아예 없다. */
     val relayed:Boolean get() = relay != null
+    /** v4.9.0 — 이번 응답에 없어 직전 값을 그대로 쓴 섹션(화면에 '이전 수신'으로 표시). */
+    val carried:Set<String> get() = relay?.carried ?: emptySet()
+    fun sectionAt(k:String):String? = relay?.at(k)
+    /** v4.9.0 — 운용본(`pc/ops-20261217`) 자금·단계·사용료·알림 해석. 없으면 null(`--`). */
+    val opsCapital by lazy{ GemsOps.capital(capital,sec("account"),perf) }
+    val opsFunnel by lazy{ GemsOps.funnel(status) }
+    val usage by lazy{ GemsOps.usage(status,LocalDate.now(seoul).lengthOfMonth()) }
+    val alerts by lazy{ GemsOps.alerts(status) }
+    val stages by lazy{ GemsOps.stageRows(picks,orders) }
+    val returns by lazy{ GemsOps.returns(perf) }
+    val modelStats by lazy{ GemsOps.modelStats(perf) }
+    val searcherStats by lazy{ GemsOps.searcherStats(closingScan,perf?.optJSONArray("reviews")?.objects() ?: emptyList()) }
+    /** 다음 시작 예약 시각 — PC 가 아직 보내지 않으면 빈 글자(화면은 `미수신`). */
+    val nextStart get()=status.str("next_start_at").ifBlank{status.str("next_start").ifBlank{status.str("queued_start_at")}}
     /**
      * 무거운 블록(압축 해제·2,800행 JSON)을 **백그라운드에서 미리** 읽어 둔다.
      * 화면을 그리는 메인 스레드에서 zlib 을 풀지 않게 하려는 것이다(실패는 삼키고 화면이 사유를 보여 준다).
@@ -320,8 +334,7 @@ internal open class GemsDeskUi(val a:Activity){
         }
     }
 
-    fun LinearLayout.models(v:JSONObject){
-        val models=v.optJSONObject("models")
+    fun LinearLayout.models(v:JSONObject){        val models=v.optJSONObject("models")
         models?.keys()?.asSequence()?.toList()?.forEach{k->
             val m=models.optJSONObject(k)
             val name=mapOf("GOLD" to "금콩","TAEKONG" to "태콩","GEMINI" to "Gemini","MUSE" to "뮤즈")[k]?:k
@@ -330,5 +343,92 @@ internal open class GemsDeskUi(val a:Activity){
             if(m.str("plan_reason").isNotEmpty())txt(m.str("plan_reason"),12,sub)
         }
         if(models==null || models.length()==0) txt("아직 수신한 AI 의견이 없어요.",13,sub)
+    }
+
+    /**
+     * v4.9.0 — AI 판단 상세. 장중/종가 구분, 2인·3인 합의, 모델별 점수·의견·근거·위험,
+     * 매수 구간·손절·목표, 분할매수·불타기·분할익절, 계획 유효기간, 포착 검색기 근거까지.
+     *
+     *  - 합의 결과를 주문 승인처럼 적지 않는다. `display_only` 는 '참고용'으로 구분한다.
+     *  - 태콩 응답이 없으면 '미수신'과 합의 참여 여부를 함께 적는다.
+     *  - 없는 값은 `--`·`미수신`이다(0·추정으로 채우지 않는다).
+     */
+    fun LinearLayout.aiDetail(v:JSONObject){
+        val consensus=GemsOps.consensus(v)
+        txt("AI 판단   ·   "+GemsOps.phaseLabel(v.str("phase")),14,ink,true)
+        txt("합의   "+consensus.label+"   ·   "+consensus.reflection,13,
+            if(consensus.displayOnly)GemsD.ORANGE_TEXT else ink,true)
+        val join=when{
+            consensus.taekongJoined->"태콩 참여"
+            consensus.taekongPending->"태콩 응답 미수신"
+            consensus.participants.isEmpty()->"참여 모델 미수신"
+            else->"태콩 미선택"
+        }
+        txt("참여   "+(consensus.participants.joinToString(", ").ifBlank{"--"})+"   ·   "+join,12,sub)
+        if(consensus.executionState!=null||consensus.executionMode!=null){
+            txt("실행 판정   "+(consensus.executionState?:"--")+(consensus.executionMode?.let{"   ·   "+it}?:"")+"   ·   주문 승인 아님",12,sub)
+        }
+        val votes=GemsOps.votes(v)
+        for(vote in votes){
+            val label=when(vote.id){"GEMINI"->"Gemini";"TAEKONG"->"태콩";else->vote.id}
+            txt(label+"   "+(vote.score?.let{"${it}점"}?:"점수 미수신")+"   "+(vote.verdict?:"의견 미수신"),14,blue,true)
+            val entry=listOfNotNull(
+                vote.entry?.let{"진입 "+it}, vote.holding?.let{"보유 "+it}
+            ).joinToString("  ·  ")
+            if(entry.isNotBlank())txt(entry,12,sub)
+            vote.plan?.let{txt("매수 "+priceRange(it)+("   손절 "+(it.stop?.let{p->GemsJson.group(p)+"원"}?:"--"))+("   1차 목표 "+(it.target?.let{p->GemsJson.group(p)+"원"}?:"--")),12,ink)}
+            vote.reason?.replace(Regex("^PLAN=[0-9,]+ *"),"")?.takeIf{it.isNotBlank()}?.let{txt(it,13)}
+            vote.risk?.takeIf{it.isNotBlank()}?.let{txt("위험 · "+it,12,red)}
+            vote.planReason?.takeIf{it.isNotBlank()}?.let{txt("계획 근거 · "+it,12,sub)}
+            vote.at?.let{txt("접수 "+it.clockLabel(),11,sub)}
+        }
+        if(votes.isEmpty())txt("AI 의견 미수신 · 응답 대기",13,sub)
+        for(id in listOf("GPT","GEMINI","TAEKONG")){
+            if(votes.none{it.id==id})txt(when(id){"TAEKONG"->"태콩   응답 미수신";"GEMINI"->"Gemini   응답 미수신";else->"GPT   응답 미수신"},12,sub)
+        }
+        GemsOps.plan(v)?.let{plan->
+            txt("공동 매수 구간   "+priceRange(plan),14,teal,true)
+            txt("손절 "+(plan.stop?.let{p->GemsJson.group(p)+"원"}?:"--")+"     1차 목표 "+(plan.target?.let{p->GemsJson.group(p)+"원"}?:"--"),13,ink,true)
+        }
+        GemsOps.rules(v)?.let{r->
+            val parts=listOfNotNull(
+                r.firstPercent?.let{"첫 매수 "+it+"%"},
+                r.firstProfitPercent?.let{"1차 익절 "+it+"%"},
+                r.addOnceNetWinner?.let{ if(it)"순수익 중 1회 추가(불타기)" else "추가 매수 없음" },
+                r.validUntil?.let{"유효 "+it.clockLabel()} ?: "유효기간 미수신",
+                r.phase?.let{GemsOps.phaseLabel(it)}
+            )
+            txt("분할 · 계획 규칙   "+parts.joinToString("  ·  "),12,sub)
+        }
+        val hits=GemsOps.hitReasons(v)
+        if(hits.isNotEmpty()){
+            txt("포착 검색기 · 근거",13,ink,true)
+            for(hit in hits)txt(hit.first+"   "+hit.second,12,sub)
+        }
+        txt(v.str("plan_status").ifBlank{"계획 상태 미수신"},12,sub)
+    }
+
+    private fun priceRange(plan:GemsOps.Plan):String{        val low=plan.buyLow?.let{p->GemsJson.group(p)+"원"}?:"--"
+        val high=plan.buyHigh?.let{p->GemsJson.group(p)+"원"}?:"--"
+        return low+" – "+high
+    }
+
+    /**
+     * v4.9.0 — 비교 막대 한 줄. 모델·검색기의 건수를 길이로 비교한다(값이 없으면 빈 막대).
+     * 퍼센트·건수를 새로 계산하지 않고 넘겨받은 비율만 그린다.
+     */
+    fun LinearLayout.comparisonBar(label:String,detail:String,frac:Double?,color:Int){
+        val line=row();line.setPadding(0,dp(5),0,dp(5))
+        line.txt(label,13,ink,true).apply{layoutParams=LinearLayout.LayoutParams(0,-2,1.1f)}
+        val track=LinearLayout(a).apply{orientation=LinearLayout.HORIZONTAL;background=bg(GemsD.TRACK,99)}
+        val f=(frac ?: 0.0).coerceIn(0.0,1.0).toFloat()
+        if(f>0f){
+            track.addView(View(a).apply{background=bg(color,99)},LinearLayout.LayoutParams(0,dp(7),f))
+            if(f<1f)track.addView(View(a),LinearLayout.LayoutParams(0,dp(7),1f-f))
+        }else track.addView(View(a),LinearLayout.LayoutParams(-1,dp(7)))
+        line.addView(track,LinearLayout.LayoutParams(0,dp(7),1.6f).apply{gravity=Gravity.CENTER_VERTICAL})
+        line.txt(detail,12,sub).apply{
+            gravity=Gravity.END;layoutParams=LinearLayout.LayoutParams(0,-2,1.5f)
+        }
     }
 }

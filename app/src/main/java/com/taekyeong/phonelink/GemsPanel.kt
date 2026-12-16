@@ -81,7 +81,9 @@ class GemsPanel(private val host: GemsHost) {
         val errors: List<String>,
         val atMillis: Long,
         val accountAlias: String? = null,
-        val reconciled: String? = null
+        val reconciled: String? = null,
+        /** v4.9.0 — 이번에 중계를 읽지 못해 **직전에 받은 자료**를 그대로 보여 주는 화면인가. */
+        val stale: Boolean = false
     ) {
         fun missing(section: String): Boolean = relay?.missing?.contains(section) ?: false
 
@@ -251,43 +253,69 @@ class GemsPanel(private val host: GemsHost) {
         if (GemsJson.sourceOf(Prefs.gemsSource(ctx)) == GemsJson.SOURCE_GATEWAY) readGateway(ctx)
         else readRelay(ctx)
 
-    /** 오라클 중계 — 한 번의 GET 으로 열 개 메뉴를 모두 받는다. */
+    /**
+     * 오라클 중계 — 한 번의 GET 으로 열 개 메뉴를 모두 받는다.
+     *
+     * v4.9.0 — **부분 전송 병합**: 집 PC 가 일부 섹션만 올려도 직전에 받은 다른 섹션을 지우지 않는다
+     * ([GemsMerge]). 중계를 아예 읽지 못하면 마지막으로 성공한 스냅샷(메모리 → 앱 저장소)을 그대로
+     * 보여 주고 실패 사유만 위에 남긴다 — 실패한 새로 고침이 지난 값을 지우지 않게.
+     */
     private fun readRelay(ctx: Context): Snapshot {
         val errors = ArrayList<String>()
+        val previous = snapshot?.relay ?: GemsRelay.cached(ctx)
         val res = GemsRelay.fetch(ctx)
         if (!res.ok) errors.add(res.error ?: "오라클 중계를 읽지 못했습니다")
-        val relay = res.relay
-        val reading = relay?.let { GemsJson.read(it) }
-        if (relay != null && relay.missing.isNotEmpty()) {
+        val incoming = res.relay
+        if (incoming == null) {
+            // 응답이 JSON 이 아예 아님 — 지난 값을 그대로 쓴다.
+            if (previous == null) return empty(ctx, errors.firstOrNull() ?: "중계를 읽지 못했습니다")
+            errors.add("마지막으로 받은 자료를 보여 줍니다 · 값이 오래되었을 수 있습니다")
+            return snapshotOf(previous, errors, stale = true)
+        }
+        val relay = GemsMerge.relay(previous, incoming)
+        if (relay.carried.isNotEmpty()) {
+            errors.add(
+                "이번 응답에 없어 이전 값을 그대로 쓴 메뉴: " +
+                    relay.carried.joinToString(", ") { labelOf(it) }
+            )
+        }
+        GemsRelay.store(ctx, relay)
+        if (relay.missing.isNotEmpty()) {
             errors.add("아직 오지 않은 메뉴: " + relay.missing.joinToString(", ") { labelOf(it) })
         }
+        return snapshotOf(relay, errors, stale = false)
+    }
+
+    private fun snapshotOf(relay: GemsJson.Relay, errors: List<String>, stale: Boolean): Snapshot {
+        val reading = GemsJson.read(relay)
         return Snapshot(
             source = GemsJson.SOURCE_RELAY,
             relay = relay,
-            funding = reading?.funding,
-            positions = reading?.positions,
-            units = reading?.units ?: reading?.overview?.units,
-            candidates = reading?.candidates,
-            news = reading?.news,
-            orders = reading?.orders ?: emptyList(),
-            orderStatus = reading?.orderStatus,
-            orderReasons = reading?.orderReasons ?: emptyList(),
-            fills = reading?.fills ?: emptyList(),
-            fillStatus = reading?.fillStatus,
-            fillReasons = reading?.fillReasons ?: emptyList(),
-            stop = reading?.stop ?: GemsJson.stopError("중계를 읽지 못했습니다"),
-            overview = reading?.overview,
-            searchHistory = reading?.searchHistory,
-            journal = reading?.journal,
-            performance = reading?.performance,
-            searchers = reading?.searchers,
-            connections = reading?.connections,
-            intraday = reading?.intraday,
-            scores = reading?.scores,
+            funding = reading.funding,
+            positions = reading.positions,
+            units = reading.units ?: reading.overview?.units,
+            candidates = reading.candidates,
+            news = reading.news,
+            orders = reading.orders ?: emptyList(),
+            orderStatus = reading.orderStatus,
+            orderReasons = reading.orderReasons ?: emptyList(),
+            fills = reading.fills ?: emptyList(),
+            fillStatus = reading.fillStatus,
+            fillReasons = reading.fillReasons ?: emptyList(),
+            stop = reading.stop,
+            overview = reading.overview,
+            searchHistory = reading.searchHistory,
+            journal = reading.journal,
+            performance = reading.performance,
+            searchers = reading.searchers,
+            connections = reading.connections,
+            intraday = reading.intraday,
+            scores = reading.scores,
             errors = errors,
             atMillis = System.currentTimeMillis(),
-            accountAlias = reading?.accountAlias,
-            reconciled = reading?.reconciled
+            accountAlias = reading.accountAlias,
+            reconciled = reading.reconciled,
+            stale = stale
         )
     }
 
@@ -986,8 +1014,9 @@ class GemsPanel(private val host: GemsHost) {
             return
         }
         val card = card(activity)
-        card.addView(titleRow(activity, "기록 " + journal.items.size + "건 · " + journal.status, R.color.text))
-        if (journal.items.isEmpty()) card.addView(note(activity, "매매일지가 아직 없습니다 · 상태 " + journal.status))
+        card.addView(titleRow(activity, "매매일지 " + journal.items.size + "건 · " + journal.status, R.color.text))
+        if (journal.items.isEmpty()) card.addView(note(activity, "주문·체결 기록이 아직 없습니다 · 상태 " + journal.status))
+        card.addView(note(activity, "주문 누적 체결량(filled)과 개별 체결을 더해 합산하지 않습니다 · 비용 미정산은 미확정으로 적습니다."))
         // v4.8.4 — 매매일지도 기본 접힘.
         if (!foldButton(activity, card, "journal-legacy", journal.items.size, "일지 목록")) {
             box.addView(card)
@@ -997,18 +1026,27 @@ class GemsPanel(private val host: GemsHost) {
             card.addView(
                 titleRow(
                     activity,
-                    (GemsJson.clock(row.at) ?: row.at ?: "--") + " · " + sideKo(row.side) + " " + (row.name ?: row.symbol ?: "--"),
+                    (GemsJson.clock(row.at) ?: row.at ?: "--") + " · " + (row.venue ?: "거래소 --") + " · " + sideKo(row.side) + " " + (row.name ?: row.symbol ?: "--"),
                     R.color.text
                 )
             )
             card.addView(
                 line(
                     activity,
-                    "수량 · 단가",
-                    GemsJson.qty(row.quantity) + " · " + GemsJson.won(row.price)
+                    "체결 · 주문 · 단가",
+                    GemsJson.qty(row.filled) + " / " + GemsJson.qty(row.quantity) + " · " + GemsJson.won(row.price)
                 )
             )
-            card.addView(line(activity, "실현손익", GemsJson.signedWon(row.pnl), pnlTone(row.pnl)))
+            row.progress?.let { card.addView(note(activity, it)) }
+            row.settled?.let { card.addView(line(activity, "정산", it, if (it.contains("대기") || it.contains("미배분")) "WARN" else "OK")) }
+            if (row.basis != null) {
+                val rate = row.pnl?.let { p -> row.basis?.takeIf { b -> b > 0 }?.let { b -> p * 100.0 / b } }
+                card.addView(line(activity, "매도 원가 · 순손익", GemsJson.won(row.basis) + " · " + GemsJson.signedWon(row.pnl) +
+                    (rate?.let { "  (" + String.format(java.util.Locale.US, "%.2f", it) + "%)" } ?: ""), pnlTone(row.pnl)))
+            } else {
+                card.addView(line(activity, "실현손익", GemsJson.signedWon(row.pnl), pnlTone(row.pnl)))
+            }
+            if (row.searchers.isNotEmpty()) card.addView(note(activity, "포착 근거 " + row.searchers.joinToString(" · ")))
             row.note?.let { card.addView(note(activity, it)) }
         }
         card.addView(note(activity, "상태 " + journal.status + reasons(journal.reasons)))
@@ -1123,7 +1161,9 @@ class GemsPanel(private val host: GemsHost) {
             box.addView(waiting(activity, MENU_ACCOUNT, "account"))
             return
         }
-        box.addView(section(activity, "자금", "운용한도 100만 원 · PC 계약 기준"))
+        // v4.9.0 — 자금은 `system.capital` 의 실제 운용자금·상한·예약금·평가자산과 계좌 대조 상태를 함께 본다.
+        box.addView(section(activity, "자금", "초기 운용 상한은 계좌 잔액이 아닙니다"))
+        box.addView(opsFundingCard(activity, data))
         box.addView(fundingCard(activity, data.funding))
         if (data.accountAlias != null || data.reconciled != null) {
             val row = card(activity)
@@ -1637,6 +1677,63 @@ class GemsPanel(private val host: GemsHost) {
         return card
     }
 
+    /**
+     * v4.9.0 — 운용본 `system.capital` 카드. 실제 운용자금·초기 상한·매수 여력·미체결 예약금·
+     * 총 평가자산·평가손익·순실현손익·최종 조회 시각과 **계좌 대조 여부**를 함께 보여 준다.
+     *
+     *  - `capital_limit`(초기 운용 상한)을 계좌 잔액처럼 쓰지 않는다.
+     *  - 대조가 끝나지 않았으면 `미확인`이라 적고 0원으로 채우지 않는다.
+     */
+    private fun opsFundingCard(activity: Activity, data: Snapshot): View {
+        val card = card(activity)
+        val relay = data.relay ?: return card.also { it.addView(note(activity, "운용본 자금은 오라클 중계로만 옵니다 · --")) }
+        val system = relay.section("system")
+        val funded = GemsOps.capital(
+            GemsJson.sectionObject(system, "capital"),
+            GemsJson.sectionJson(relay.section("account")),
+            GemsJson.sectionJson(relay.section("performance"))
+        )
+        card.addView(
+            titleRowColor(
+                activity,
+                "실제 운용자금 " + (funded.fundedKrw?.let { GemsJson.won(it) } ?: "--") +
+                    "   ·   " + when (funded.reconciled) {
+                        true -> "계좌 대조 완료"
+                        false -> "계좌 대조 안 됨"
+                        null -> "계좌 대조 미확인"
+                    },
+                toneColor(activity, if (funded.reconciled == true) "OK" else "WARN")
+            )
+        )
+        card.addView(line(activity, "초기 운용 상한", GemsJson.won(funded.capitalLimitKrw) + "  (계좌 잔액 아님)"))
+        card.addView(line(activity, "실제 주문 가능 금액", GemsJson.won(funded.buyingPower), toneOf(funded.buyingPower)))
+        card.addView(line(activity, "보유 투자금", GemsJson.won(funded.investedKrw ?: positionsCost(data))))
+        card.addView(line(activity, "미체결 예약금", GemsJson.won(funded.reservedKrw)))
+        card.addView(line(activity, "총 평가자산", GemsJson.won(funded.totalEquity)))
+        card.addView(line(activity, "평가손익", GemsJson.signedWon(funded.unrealizedPnl), pnlTone(funded.unrealizedPnl)))
+        card.addView(line(activity, "순실현손익", GemsJson.signedWon(funded.realizedNet), pnlTone(funded.realizedNet)))
+        card.addView(line(activity, "최종 계좌 조회", GemsJson.clock(funded.observedAt) ?: "--"))
+        funded.lossLimit?.let { card.addView(line(activity, "손실 한도", it)) }
+        funded.cost?.let { card.addView(line(activity, "거래비용", it)) }
+        if (funded.reconciled != true) {
+            card.addView(note(activity, "계좌 대조 전 값입니다 — 확정 금액으로 보지 말고 PC 대조를 기다려 주세요."))
+        }
+        if (relay.carriedSection("system")) {
+            card.addView(note(activity, "이전에 받은 운용 현황입니다 · " + (GemsJson.clock(relay.at("system")) ?: "시각 미수신")))
+        }
+        return card
+    }
+
+    private fun positionsCost(data: Snapshot): Long? =
+        GemsOps.investedFromPositions(
+            data.positions?.items?.map { row ->
+                org.json.JSONObject().apply {
+                    row.quantity?.let { put("quantity", it) }
+                    row.averagePrice?.let { put("average_price", it) }
+                }
+            }.orEmpty()
+        )
+
     private fun positionsCard(activity: Activity, positions: GemsJson.Positions?): View {
         val card = card(activity)
         if (positions == null) {
@@ -1710,13 +1807,15 @@ class GemsPanel(private val host: GemsHost) {
         )
         if (showFills) {
             if (data.fills.isEmpty()) card.addView(note(activity, "체결 기록이 없습니다 · 상태 " + (data.fillStatus ?: "--")))
+            card.addView(note(activity, "개별 체결(execution)만 차트에 B·S 로 표시합니다. 주문 누적(order_total)은 개별 위치가 없어 합산하지 않습니다."))
             for (fill in data.fills.take(15)) {
                 val side = fill.side ?: "--"
                 card.addView(
                     line(
                         activity,
-                        side + " " + (fill.name ?: fill.symbol),
-                        GemsJson.qty(fill.quantity) + " · " + GemsJson.won(fill.price)
+                        side + " " + (fill.name ?: fill.symbol) + (fill.venue?.let { " · " + it } ?: ""),
+                        GemsJson.qty(fill.quantity) + " · " + GemsJson.won(fill.price) +
+                            (fill.scope?.takeIf { it != "execution" }?.let { "  (" + it + ")" } ?: "")
                     )
                 )
                 GemsJson.clock(fill.at)?.let { card.addView(note(activity, it)) }
@@ -1724,22 +1823,29 @@ class GemsPanel(private val host: GemsHost) {
             card.addView(note(activity, "상태 " + (data.fillStatus ?: "--") + reasons(data.fillReasons)))
         } else {
             if (data.orders.isEmpty()) card.addView(note(activity, "주문 기록이 없습니다 · 상태 " + (data.orderStatus ?: "--")))
+            card.addView(note(activity, "주문 누적 체결량(filled)과 개별 체결을 더해 합산하지 않습니다 · 미정산 비용은 미확정입니다."))
             for (order in data.orders.take(15)) {
                 val side = order.side ?: "--"
                 val status = order.status ?: "--"
                 card.addView(
                     line(
                         activity,
-                        side + " " + (order.name ?: order.symbol) + " · " + status,
-                        GemsJson.qty(order.quantity) + " @ " + GemsJson.won(order.price),
+                        side + " " + (order.name ?: order.symbol) + " · " + (order.venue?.let { it + " · " } ?: "") + status,
+                        GemsJson.qty(order.filledQuantity ?: order.quantity) + " / " + GemsJson.qty(order.quantity) + " @ " + GemsJson.won(order.price),
                         GemsJson.tone(status)
                     )
                 )
                 val extra = ArrayList<String>()
-                order.filledQuantity?.let { extra.add("체결 " + GemsJson.qty(it)) }
-                order.avgFillPrice?.let { extra.add("평균 " + GemsJson.won(it)) }
+                order.progress?.let { extra.add(it) }
+                order.settled?.let { extra.add("정산 " + it) }
+                if (order.basis != null) extra.add("매도 원가 " + GemsJson.won(order.basis) + " · 순손익 " + GemsJson.signedWon(order.pnl))
+                else order.pnl?.let { extra.add("순손익 " + GemsJson.signedWon(it)) }
+                if (order.searchers.isNotEmpty()) extra.add("포착 " + order.searchers.joinToString("·"))
                 GemsJson.clock(order.at)?.let { extra.add(it) }
-                if (extra.isNotEmpty()) card.addView(note(activity, extra.joinToString(" · ")))
+                if (extra.isNotEmpty()) card.addView(note(activity, extra.joinToString("\n")))
+                order.progress?.takeIf { it.contains("미확인") || it.contains("확인 필요") || it.contains("대기") }?.let {
+                    card.addView(line(activity, "확인 필요", it, "WARN"))
+                }
             }
             card.addView(note(activity, "상태 " + (data.orderStatus ?: "--") + reasons(data.orderReasons)))
         }
@@ -2028,7 +2134,9 @@ class GemsPanel(private val host: GemsHost) {
     private fun statusText(data: Snapshot): String {
         if(data.relay?.ok==true){
             val desk=GemsDeskData(data.relay)
-            return desk.state+"   ·   PC "+desk.status.str("pc_time").clockLabel()
+            val carried = data.relay.carried.isNotEmpty()
+            return desk.state+"   ·   PC "+desk.status.str("pc_time").clockLabel()+
+                (if(data.stale) "   ·   이전 수신" else if(carried) "   ·   일부 이전 수신" else "")
         }
         val connected = data.relay?.ok != false && data.errors.none {
             it.contains("열쇠") || it.contains("중계를 읽지 못") || it.contains("읽지 못했습니다")
