@@ -1,7 +1,7 @@
 package com.taekyeong.phonelink
 
 /**
- * 앱 버전 한 곳 (v4.8.2).
+ * 앱 버전 한 곳 (v4.8.3).
  *
  * 버전은 `app/build.gradle.kts`의 `versionName`·`versionCode`가 기준인데, 밖으로 나가는
  * 문자열(User-Agent)은 지금까지 파일마다 따로 적혀 있었다 — 4.7.3으로 올릴 때 네 곳을
@@ -13,11 +13,11 @@ package com.taekyeong.phonelink
 object LinkongVersion {
 
     /** `app/build.gradle.kts`의 `versionName`. */
-    const val NAME = "4.8.2"
+    const val NAME = "4.8.3"
 
     /** `app/build.gradle.kts`의 `versionCode`. */
-    const val CODE = 42
+    const val CODE = 43
 
     /** 요청에 붙는 User-Agent — 어느 빌드가 보냈는지 서버가 알아보게. */
-    const val UA = "Linkong/4.8.2 (Android)"
+    const val UA = "Linkong/4.8.3 (Android)"
 }
