@@ -151,7 +151,16 @@ object GemsJson {
         val filledQuantity: Long?,
         val avgFillPrice: Long?,
         val status: String?,
-        val at: String?
+        val at: String?,
+        /** v4.9.0 — 실제 중계 주문 줄: 거래소·주문 진행(잔량·부분체결·취소)·정산·손익·포착 검색기. */
+        val venue: String? = null,
+        val progress: String? = null,
+        val settled: String? = null,
+        val basis: Long? = null,
+        val pnl: Long? = null,
+        val searchers: List<String> = emptyList(),
+        val date: String? = null,
+        val time: String? = null
     )
 
     class Fill(
@@ -160,7 +169,10 @@ object GemsJson {
         val side: String?,
         val quantity: Long?,
         val price: Long?,
-        val at: String?
+        val at: String?,
+        /** `execution`(개별 체결) 이면 차트 표시, `order_total`(주문 누적) 이면 개별 위치 없음. */
+        val scope: String? = null,
+        val venue: String? = null
     )
 
     /** 긴급정지(`/api/v1/stop-only/status` + `full_stop`). [haltLatched] `null` 은 '모른다'다. */
@@ -593,8 +605,16 @@ object GemsJson {
                     price = number(row, "price"),
                     filledQuantity = number(row, "filled_quantity"),
                     avgFillPrice = number(row, "avg_fill_price"),
-                    status = text(row, "status"),
-                    at = text(row, "created_at") ?: text(row, "updated_at")
+                    status = text(row, "status") ?: text(row, "state"),
+                    at = text(row, "created_at") ?: text(row, "updated_at") ?: text(row, "time"),
+                    venue = text(row, "venue"),
+                    progress = text(row, "progress"),
+                    settled = text(row, "settled"),
+                    basis = number(row, "basis"),
+                    pnl = number(row, "pnl"),
+                    searchers = labels(row, "searchers"),
+                    date = text(row, "date"),
+                    time = text(row, "time")
                 )
             )
         }
@@ -615,7 +635,9 @@ object GemsJson {
                     side = text(row, "side"),
                     quantity = number(row, "quantity"),
                     price = number(row, "price"),
-                    at = text(row, "filled_at") ?: text(row, "created_at")
+                    at = text(row, "filled_at") ?: text(row, "created_at"),
+                    scope = text(row, "scope"),
+                    venue = text(row, "venue")
                 )
             )
         }
@@ -743,7 +765,14 @@ object GemsJson {
         val quantity: Long?,
         val price: Long?,
         val pnl: Long?,
-        val note: String?
+        val note: String?,
+        /** v4.9.0 — 주문 누적 체결량(`filled`)·거래소·잔량·정산·매도 원가·포착 검색기. */
+        val filled: Long? = null,
+        val venue: String? = null,
+        val progress: String? = null,
+        val settled: String? = null,
+        val basis: Long? = null,
+        val searchers: List<String> = emptyList()
     )
 
     class Journal(val status: String, val reasons: List<String>, val items: List<JournalEntry>)
@@ -842,11 +871,17 @@ object GemsJson {
         val sections: Map<String, String>,
         val missing: List<String>,
         val sectionAt: Map<String, String?>,
-        val scores: Scores
+        val scores: Scores,
+        /**
+         * v4.9.0 — 이번 응답에 없어서 **직전에 받은 본문을 그대로 쓴** 섹션.
+         * 화면은 이 섹션의 값에 '이전 수신'을 함께 적어 지금 값과 구분한다([GemsMerge]).
+         */
+        val carried: Set<String> = emptySet()
     ) {
         fun section(name: String): String? = sections[name]
         fun has(name: String): Boolean = sections.containsKey(name)
         fun at(name: String): String? = sectionAt[name]
+        fun carriedSection(name: String): Boolean = name in carried
     }
 
     /**
@@ -1016,6 +1051,9 @@ object GemsJson {
     /** 섹션 안의 객체 하나 — 예: `system` 안의 `capital`. */
     fun sectionObject(section: String?, vararg keys: String): JSONObject? =
         objectOrNull(sectionValue(section, *keys))
+
+    /** 섹션 본문 하나를 객체로 — v4.9.0 화면이 [GemsOps] 에 넘길 때. */
+    fun sectionJson(section: String?): JSONObject? = objectOrNull(section)
 
     /** JSON 글 하나에서 객체 줄 목록 — 배열이거나 `{items|rows|…}` 이거나 이름→값 표. */
     fun rows(text: String?, vararg keys: String): List<JSONObject> {
@@ -1209,7 +1247,13 @@ object GemsJson {
                 price = number(row, "price") ?: number(row, "avg_fill_price"),
                 pnl = number(row, "pnl") ?: number(row, "realized_pnl") ?: number(row, "profit")
                     ?: number(row, "net_realized"),
-                note = text(row, "note") ?: text(row, "memo") ?: text(row, "reason")
+                note = text(row, "note") ?: text(row, "memo") ?: text(row, "reason"),
+                filled = number(row, "filled") ?: number(row, "filled_quantity"),
+                venue = text(row, "venue"),
+                progress = text(row, "progress"),
+                settled = text(row, "settled"),
+                basis = number(row, "basis") ?: number(row, "sell_basis"),
+                searchers = labels(row, "searchers") + labels(row, "hits")
             )
         }
         return Journal(listStatus(root, items.isNotEmpty()), metaReasons(root), items)

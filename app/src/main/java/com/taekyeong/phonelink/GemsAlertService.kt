@@ -43,6 +43,11 @@ internal object DeskAlerts {
         if(until!=null && Duration.between(now,until).toMinutes() in 0..60)result["expiry-"+until]=2 to "운영 승인 종료까지 1시간 이내"
         for(k in listOf("blockers","ai_note"))if(d.status.str(k).isNotBlank())result[k+d.status.str(k).hashCode()]=2 to d.status.str(k)
         if(d.status.str("runner")=="FULL_STOP")result["stop"]=2 to "PC 긴급정지 상태"
+        // v4.9.0 — PC 가 올린 운영 이벤트(`system.system.alerts`). 같은 상태는 같은 키라 한 번만 알린다.
+        for(alert in d.alerts){
+            val key="ops-"+alert.event+"-"+alert.time
+            result[key]=(when(alert.group){0->0;2->2;else->1}) to alert.event
+        }
         return result
     }
 }
@@ -86,6 +91,8 @@ class GemsAlertService:Service(){
         val events=DeskAlerts.events(d,now).toMutableMap()
         if(active && d.status.str("runner")!="ACTIVE")events["halt"]=2 to d.state
         active=d.status.str("runner")=="ACTIVE"
+        // 첫 확인에서 지나간 운영 이벤트를 한꺼번에 울리지 않는다 — 기록만 보고 다음 신규분부터 알린다.
+        if(!initialized)events.keys.filter{it.startsWith("ops-")}.forEach{seen.add(it)}
         for((key,pair) in events){
             if(seen.add(key) && enabled(pair.first) && (initialized || pair.first!=0))
                 manager.notify(("event"+key).hashCode(),notice(pair.second))

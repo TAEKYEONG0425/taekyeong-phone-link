@@ -96,4 +96,40 @@ object GemsRelay {
             res.error ?: "응답이 없습니다"
         }
     }
+
+    // ------------------------------------------------------------ 직전 스냅샷 캐시 (v4.9.0)
+
+    /**
+     * 마지막으로 성공한 중계 스냅샷을 앱 저장소에 남길 때 쓰는 파일.
+     *
+     * 집 PC 가 일부 섹션만 올리거나 앱을 다시 켰을 때, 오지 않은 섹션을 직전 값으로 채우기 위해서다.
+     * 중계 열쇠는 담지 않는다(서버가 준 본문만). 상한을 넘으면 저장하지 않는다.
+     */
+    private const val CACHE = "gems-relay-cache.json"
+    private const val CACHE_LIMIT = 3_000_000
+
+    fun cached(ctx: Context): GemsJson.Relay? = try {
+        val file = java.io.File(ctx.filesDir, CACHE)
+        if (!file.isFile || file.length() > CACHE_LIMIT) null
+        else GemsJson.relay(file.readText(Charsets.UTF_8))?.takeIf { it.sections.isNotEmpty() }
+    } catch (t: Throwable) {
+        CrashCatcher.note(ctx, "GEMS 캐시 읽기", t)
+        null
+    }
+
+    fun store(ctx: Context, relay: GemsJson.Relay) {
+        try {
+            val body = GemsMerge.encode(relay)
+            if (body.length > CACHE_LIMIT) return
+            val file = java.io.File(ctx.filesDir, CACHE)
+            val temp = java.io.File(ctx.filesDir, CACHE + ".tmp")
+            temp.writeText(body, Charsets.UTF_8)
+            if (!temp.renameTo(file)) {
+                file.writeText(body, Charsets.UTF_8)
+                temp.delete()
+            }
+        } catch (t: Throwable) {
+            CrashCatcher.note(ctx, "GEMS 캐시 저장", t)
+        }
+    }
 }
