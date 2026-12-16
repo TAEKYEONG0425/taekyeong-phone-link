@@ -9,7 +9,14 @@ import android.view.inputmethod.EditorInfo
 import org.json.JSONObject
 import java.time.*
 
-internal class GemsHome(a:Activity, val box:LinearLayout,val data:GemsDeskData,val open:(String)->Unit):GemsDeskUi(a){
+internal class GemsHome(
+    a:Activity,
+    val box:LinearLayout,
+    val data:GemsDeskData,
+    val open:(String)->Unit,
+    /** v4.8.4 — 목록 접기/펼치기를 누르면 이 화면을 다시 그린다. */
+    val redraw:()->Unit = {}
+):GemsDeskUi(a){
     fun search(){
         box.row().apply{
             val input=EditText(a).apply{
@@ -86,10 +93,13 @@ internal class GemsHome(a:Activity, val box:LinearLayout,val data:GemsDeskData,v
                 addView(more)
                 cuts.forEach{more.txt(it.str("label")+"    "+it.num("count").fmt()+"개",13,sub)}
             }
-            for(r in data.picks.take(10)){
-                txt(r.str("name")+"    "+r.str("state")+"  "+r.str("plan_status"),13,blue,true).apply{
-                    minHeight=dp(40);gravity=Gravity.CENTER_VERTICAL
-                    setOnClickListener{StockSheet(a,data,r.str("symbol"),r.str("name")).show()}
+            // v4.8.4 — 후보 목록은 기본 접힘. 요약만 보고 필요할 때 편다.
+            if (listToggle("home-picks", data.picks.size, "후보 목록", redraw)) {
+                for(r in data.picks.take(10)){
+                    txt(r.str("name")+"    "+r.str("state")+"  "+r.str("plan_status"),13,blue,true).apply{
+                        minHeight=dp(40);gravity=Gravity.CENTER_VERTICAL
+                        setOnClickListener{StockSheet(a,data,r.str("symbol"),r.str("name")).show()}
+                    }
                 }
             }
             if(data.picks.isEmpty())txt("받은 후보가 없어요. 국내 종목을 검색해 차트를 열 수 있어요.",12,sub)
@@ -106,6 +116,7 @@ internal class GemsHome(a:Activity, val box:LinearLayout,val data:GemsDeskData,v
         val list=(data.positions+data.orders).distinctBy{it.str("symbol")}
         if(list.isNotEmpty())box.section().apply{
             txt("종목별 보유 · 실제 체결",16,ink,true)
+            if(!listToggle("portfolio", list.size, "보유 목록", redraw))return@apply
             list.take(30).forEach{link(it.str("symbol"),it.str("name"),data)}
         }
     }
@@ -113,6 +124,10 @@ internal class GemsHome(a:Activity, val box:LinearLayout,val data:GemsDeskData,v
         val trades=data.orders
         if(trades.isEmpty())return
         box.txt("주문별 기록",18,ink,true)
+        // v4.8.4 — 주문 30건짜리 긴 목록은 기본 접힘.
+        val sum = box.section()
+        sum.txt("주문 " + trades.size + "건  ·  최근 30건 표시", 12, sub, true)
+        if (!sum.listToggle("journal", trades.size, "주문 목록", redraw)) return
         for(t in trades.take(30)){
             box.section().apply{
                 txt(t.str("time")+"   "+t.str("venue"),12,sub)
@@ -126,6 +141,10 @@ internal class GemsHome(a:Activity, val box:LinearLayout,val data:GemsDeskData,v
     }
     fun news(){
         val all=data.news.distinctBy{listOf(it.str("symbol"),it.str("title"),it.str("published_at"))}
+        // v4.8.4 — 기사 목록은 기본 접힘. 분류 칩과 기사는 펼쳤을 때 보인다.
+        val gate=box.section()
+        gate.txt("뉴스·공시 " + all.size + "건  ·  최근 수신 기사 기준", 14, ink, true)
+        if(!gate.listToggle("news", all.size, "기사 목록", redraw))return
         val area=column()
         val nav=box.row()
         fun show(label:String){
@@ -201,8 +220,11 @@ internal class GemsHome(a:Activity, val box:LinearLayout,val data:GemsDeskData,v
                 val result=if(rows.isEmpty()) "정산 대기" else ""+rows.size+"건  "+(100.0*rows.count{it.num("pnl")!!>0}/rows.size).fmt(1)+"%  "+rows.sumOf{it.num("pnl")!!}.krw()
                 txt(name+"    후보 "+n+"   ·   "+result,13)
             }
-            for(i in 1..6)line("${i}호",data.picks.count{"${i}호" in it.hits()},trades.filter{"${i}호" in it.hits()})
-            combos.filter{it.contains("·")}.forEach{n->line(n,capture[n]?:0,trades.filter{it.hits()==n})}
+            // v4.8.4 — 호기·조합 성적표는 기본 접힘.
+            if (listToggle("scores-units", 6 + combos.size, "성적표", redraw)) {
+                for(i in 1..6)line("${i}호",data.picks.count{"${i}호" in it.hits()},trades.filter{"${i}호" in it.hits()})
+                combos.filter{it.contains("·")}.forEach{n->line(n,capture[n]?:0,trades.filter{it.hits()==n})}
+            }
             txt("후보는 현재 목록 기준. 성적은 포착 근거가 연결된 정산 매도 건의 승률과 손익이에요. 중복 포착은 합산하지 마세요.",12,sub)
         }
         box.section().apply{
@@ -210,6 +232,8 @@ internal class GemsHome(a:Activity, val box:LinearLayout,val data:GemsDeskData,v
             val ratings=data.perf.list("reviews").ifEmpty{data.picks}
             val models=ratings.flatMap{it.optJSONObject("models")?.keys()?.asSequence()?.toList().orEmpty()}.distinct()
             if(models.isEmpty())txt("모델별 점수 대기",13,sub)
+            // v4.8.4 — 모델별 비교 줄도 기본 접힘.
+            if (models.isNotEmpty() && !listToggle("scores-models", models.size, "비교 목록", redraw)) return@apply
             models.forEach{k->
                 val score=ratings.mapNotNull{it.optJSONObject("models")?.optJSONObject(k).num("score")}
                 val returns=ratings.filter{it.optJSONObject("models")?.optJSONObject(k).str("verdict")=="BUY"}.mapNotNull{it.num("next_close_change")}
