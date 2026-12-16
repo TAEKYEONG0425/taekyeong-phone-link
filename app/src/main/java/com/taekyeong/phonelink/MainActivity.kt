@@ -771,11 +771,12 @@ class MainActivity : AppCompatActivity() {
      */
     private fun applyGemsHeader() {
         try {
-            tvGemsHeader.text = "GEMS · " + GemsJson.sourceLabel(Prefs.gemsSource(this))
+            // v4.8.5 D안 — 링콩 · GEMS 브랜드 머리. 읽는 경로(오라클 중계/PC 게이트웨이)는 상태줄에 남는다.
+            tvGemsHeader.text = "링콩 · GEMS"
         } catch (t: Throwable) {
             CrashCatcher.note(this, "GEMS 머리말", t)
             try {
-                tvGemsHeader.text = "GEMS"
+                tvGemsHeader.text = "링콩 · GEMS"
             } catch (ignored: Throwable) {
                 // 머리말조차 못 바꿔도 탭은 계속 연다.
             }

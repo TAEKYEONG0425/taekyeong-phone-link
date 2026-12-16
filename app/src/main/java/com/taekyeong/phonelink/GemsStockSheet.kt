@@ -1,7 +1,9 @@
 package com.taekyeong.phonelink
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.Dialog
+import android.text.InputType
 import android.widget.*
 import android.view.*
 import org.json.JSONArray
@@ -219,10 +221,82 @@ internal class StockSheet(a:Activity,private var data:GemsDeskData,private val i
         }
     }
     private fun Activity.lifecycleOK()=!isFinishing && !isDestroyed
+
+    // ------------------------------------------------------------ v4.8.5 한 종목 AI 분석 (gems-single-v481)
+    // PC Tailscale HTTPS 경로로만 새 분석을 요청한다. 오라클 조회 열쇠만으로는 유료 요청을 보낼 수 없다.
+    private val manualBox=column()
+    private var requesting=false
+    private var manualTag=0
+    private var manualStartAt=0L
+    private fun askManual(){
+        val day=data.closingScan.day
+        if(requesting || stopped) return
+        if(day==null || !Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}").matches(day)){
+            manualBox.txt("PC에서 최근 종가 기준일을 먼저 받아 주세요.",13,sub);return
+        }
+        val base=GemsApi.base(a)
+        if(runCatching{GemsPrivate.endpoint(base)}.isFailure){
+            manualBox.txt("새 분석은 PC Tailscale HTTPS 연결에서 요청할 수 있습니다. 오라클에서는 저장된 결과를 봅니다.",13,sub);return
+        }
+        val field=EditText(a).apply{
+            inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            hint="PC 전용 제어 토큰";isSingleLine=true
+            importantForAutofill=View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        }
+        val confirm=AlertDialog.Builder(a).setTitle("$name ($id) 한 종목 분석")
+            .setMessage("$day 확정 종가 기준입니다. 기존 의견을 먼저 확인합니다. GPT·Gemini 유료 호출과 태콩방 요청이 발생할 수 있습니다. 자동매매에는 반영되지 않습니다.\n$base")
+            .setView(field).setNegativeButton("취소",null).setPositiveButton("분석 요청"){_,_ ->
+                val key=field.text.toString().trim()
+                field.text.clear()
+                if(!stopped && !requesting && key.isNotEmpty()) {
+                    requesting=true
+                    val tag=++manualTag
+                    manualStartAt=android.os.SystemClock.elapsedRealtime()
+                    manualBox.removeAllViews()
+                    manualBox.txt("PC에 개별 분석 요청 중 · 최대 40초 기다립니다",13,blue)
+                    pool.execute { fetchManual(base,key,day,true,tag) }
+                }
+            }.create()
+        confirm.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        confirm.show()
+    }
+    private fun fetchManual(base:String,key:String,day:String,submit:Boolean,tag:Int){
+        if(stopped || tag!=manualTag)return
+        val result=runCatching {
+            val conn=GemsPrivate.connect(base,"/single-review/$day/$id",key)
+            try {
+                if(submit){
+                    conn.requestMethod="POST";conn.doOutput=true
+                    conn.setRequestProperty("Content-Type","application/json")
+                    conn.outputStream.use { it.write("""{"confirm":true}""".toByteArray()) }
+                }
+                require(conn.responseCode==200)
+                val obj=JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                val r=requireNotNull(GemsScan.manualRow(obj,day))
+                require(r.symbol==id)
+                Pair(r,obj.optBoolean("pending"))
+            } finally {conn.disconnect()}
+        }.getOrNull()
+        a.runOnUiThread {
+            if(stopped || tag!=manualTag)return@runOnUiThread
+            manualBox.removeAllViews()
+            val elapsed=android.os.SystemClock.elapsedRealtime()-manualStartAt
+            requesting=result?.second==true && elapsed<40_000L
+            if(result==null) manualBox.txt("결과 미확인 · PC 연결, 전용 토큰, 기준일을 확인하세요. 자동 재요청하지 않습니다.",13,sub)
+            else {
+                manualBox.closingReview(result.first)
+                if(result.second && !requesting) manualBox.txt("40초가 지나 더 기다리지 않았습니다 · 위는 지금까지 받은 의견입니다.",12,sub)
+            }
+            if(requesting) manualBox.postDelayed({
+                if(!stopped && tag==manualTag) pool.execute { fetchManual(base,key,day,false,tag) }
+            },2000)
+        }
+    }
+
     fun show(){
         if(!StockFeed.code.matches(id))return
         val wrap=column()
-        wrap.setPadding(dp(13),dp(6),dp(13),dp(28));wrap.setBackgroundColor(white)
+        wrap.setPadding(dp(13),dp(6),dp(13),dp(28));wrap.setBackgroundColor(GemsD.BG)
         val top=wrap.row()
         top.action("‹  돌아가기"){screen.dismiss()}
         top.action("시세 갱신",true){if(pool is java.util.concurrent.ThreadPoolExecutor && pool.activeCount==0){updateQuote();loadBars()}}
@@ -240,6 +314,14 @@ internal class StockSheet(a:Activity,private var data:GemsDeskData,private val i
             row().apply{action("‹ 이전"){chart.move(1)};action("확대"){chart.zoom(-12)};action("축소"){chart.zoom(12)};action("최근 ›"){chart.move(-1)}}
         }
         wrap.addView(streamRow);displayStream()
+        // v4.8.5 한 종목 AI 분석 — D안 카드 · 합의 게이지/3인 프로그레스 바로 결과를 보여 준다.
+        wrap.section().apply{
+            txt("한 종목 AI 분석",17,ink,true)
+            txt("최근 확정 종가 · GPT / Gemini / 태콩 · 조회 전용",12,sub)
+            action("이 종목 분석 요청",true){ askManual() }
+            addView(manualBox)
+        }
+        data.closingScan.manual[id]?.let { manualBox.closingReview(it) }
         wrap.addView(facts);renderFacts()
         wrap.section().apply{addView(book);txt("현재가 변화  ·  화면 열림 중 8초 간격",13,ink,true);addView(tape)}
         wrap.section().apply{txt("투자자별 순매수  ·  주",15,ink,true);addView(trend)}

@@ -57,7 +57,7 @@ internal class GemsBreadth(a:Activity):GemsDeskUi(a){
                     val unit=when(k){"%5ETNX"->"%";"ES%3DF","NQ%3DF"->" pt";else->" USD"}
                     fun line(i:Int)=WorldFeed.instruments[k]+"   "+list[i].first+"   "+list[i].second.fmt(2)+unit
                     val value=readout.txt(line(list.lastIndex),14,ink,true)
-                    if(list.size>1)readout.addView(GemsChart(a,list.map{it.second},blue,line(list.lastIndex)){i->value.text=line(i)},LinearLayout.LayoutParams(-1,dp(120)))
+                    if(list.size>1)readout.addView(GemsChart(a,list.map{it.second},blue,line(list.lastIndex),onPick={i->value.text=line(i)}),LinearLayout.LayoutParams(-1,dp(120)))
                     readout.txt("Yahoo Finance  ·  거래소 현지 일자  ·  지연 가능",11,sub)
                 }
             }
@@ -65,10 +65,10 @@ internal class GemsBreadth(a:Activity):GemsDeskUi(a){
         WorldFeed.instruments.keys.chunked(3).forEach{keys->val row=macro.row();keys.forEach{k->row.action(WorldFeed.instruments[k]!!){open(k)}.apply{ textSize=12f;setPadding(0,0,0,0) }}}
         macro.addView(readout);open("ES%3DF")
         val breadth=parent.section()
-        breadth.txt("국내 시장 수급  ·  억 원",17,ink,true)
+        breadth.txt("국내 시장 수급  ·  억 원",16,ink,true)
         val heat=parent.section()
-        heat.txt("업종 등락률",17,ink,true)
-        heat.txt("네이버페이 증권  ·  상승은 빨강, 하락은 파랑  ·  막대 길이는 등락률 크기에 비례",12,sub)
+        heat.txt("업종 등락률",16,ink,true)
+        heat.txt("네이버페이 증권  ·  상승은 빨강, 하락은 파랑  ·  막대 길이는 등락률 크기에 비례",11,sub)
         // v4.8.4 — 업종 카드도 접고 편다. 접힌 채로 열어도 요약 줄은 남는다.
         val heatBody=column()
         val heatToggle=TextView(a).apply{
@@ -80,8 +80,9 @@ internal class GemsBreadth(a:Activity):GemsDeskUi(a){
         }
         fun paintHeat(){
             heatToggle.text=GemsScanList.toggleLabel(industryFold.open,industryCount,"업종 목록")
+            // v4.8.5 D안 — 펼침은 다크 네이비 알약, 접힘은 연보라 알약
             heatToggle.setTextColor(if(industryFold.open)white else blue)
-            heatToggle.background=bg(if(industryFold.open)blue else 0xffe1ecfe.toInt(),12)
+            heatToggle.background=bg(if(industryFold.open)GemsD.NAVY else GemsD.PURPLE_LIGHT,18)
             heatBody.visibility=if(industryFold.open)LinearLayout.VISIBLE else LinearLayout.GONE
         }
         heatToggle.setOnClickListener{industryFold.toggle();paintHeat()}
@@ -112,30 +113,23 @@ internal class GemsBreadth(a:Activity):GemsDeskUi(a){
                             val v=r.num("changeRate")!!
                             val name=r.str("name").ifBlank{"--"}
                             val line=heatBody.row()
+                            line.setPadding(0,dp(3),0,dp(3))
                             val label=TextView(a).apply{
-                                text=name;textSize=13f;setTextColor(ink)
+                                text=name;textSize=12f;setTextColor(GemsD.LABEL)
                                 setTypeface(typeface,Typeface.BOLD)
                                 maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END
                                 gravity=Gravity.CENTER_VERTICAL
                             }
-                            line.addView(label,LinearLayout.LayoutParams(0,-2,2.4f))
-                            // 비례 막대 — 길이는 |등락률|/최대, 색은 방향
-                            val track=LinearLayout(a).apply{
-                                orientation=LinearLayout.HORIZONTAL
-                                background=bg(0xffeef2f8.toInt(),4)
-                                setPadding(0,0,0,0)
-                            }
-                            val share=(kotlin.math.abs(v)/peak).coerceIn(0.02,1.0).toFloat()
-                            track.addView(View(a).apply{setBackgroundColor(if(v>=0)red else blue)},
-                                LinearLayout.LayoutParams(0,dp(9),share))
-                            track.addView(View(a),LinearLayout.LayoutParams(0,dp(9),1f-share))
-                            line.addView(track,LinearLayout.LayoutParams(0,dp(9),4.2f).apply{marginStart=dp(6);marginEnd=dp(6)})
+                            line.addView(label,LinearLayout.LayoutParams(0,-2,1.15f))
+                            // v4.8.5 D안 — 0 가운데 기준선에서 좌우로 뻗는 미니 막대
+                            val bar=GemsDivergingBar(a,v,peak)
+                            line.addView(bar,LinearLayout.LayoutParams(0,dp(8),4.2f).apply{marginStart=dp(8);marginEnd=dp(8)})
                             val value=TextView(a).apply{
-                                text=v.fmt(2)+"%";textSize=12f
-                                setTextColor(if(v>=0)red else blue)
+                                text=v.fmt(2)+"%";textSize=11.5f
+                                setTextColor(if(v>=0)GemsD.UP else GemsD.DOWN)
                                 setTypeface(typeface,Typeface.BOLD);gravity=Gravity.END
                             }
-                            line.addView(value,LinearLayout.LayoutParams(0,-2,1.6f))
+                            line.addView(value,LinearLayout.LayoutParams(0,-2,1.35f))
                         }
                         // 실제 응답에 추이 배열이 있으면 미니선까지. 없으면 막대만(값을 지어내지 않는다).
                         val series=shown.firstNotNullOfOrNull{row->seriesOf(row)}

@@ -275,7 +275,9 @@ object GemsScan {
         val overlap: List<Long>,
         val packed: Boolean,
         val error: String?,
-        val reviews: Map<String,SessionReview> = emptyMap()
+        val reviews: Map<String,SessionReview> = emptyMap(),
+        /** v4.8.5 — 한 종목 AI 분석(개별 수동 요청) 결과. 자동 합의·압축 후보와 섞지 않는다. */
+        val manual: Map<String,SessionReview> = emptyMap()
     ) {
         val captured: Int get() = rows.count { it.captured }
         val shortlisted: Set<String> get() = shortlist.map { it.code }.toSet()
@@ -385,7 +387,15 @@ object GemsScan {
                 }
             }
         }
+        val manual=linkedMapOf<String,SessionReview>()
+        node.optJSONArray("manual_reviews")?.let { list ->
+            for (i in 0 until list.length()) {
+                val review=manualRow(list.opt(i),day) ?: continue
+                manual[review.symbol]=review
+            }
+        }
         return ClosingScan(
+            manual = manual,
             reviews = opinions,
             day = day,
             authority = str(node, "authority"),
@@ -565,6 +575,13 @@ object GemsScan {
         "holding_days" -> "보유일"
         "basis", "note", "reason" -> "근거"
         else -> key.replace('_', ' ')
+    }
+
+    /** v4.8.5 — 오라클 `searchers.closing_scan.manual_reviews` 한 줄(개별 분석 결과). */
+    internal fun manualRow(node: Any?, day: String?): SessionReview? {
+        val row=node as? JSONObject ?: return null
+        if(day==null || row.optString("authority")!="NONE" || row.optString("phase")!="manual") return null
+        return reviewRow(row)?.takeIf { it.day==day }
     }
 
     private fun reviewRow(node: Any?): SessionReview? {
