@@ -271,7 +271,8 @@ object GemsScan {
         val coverage: Long?,
         val overlap: List<Long>,
         val packed: Boolean,
-        val error: String?
+        val error: String?,
+        val reviews: Map<String,SessionReview> = emptyMap()
     ) {
         val captured: Int get() = rows.count { it.captured }
         val shortlisted: Set<String> get() = shortlist.map { it.code }.toSet()
@@ -368,8 +369,22 @@ object GemsScan {
                 shortlistRow(list.opt(i), names)?.let { shortlist.add(it) }
             }
         }
+        val day = str(node, "day")
+        val opinions = linkedMapOf<String, SessionReview>()
+        node.optJSONArray("reviews")?.let { list ->
+            for (i in 0 until list.length()) {
+                val opinion = reviewRow(list.opt(i)) ?: continue
+                if (day == null || opinion.day != day || !opinion.isClosing) continue
+                val before = opinions[opinion.symbol]
+                if (before == null || opinion.quality > before.quality ||
+                    (opinion.quality == before.quality && opinion.updated.orEmpty() > before.updated.orEmpty())) {
+                    opinions[opinion.symbol] = opinion
+                }
+            }
+        }
         return ClosingScan(
-            day = str(node, "day"),
+            reviews = opinions,
+            day = day,
             authority = str(node, "authority"),
             names = names,
             rows = rows,
@@ -412,7 +427,8 @@ object GemsScan {
     class ScanNews(val code: String, val published: String?, val title: String?, val status: String?)
 
     /** AI 판단 한 칸 — 모델별 점수·근거·매매 계획. */
-    class ReviewModel(val id: String, val score: Long?, val reason: String?, val tradePlan: String?)
+    class ReviewModel(val id: String, val score: Long?, val reason: String?, val tradePlan: String?,
+                      val verdict: String? = null)
 
     /**
      * AI 판단 이력 한 건 — `{symbol, day, found_at, updated, state, phase, models{…}}`.
@@ -432,8 +448,13 @@ object GemsScan {
         val searchers: List<String>,
         val tradePlan: String?,
         val market: String?,
-        val tradeValue: Long?
+        val tradeValue: Long?,
+        val consensus: Double? = null,
+        val analysisStatus: String? = null
     ) {
+        val isClosing: Boolean get() = opinionOnly || phase == "closing_candidates"
+        val quality: Int get() = models.count { it.score != null && !it.reason.isNullOrBlank() } +
+            if (!opinionOnly && consensus != null) 10 else 0
         val opinionOnly: Boolean get() = phase == "close_opinion"
     }
 
@@ -507,6 +528,7 @@ object GemsScan {
                     id = key,
                     score = long(row, "score") ?: long(row, "confidence"),
                     reason = str(row, "reason") ?: str(row, "basis"),
+                    verdict = str(row,"verdict"),
                     tradePlan = textOf(row.opt("trade_plan"))
                 )
             )
@@ -546,6 +568,8 @@ object GemsScan {
         val row = node as? JSONObject ?: return null
         val symbol = str(row, "symbol") ?: str(row, "code") ?: return null
         return SessionReview(
+            consensus = row.optDouble("score").takeIf { it.isFinite() && it in 0.0..100.0 },
+            analysisStatus = str(row,"analysis_status"),
             symbol = symbol,
             name = str(row, "name"),
             day = str(row, "day"),

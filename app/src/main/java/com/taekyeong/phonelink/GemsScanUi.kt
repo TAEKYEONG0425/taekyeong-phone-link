@@ -222,12 +222,15 @@ internal class GemsScanUi(
         for (row in rows.take(state.showing)) {
             val name = GemsScan.nameOf(names, row.code)
             val paid = if (row.code in scan.shortlisted) "  ·  유료 분석 대상" else ""
+            val ratings = scan.reviews[row.code]?.models?.joinToString("  ·  ") {
+                modelName(it.id) + " " + (it.score?.let { score -> "${score}점" } ?: "미수신")
+            }.orEmpty()
             val units = row.units.joinToString("·").ifEmpty { "미포착" }
             shown.add(row.code)
             stockLine(sum,
                 name + "  (" + row.code + ")\n" + "종가 " + won(row.close) + "   거래량 " + count(row.volume) +
                     "   포착 " + units + "  (중복 " + GemsScan.overlapCount(row.bits) + "개)" +
-                    paid + "\n" + (row.reason ?: "이유 미수신") + "   ·   " + clock(row.observed),
+                    paid + (if (ratings.isNotEmpty()) "\n$ratings" else "") + "\n" + (row.reason ?: "이유 미수신") + "   ·   " + clock(row.observed),
                 row.code, name,
                 if (row.captured) ink else sub,
                 row.captured
@@ -251,6 +254,7 @@ internal class GemsScanUi(
                 (item.rank?.let { "순위 " + it + "  " } ?: "") + name + "  (" + item.code + ")   종가 " + won(item.close),
                 item.code, name, teal, true
             )
+            scan.reviews[item.code]?.let { shortlist.closingReview(it) }
         }
         remoteBar("close")
     }
@@ -381,6 +385,13 @@ internal class GemsScanUi(
                 13, ink, true
             )
             head.txt("기록 " + clock(review.updated ?: review.foundAt), 11, sub)
+            if (review.isClosing) {
+                head.closingReview(review)
+                if (StockFeed.code.matches(review.symbol)) {
+                    head.action("차트 보기  ›") { StockSheet(a, data, review.symbol, name).show() }
+                }
+                continue
+            }
             if (review.models.isEmpty()) head.txt("모델별 점수 미수신", 12, sub)
             for (model in review.models) {
                 head.txt(

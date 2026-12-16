@@ -121,6 +121,27 @@ internal open class GemsDeskUi(val a:Activity){
     fun LinearLayout.link(id:String,name:String,data:GemsDeskData){
         if(StockFeed.code.matches(id)) action((name.ifBlank{id})+"   ·   차트와 판단 근거   ›"){StockSheet(a,data,id,name).show()}
     }
+    fun LinearLayout.closingReview(review: GemsScan.SessionReview) {
+        val total = if (review.opinionOnly) null else review.consensus
+        txt("${review.day} 종가   ·   ${review.state ?: "판단 대기"}" +
+            (total?.let { "   ·   합의 ${it.fmt(2)}점" } ?: ""), 14, ink, true)
+        val models = review.models.associateBy { it.id.uppercase() }
+        for ((key, label) in listOf("GPT" to "GPT", "GEMINI" to "Gemini", "TAEKONG" to "태콩")) {
+            val vote = models[key]
+            val note = when {
+                vote != null -> listOfNotNull(vote.score?.let { "${it}점" } ?: "점수 미수신", vote.verdict).joinToString("  ·  ")
+                key == "TAEKONG" -> "응답 미수신"
+                review.analysisStatus == "한 모델만 유효" -> "유효 응답 없음"
+                else -> review.analysisStatus?.takeUnless { it == "완료" } ?: "응답 미수신"
+            }
+            txt("$label   $note", 13, if (vote == null) sub else blue, true)
+            if (vote != null) txt(vote.reason?.replace(Regex("^PLAN=[0-9,]+ *"),"")?.takeIf { it.isNotBlank() }
+                ?: "근거 미수신", 13)
+            vote?.tradePlan?.let { txt(it, 12, sub) }
+        }
+        if (review.opinionOnly) txt("개별 응답 · 합의 기록 없음", 12, sub)
+    }
+
     fun LinearLayout.models(v:JSONObject){
         val models=v.optJSONObject("models")
         models?.keys()?.asSequence()?.toList()?.forEach{k->

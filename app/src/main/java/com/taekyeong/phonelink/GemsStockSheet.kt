@@ -70,8 +70,12 @@ internal class StockSheet(a:Activity,private var data:GemsDeskData,private val i
             }
             if(executions.isEmpty())txt("실제 체결가가 있는 거래만 차트에 표시해요.",12,sub)
         }
-        if(picks.isEmpty())facts.section().txt("포착 · AI 분석 기록 미수신",14,sub)
+        val closeReview=data.closingScan.reviews[id]
+        closeReview?.let { facts.section().closingReview(it) }
+        if(picks.isEmpty() && closeReview==null)facts.section().txt("포착 · AI 분석 기록 미수신",14,sub)
         picks.forEach{v->
+            if (closeReview!=null && v in data.close && v.str("day")==closeReview.day &&
+                closeReview.models.size>=v.optJSONObject("models")?.length().let { it ?: 0 }) return@forEach
             facts.section().apply{
                 txt(if(v in data.live)"장중 포착" else "종가 포착",13,teal,true)
                 txt(v.hits()+"   ·   순위 점수 "+v.num("rank_score").fmt(1),16,ink,true)
