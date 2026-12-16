@@ -1751,6 +1751,8 @@ class GemsPanel(private val host: GemsHost) {
         card.addView(line(activity, "경로", GemsJson.sourceLabel(Prefs.gemsSource(activity))))
         card.addView(line(activity, "오라클 중계", GemsRelay.base(activity)))
         card.addView(line(activity, "중계 열쇠", if (GemsRelay.configured(activity)) "저장됨" else "없음", if (GemsRelay.configured(activity)) "OK" else "WARN"))
+        val reviewToken = Prefs.gemsSingleReviewToken(activity)
+        card.addView(line(activity, "분석 요청 토큰", if (reviewToken.isNotBlank()) "저장됨" else "없음", if (reviewToken.isNotBlank()) "OK" else "WARN"))
         card.addView(line(activity, "PC 게이트웨이", GemsApi.base(activity)))
         card.addView(line(activity, "게이트웨이 토큰", if (GemsApi.configured(activity)) "저장됨" else "없음"))
         card.addView(line(activity, "넘길 방", roomLabel(activity)))
@@ -1899,6 +1901,15 @@ class GemsPanel(private val host: GemsHost) {
             textSize = 12.5f
             setTextColor(color(activity, R.color.text))
         }
+        val singleReviewLabel = label(activity, "분석 요청 전용 토큰 (GEMS_SINGLE_REVIEW_TOKEN · 읽기와 분리)")
+        val singleReviewInput = EditText(activity).apply {
+            setText(Prefs.gemsSingleReviewToken(activity))
+            hint = "GEMS_SINGLE_REVIEW_TOKEN"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setSingleLine(true)
+            textSize = 12.5f
+            setTextColor(color(activity, R.color.text))
+        }
         val baseLabel = label(activity, "PC 게이트웨이 주소 (https · Tailscale)")
         val baseInput = EditText(activity).apply {
             setText(Prefs.gemsBase(activity))
@@ -1927,6 +1938,7 @@ class GemsPanel(private val host: GemsHost) {
         }
         for (view in listOf(
             relaySwitch, relayBaseLabel, relayBaseInput, relayTokenLabel, relayTokenInput,
+            singleReviewLabel, singleReviewInput,
             baseLabel, baseInput, tokenLabel, tokenInput, roomLabelView, roomInput
         )) {
             column.addView(
@@ -1957,9 +1969,20 @@ class GemsPanel(private val host: GemsHost) {
                     baseInput.error = "https:// 로 시작하는 주소를 넣어 주세요 (개발용 http://127.0.0.1 만 예외)"
                     return@setOnClickListener
                 }
+                val relayTokenValue = relayTokenInput.text.toString().trim()
+                val singleReviewTokenValue = singleReviewInput.text.toString().trim()
+                if (singleReviewTokenValue.isNotEmpty() && singleReviewTokenValue == relayTokenValue) {
+                    singleReviewInput.error = "조회용 중계 열쇠와 다른 분석 요청 전용 토큰을 넣어 주세요"
+                    return@setOnClickListener
+                }
+                if (singleReviewTokenValue.isNotEmpty() && !GemsPrivate.validToken(singleReviewTokenValue)) {
+                    singleReviewInput.error = "공백 없는 토큰 값을 넣어 주세요"
+                    return@setOnClickListener
+                }
                 Prefs.setGemsSource(activity, if (relaySwitch.isChecked) GemsJson.SOURCE_RELAY else GemsJson.SOURCE_GATEWAY)
                 Prefs.setGemsRelayBase(activity, relayBaseInput.text.toString())
                 Prefs.setGemsRelayToken(activity, relayTokenInput.text.toString())
+                Prefs.setGemsSingleReviewToken(activity, singleReviewTokenValue)
                 Prefs.setGemsBase(activity, baseInput.text.toString())
                 Prefs.setGemsToken(activity, tokenInput.text.toString())
                 Prefs.setGemsRoom(activity, roomInput.text.toString())

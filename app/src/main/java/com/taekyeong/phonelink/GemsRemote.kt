@@ -14,19 +14,87 @@ import javax.net.ssl.HttpsURLConnection
 import org.json.JSONArray
 import org.json.JSONObject
 
+internal enum class SingleReviewMode { ORACLE_RELAY, TAILSCALE_DIRECT }
+
 internal object GemsPrivate {
+    private val DATE=Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}")
+    private val SYMBOL=Regex("[0-9A-Z]{6}")
+
     fun endpoint(raw:String):String {
         val base=raw.trim().trimEnd('/')
         require(Regex("https://[a-zA-Z0-9-]+[.][a-zA-Z0-9-]+[.]ts[.]net(:[0-9]{1,5})?").matches(base))
         return base+"/api/v1/swing"
     }
-    fun connect(base:String,path:String,token:String):HttpsURLConnection {
-        require(token.isNotBlank() && token.all{it.code in 33..126})
-        return (URL(endpoint(base)+path).openConnection() as HttpsURLConnection).apply{
-            useCaches=false;instanceFollowRedirects=false;connectTimeout=4500;readTimeout=8500
-            setRequestProperty("Authorization","Bearer "+token)
+
+    fun validToken(token:String):Boolean = token.isNotBlank() && token.all{it.code in 33..126}
+
+    /** 주소에서 호스트(:port)만 꺼낸다. 사용자 정보(`@`)·공백·잘못된 스킴은 거절한다. */
+    fun hostOf(raw:String?):String? {
+        val value=(raw?:"").trim().trimEnd('/')
+        val split=value.indexOf("://")
+        if(split<=0) return null
+        val scheme=value.substring(0,split).lowercase()
+        if(scheme!="https" && scheme!="http") return null
+        val authority=value.substring(split+3).substringBefore('/')
+        if(authority.isBlank() || authority.contains('@') || authority.any{it.isWhitespace()}) return null
+        return authority.lowercase()
+    }
+
+    /** 오라클 중계 주소인지 — `.sslip.io` 호스트이거나 설정된 오라클 중계 주소와 같은 호스트. */
+    fun isOracleRelayAddress(base:String?, relayBase:String?=null):Boolean {
+        val host=hostOf(base) ?: return false
+        if(host=="sslip.io" || host.endsWith(".sslip.io")) return true
+        val relayHost=hostOf(relayBase) ?: return false
+        return host==relayHost
+    }
+
+    /**
+     * 한 종목 AI 분석을 어느 길로 보낼지 고른다(v4.8.6).
+     * - 오라클 중계 모드이거나 주소가 오라클 중계(`sslip.io`/중계 주소)이면 [SingleReviewMode.ORACLE_RELAY]
+     * - PC 게이트웨이 직접 모드이고 `ts.net` HTTPS 주소이면 기존 Tailscale 경로
+     */
+    fun singleReviewMode(relaySource:Boolean, gatewayBase:String?, relayBase:String?):SingleReviewMode? {
+        if(relaySource || isOracleRelayAddress(gatewayBase, relayBase)) return SingleReviewMode.ORACLE_RELAY
+        if(runCatching{ endpoint(gatewayBase ?: "") }.isSuccess) return SingleReviewMode.TAILSCALE_DIRECT
+        return null
+    }
+
+    /** 오라클 경유 `POST/GET /api/gems/single-review/{day}/{symbol}`, Tailscale `…/api/v1/swing/single-review/{day}/{symbol}`. */
+    fun singleReviewUrl(mode:SingleReviewMode, base:String, day:String, symbol:String):String {
+        require(DATE.matches(day)){ "기준일 형식이 올바르지 않습니다" }
+        require(SYMBOL.matches(symbol)){ "종목코드 형식이 올바르지 않습니다" }
+        return when(mode){
+            SingleReviewMode.ORACLE_RELAY -> {
+                val normalized=GemsJson.normalizeBase(base,"")
+                    ?: throw IllegalArgumentException("오라클 중계 주소가 올바르지 않습니다")
+                normalized+"/api/gems/single-review/"+day+"/"+symbol
+            }
+            SingleReviewMode.TAILSCALE_DIRECT -> endpoint(base)+"/single-review/"+day+"/"+symbol
         }
     }
+
+    /**
+     * 분석 요청 인증 토큰. 오라클 경유는 전용 토큰(`GEMS_SINGLE_REVIEW_TOKEN`)만 쓰고
+     * 조회 열쇠(`GEMS_RELAY_TOKEN`)는 절대 대신 쓰지 않는다. 값이 없거나 같으면 null.
+     */
+    fun singleReviewToken(mode:SingleReviewMode, singleReviewToken:String, pcToken:String, relayToken:String):String? {
+        val raw=(if(mode==SingleReviewMode.ORACLE_RELAY) singleReviewToken else pcToken).trim()
+        if(!validToken(raw)) return null
+        if(mode==SingleReviewMode.ORACLE_RELAY && raw==relayToken.trim()) return null
+        return raw
+    }
+
+    /** `Authorization: Bearer <token>` 만 붙인 HTTPS 연결(v4.8.6). */
+    fun open(url:String, token:String):HttpsURLConnection {
+        require(validToken(token))
+        return (URL(url).openConnection() as HttpsURLConnection).apply{
+            useCaches=false;instanceFollowRedirects=false;connectTimeout=4500;readTimeout=8500
+            setRequestProperty("Authorization","Bearer "+token)
+            setRequestProperty("User-Agent",LinkongVersion.UA)
+        }
+    }
+
+    fun connect(base:String,path:String,token:String):HttpsURLConnection = open(endpoint(base)+path,token)
     fun send(base:String,key:String,payload:JSONObject?=null):JSONObject{
         val c=connect(base,"/controls",key)
         try{
