@@ -68,6 +68,12 @@ internal class GemsHome(
         opsState()
         opsCapital()
         opsAlerts()
+        GemsUsPreview.read(data.status)?.let { us ->
+            box.section().apply {
+                txt("미국   /   "+us.symbol+"     ·     나스닥 조회 전용",14,blue,true)
+                us.lines.forEachIndexed { i,line -> txt(line,if(i==0)16 else 12,if(i==0)ink else sub,i==0) }
+            }
+        }
         box.section(if(data.fresh)GemsD.PURPLE_TINT else GemsD.RED_TINT).apply{
             txt("지금 매수할 수 있나요?",16,ink,true)
             txt(data.why(),14)
