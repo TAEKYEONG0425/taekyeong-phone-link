@@ -247,6 +247,9 @@ object GemsScan {
     ) {
         val units: List<String> get() = unitLabels(bits)
         val captured: Boolean get() = bits and UNIT_MASK != 0
+
+        /** 검색기에 걸린 종목 — 1~5호 비트 또는 6호 뉴스 비트라도 하나라도 켜져 있으면 참. */
+        val matched: Boolean get() = bits != 0
     }
 
     /** `shortlist` 한 줄 — 유료 AI 분석 대상(최종 압축 후보). */
@@ -834,6 +837,64 @@ object GemsScan {
     fun filterHits(session: Session, filter: Filter): List<HitRow> = session.hits.filter { row ->
         filter.matches(row.code, session.names[row.code], row.combined)
     }
+
+    // ------------------------------------------------------------ 정렬 (v4.8.3)
+
+    /**
+     * 종가 검색 목록 정렬 — **검색기에 걸린 종목을 무조건 맨 위**로 올린다.
+     *
+     * 1. 검색기에 걸린 종목([ClosingRow.matched]) 이 미포착 종목보다 위
+     * 2. 걸린 종목 안에서는 중복 포착 수([overlapCount]) 많은 순 — 5개 → 4개 → … → 1개 → 6호 뉴스만
+     * 3. 같은 중복 수면 최종 압축 후보(유료 AI 분석 대상)가 먼저, 후보끼리는 순위([ShortlistRow.rank]) 높은 순
+     * 4. 그다음 거래대금([ClosingRow.amount]) 많은 순, 금액이 없으면 뒤
+     * 5. 그래도 같으면 원래 순서(코드 순)를 지킨다
+     *
+     * 미포착 종목은 걸린 종목 아래에 **원래 순서 그대로** 남는다(목록이 사라지지 않는다).
+     */
+    fun sortClosing(
+        rows: List<ClosingRow>,
+        shortlisted: Set<String> = emptySet(),
+        ranks: Map<String, Long> = emptyMap()
+    ): List<ClosingRow> {
+        val hit = ArrayList<ClosingRow>()
+        val missed = ArrayList<ClosingRow>()
+        for (row in rows) if (row.matched) hit.add(row) else missed.add(row)
+        val sortedHit = hit.sortedWith(
+            compareByDescending<ClosingRow> { overlapCount(it.bits) }
+                .thenByDescending { it.code in shortlisted }
+                .thenByDescending { ranks[it.code] ?: Long.MIN_VALUE }
+                .thenByDescending { it.amount ?: Long.MIN_VALUE }
+        )
+        return sortedHit + missed
+    }
+
+    /** [ClosingScan] 의 압축 후보·순위를 그대로 써서 종가 목록을 정렬한다. */
+    fun sortClosing(scan: ClosingScan, rows: List<ClosingRow> = scan.rows): List<ClosingRow> =
+        sortClosing(
+            rows,
+            scan.shortlisted,
+            scan.shortlist.mapNotNull { row -> row.rank?.let { row.code to it } }.toMap()
+        )
+
+    /**
+     * 장중 누적 포착 정렬 — 중복 포착 수(누적 비트 [HitRow.combined]) 많은 순 →
+     * 거래대금 많은 순 → 최근 관측이 늦은 순. 6호 뉴스만 있는 줄(중복 0)은 1~5호 포착 아래로 간다.
+     */
+    fun sortHits(rows: List<HitRow>): List<HitRow> = rows.sortedWith(
+        compareByDescending<HitRow> { overlapCount(it.combined) }
+            .thenByDescending { it.amount ?: Long.MIN_VALUE }
+            .thenByDescending { it.last ?: "" }
+    )
+
+    /**
+     * 지금 장중 실시간 포착 정렬 — 중복 포착 수([LiveRow.bits]) 많은 순 →
+     * 거래대금 많은 순 → 관측 시각이 늦은 순.
+     */
+    fun sortLive(rows: List<LiveRow>): List<LiveRow> = rows.sortedWith(
+        compareByDescending<LiveRow> { overlapCount(it.bits) }
+            .thenByDescending { it.amount ?: Long.MIN_VALUE }
+            .thenByDescending { it.observed ?: it.tradedAt ?: "" }
+    )
 
     fun filterReviews(session: Session, filter: Filter): List<SessionReview> {
         val term = filter.query.trim().lowercase()

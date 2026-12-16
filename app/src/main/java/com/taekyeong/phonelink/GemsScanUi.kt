@@ -46,6 +46,9 @@ internal class GemsScanState {
     var pageVia: String = ""
     var pageGroup: String = "hits"
     var showing: Int = 40
+    /** v4.8.3 — 종가 검색에서 미포착 종목을 펼쳐 보는지와 그 목록을 몇 개까지 보여 줄지. */
+    var closingShowMissed: Boolean = false
+    var closingMissedShowing: Int = 40
     var busy: Boolean = false
 }
 
@@ -104,12 +107,43 @@ internal class GemsScanUi(
         val go = line.action("검색", true) {
             state.query = input.text.toString().trim()
             state.showing = 40
+            state.closingMissedShowing = 40
+            state.closingShowMissed = false
             redraw()
         }
         input.setOnEditorActionListener { _, _, _ ->
             go.performClick()
             true
         }
+    }
+
+    /** 강조 표식 — '★ 3개 검색기 포착 · 유료 AI 분석 대상' 처럼 한눈에 보이게 배지를 붙인다(v4.8.3). */
+    private fun LinearLayout.badge(text: String, color: Int) {
+        if (text.isBlank()) return
+        val view = TextView(a).apply {
+            this.text = text
+            textSize = 11f
+            gravity = Gravity.CENTER
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(white)
+            background = bg(color, 8)
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+            setLineSpacing(dp(1).toFloat(), 1f)
+        }
+        addView(view, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(6) })
+    }
+
+    /** 검색기 포착·유료 분석 배지 글자. 걸리지 않은 종목이면 빈 글자다. */
+    private fun captureBadge(bits: Int, paid: Boolean): String {
+        val parts = ArrayList<String>()
+        val count = GemsScan.overlapCount(bits)
+        when {
+            count >= 2 -> parts.add("★ " + count + "개 검색기 포착")
+            count == 1 -> parts.add("검색기 포착")
+            bits and 32 != 0 -> parts.add("6호 단독 뉴스")
+        }
+        if (paid) parts.add("★ 유료 AI 분석 대상")
+        return parts.joinToString("  ·  ")
     }
 
     /** 종목 줄 — 코드가 6자리면 누르면 차트·판단 근거가 열린다(읽기 전용). */
@@ -169,7 +203,7 @@ internal class GemsScanUi(
                 "검색 " + num(scan.scanned) + "개    ·    시세 제외 " + num(scan.failed) + "개" +
                     "    ·    종가 대조 " + num(scan.coverage) + "개", 13, white
             )
-            txt("포착 " + scan.rows.count { it.captured } + "종목    ·    중복 1~5개 이상  " + GemsScan.overlapText(scan.overlap), 13, mint)
+            txt("포착 " + scan.rows.count { it.matched } + "종목    ·    중복 1~5개 이상  " + GemsScan.overlapText(scan.overlap), 13, mint)
             if (scan.packed) txt("큰 목록은 zlib+base64 로 압축돼 왔고, 앱에서 풀어 읽었습니다.", 11, 0xffb3c6dd.toInt())
             if (scan.error != null) {
                 txt(
@@ -189,11 +223,15 @@ internal class GemsScanUi(
                 state.closingMode = index
                 state.closingMin = when (index) { 1 -> 2; 2 -> 3; 3 -> 5; else -> 0 }
                 state.showing = 40
+                state.closingShowMissed = false
+                state.closingMissedShowing = 40
                 redraw()
             }
             chips(listOf("전체 검색기", "1호", "2호", "3호", "4호", "5호"), state.closingUnit) { index ->
                 state.closingUnit = index
                 state.showing = 40
+                state.closingShowMissed = false
+                state.closingMissedShowing = 40
                 redraw()
             }
         }
@@ -205,10 +243,17 @@ internal class GemsScanUi(
             minUnits = state.closingMin,
             shortlistOnly = when (state.closingMode) { 4 -> true; 5 -> false; else -> null }
         )
-        val rows = GemsScan.filterClosing(scan, filter)
+        // v4.8.3 — 검색기에 걸린 종목을 무조건 맨 위로. 중복 많은 순 → 유료 분석 대상 → 거래대금 순.
+        val rows = GemsScan.sortClosing(scan, GemsScan.filterClosing(scan, filter))
+        val matchedRows = rows.filter { it.matched }
+        val missedRows = rows.filter { !it.matched }
         val names = GemsScan.mergeNames(scan.names, data.session.names)
         val sum = box.section()
         sum.txt("표시 " + rows.size + "종목  /  전체 " + scan.rows.size + "종목", 13, ink, true)
+        if (rows.isNotEmpty()) {
+            sum.txt("포착 " + matchedRows.size + "종목 먼저  ·  미포착 " + missedRows.size + "종목 아래", 12, teal, true)
+            sum.txt("정렬 · 검색기에 걸린 종목 먼저 → 중복 많은 순 → 유료 분석 대상 → 거래대금 순", 11, sub)
+        }
         if (rows.isEmpty()) {
             sum.txt(
                 when {
@@ -218,28 +263,57 @@ internal class GemsScanUi(
                 }, 12, sub
             )
         }
-        val shown = ArrayList<String>()
-        for (row in rows.take(state.showing)) {
+
+        fun addRow(row: GemsScan.ClosingRow) {
             val name = GemsScan.nameOf(names, row.code)
-            val paid = if (row.code in scan.shortlisted) "  ·  유료 분석 대상" else ""
+            val paid = row.code in scan.shortlisted
+            val badge = captureBadge(row.bits, paid)
+            if (badge.isNotEmpty()) sum.badge(badge, if (paid) teal else blue)
             val ratings = scan.reviews[row.code]?.models?.joinToString("  ·  ") {
                 modelName(it.id) + " " + (it.score?.let { score -> "${score}점" } ?: "미수신")
             }.orEmpty()
             val units = row.units.joinToString("·").ifEmpty { "미포착" }
-            shown.add(row.code)
+            val overlap = GemsScan.overlapCount(row.bits)
             stockLine(sum,
                 name + "  (" + row.code + ")\n" + "종가 " + won(row.close) + "   거래량 " + count(row.volume) +
-                    "   포착 " + units + "  (중복 " + GemsScan.overlapCount(row.bits) + "개)" +
-                    paid + (if (ratings.isNotEmpty()) "\n$ratings" else "") + "\n" + (row.reason ?: "이유 미수신") + "   ·   " + clock(row.observed),
+                    (if (row.amount != null) "   거래대금 " + won(row.amount) else "") +
+                    "\n검색기 " + units + (if (overlap > 0) "  (중복 " + overlap + "개)" else "") +
+                    (if (ratings.isNotEmpty()) "\n$ratings" else "") +
+                    "\n" + (row.reason ?: "이유 미수신") + "   ·   " + clock(row.observed),
                 row.code, name,
-                if (row.captured) ink else sub,
-                row.captured
+                if (row.matched) (if (paid) teal else ink) else sub,
+                row.matched
             )
         }
-        if (rows.size > state.showing) {
-            sum.action("더 보기 (" + (rows.size - state.showing) + "종목 남음)") {
+
+        for (row in matchedRows.take(state.showing)) addRow(row)
+        if (matchedRows.size > state.showing) {
+            sum.action("포착 더 보기 (" + (matchedRows.size - state.showing) + "종목 남음)") {
                 state.showing += 40
                 redraw()
+            }
+        }
+        if (missedRows.isNotEmpty()) {
+            sum.txt("─", 9, 0xffdde5f0.toInt())
+            sum.txt("미포착 " + missedRows.size + "종목  ·  검색기에 걸리지 않음", 12, sub, true)
+            if (!state.closingShowMissed) {
+                sum.action("미포착 보기 (" + missedRows.size + "종목)") {
+                    state.closingShowMissed = true
+                    state.closingMissedShowing = 40
+                    redraw()
+                }
+            } else {
+                for (row in missedRows.take(state.closingMissedShowing)) addRow(row)
+                if (missedRows.size > state.closingMissedShowing) {
+                    sum.action("미포착 더 보기 (" + (missedRows.size - state.closingMissedShowing) + "종목 남음)") {
+                        state.closingMissedShowing += 40
+                        redraw()
+                    }
+                }
+                sum.action("미포착 접기") {
+                    state.closingShowMissed = false
+                    redraw()
+                }
             }
         }
 
@@ -248,7 +322,10 @@ internal class GemsScanUi(
         if (scan.shortlist.isEmpty()) {
             shortlist.txt("압축 후보를 받지 못했습니다 · --", 12, sub)
         }
-        for (item in scan.shortlist.take(30)) {
+        val orderedShortlist = scan.shortlist.sortedWith(
+            compareByDescending<GemsScan.ShortlistRow> { it.rank ?: Long.MIN_VALUE }
+        )
+        for (item in orderedShortlist.take(30)) {
             val name = item.name ?: GemsScan.nameOf(names, item.code)
             stockLine(shortlist,
                 (item.rank?.let { "순위 " + it + "  " } ?: "") + name + "  (" + item.code + ")   종가 " + won(item.close),
@@ -311,12 +388,14 @@ internal class GemsScanUi(
     }
 
     private fun hitsList(session: GemsScan.Session, filter: GemsScan.Filter, names: Map<String, String>) {
-        val rows = GemsScan.filterHits(session, filter)
+        // v4.8.3 — 중복 포착 수 많은 순 → 거래대금 순 → 최근 관측이 늦은 순.
+        val rows = GemsScan.sortHits(GemsScan.filterHits(session, filter))
         val sec = box.section()
         sec.txt(
             "장중 누적 포착 " + rows.size + "건  /  " + session.symbols + "종목" +
                 "   ·   최초·최근 시각과 관측 횟수는 서로 다른 관측 기록 기준", 12, ink, true
         )
+        if (rows.isNotEmpty()) sec.txt("정렬 · 중복 포착 많은 순 → 거래대금 순 → 최근 관측이 늦은 순", 11, sub)
         if (rows.isEmpty()) {
             sec.txt(
                 if (session.error != null) "자료 확인 필요 · 누적 포착을 받지 못했습니다."
@@ -326,10 +405,14 @@ internal class GemsScanUi(
         }
         for (row in rows.take(state.showing)) {
             val name = GemsScan.nameOf(names, row.code)
+            val badge = captureBadge(row.combined, false)
+            if (badge.isNotEmpty()) sec.badge(badge, if (GemsScan.overlapCount(row.combined) >= 2) blue else sub)
+            val recent = if (row.recentUnits.isNotEmpty() && row.recentUnits != row.units)
+                "   ·   최근 " + row.recentUnits.joinToString("·") else ""
             stockLine(sec,
                 name + "  (" + row.code + ")   " + (row.venue ?: "--") + "\n" +
                     "최초 " + clock(row.first) + " " + won(row.initial) + "  →  최근 " + clock(row.last) + " " + won(row.price) + "\n" +
-                    "검색기 " + row.units.joinToString("·").ifEmpty { "--" } +
+                    "검색기 " + row.units.joinToString("·").ifEmpty { "--" } + recent +
                     "   ·   관측 " + count(row.seen) + "회   ·   최근 대금 " + won(row.amount),
                 row.code, name, ink, true
             )
@@ -472,12 +555,17 @@ internal class GemsScanUi(
             return
         }
         val names = GemsScan.mergeNames(data.session.names, data.closingScan.names)
-        for (row in live.rows.take(state.showing)) {
+        // v4.8.3 — 중복 포착 수 많은 순 → 거래대금 순 → 관측이 늦은 순.
+        val rows = GemsScan.sortLive(live.rows)
+        sec.txt("정렬 · 중복 포착 많은 순 → 거래대금 순 → 관측 최신 순", 11, sub)
+        for (row in rows.take(state.showing)) {
             val name = GemsScan.nameOf(names, row.code)
             val observed = row.observed?.kst()
             val age = observed?. let { java.time.Duration.between(it, now).seconds }
             val ttl = live.ttl ?: 90
             val stale = age != null && (age < 0 || age > ttl)
+            val badge = captureBadge(row.bits, false)
+            if (badge.isNotEmpty()) sec.badge(badge, if (stale) sub else if (GemsScan.overlapCount(row.bits) >= 2) blue else teal)
             stockLine(sec,
                 name + "  (" + row.code + ")   " + (row.venue ?: "--") +
                     (if (stale) "   ·   이전 관측(실시간 아님)" else "   ·   실시간") + "\n" +
@@ -486,6 +574,12 @@ internal class GemsScanUi(
                 row.code, name,
                 if (stale) sub else ink, !stale
             )
+        }
+        if (rows.size > state.showing) {
+            sec.action("실시간 더 보기 (" + (rows.size - state.showing) + "종목 남음)") {
+                state.showing += 40
+                redraw()
+            }
         }
     }
 
@@ -599,22 +693,27 @@ internal class GemsScanUi(
         if (page.overlap.isNotEmpty()) sec.txt("중복 " + GemsScan.overlapText(page.overlap) + "   ·   대조 " + count(page.coverage), 11, sub)
         when (group) {
             "close" -> {
-                val rows = GemsScan.closingRows(page)
+                // v4.8.3 — 이 날짜의 종착 목록도 걸린 종목을 맨 위로.
+                val rows = GemsScan.sortClosing(GemsScan.closingRows(page))
                 if (rows.isEmpty()) sec.txt("이 날짜의 종가 결과가 없습니다.", 12, sub)
                 for (row in rows.take(state.showing.coerceAtMost(60))) {
                     val name = GemsScan.nameOf(page.names, row.code)
+                    val badge = captureBadge(row.bits, false)
+                    if (badge.isNotEmpty()) sec.badge(badge, if (row.matched) blue else sub)
                     stockLine(sec,
-                        name + "  (" + row.code + ")   종가 " + won(row.close) + "   포착 " +
-                            row.units.joinToString("·").ifEmpty { "--" } + "\n" + (row.reason ?: "이유 미수신"),
-                        row.code, name, if (row.captured) ink else sub, row.captured
+                        name + "  (" + row.code + ")   종가 " + won(row.close) + "   검색기 " +
+                            row.units.joinToString("·").ifEmpty { "미포착" } + "\n" + (row.reason ?: "이유 미수신"),
+                        row.code, name, if (row.matched) ink else sub, row.matched
                     )
                 }
             }
             "hits" -> {
-                val rows = GemsScan.hitRows(page)
+                val rows = GemsScan.sortHits(GemsScan.hitRows(page))
                 if (rows.isEmpty()) sec.txt("이 날짜의 누적 포착이 없습니다.", 12, sub)
                 for (row in rows.take(state.showing.coerceAtMost(60))) {
                     val name = GemsScan.nameOf(page.names, row.code)
+                    val badge = captureBadge(row.combined, false)
+                    if (badge.isNotEmpty()) sec.badge(badge, if (GemsScan.overlapCount(row.combined) >= 2) blue else sub)
                     stockLine(sec,
                         name + "  (" + row.code + ")   최초 " + clock(row.first) + " → 최근 " + clock(row.last) +
                             "\n" + won(row.initial) + " → " + won(row.price) + "   검색기 " +
@@ -624,10 +723,12 @@ internal class GemsScanUi(
                 }
             }
             "current" -> {
-                val rows = GemsScan.liveRows(page)
+                val rows = GemsScan.sortLive(GemsScan.liveRows(page))
                 if (rows.isEmpty()) sec.txt("이 날짜의 실시간 포착 기록이 없습니다.", 12, sub)
                 for (row in rows.take(state.showing.coerceAtMost(60))) {
                     val name = GemsScan.nameOf(page.names, row.code)
+                    val badge = captureBadge(row.bits, false)
+                    if (badge.isNotEmpty()) sec.badge(badge, if (GemsScan.overlapCount(row.bits) >= 2) blue else teal)
                     stockLine(sec,
                         name + "  (" + row.code + ")   " + (row.venue ?: "--") + "   " + won(row.price) +
                             "   " + row.units.joinToString("·").ifEmpty { "--" } + "   관측 " + clock(row.observed),
@@ -656,7 +757,9 @@ internal class GemsScanUi(
                 }
             }
             "shortlist" -> {
-                val rows = GemsScan.shortlistRows(page)
+                val rows = GemsScan.shortlistRows(page).sortedWith(
+                    compareByDescending<GemsScan.ShortlistRow> { it.rank ?: Long.MIN_VALUE }
+                )
                 if (rows.isEmpty()) sec.txt("이 날짜의 압축 후보가 없습니다.", 12, sub)
                 for (row in rows.take(40)) {
                     val name = row.name ?: GemsScan.nameOf(page.names, row.code)
