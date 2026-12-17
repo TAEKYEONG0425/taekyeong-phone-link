@@ -68,7 +68,7 @@ class GemsControlTest {
         assertEquals("application/json", headers["Content-Type"])
         assertEquals("application/json", headers["Accept"])
         assertEquals(LinkongVersion.UA, headers["User-Agent"])
-        assertTrue(LinkongVersion.UA.startsWith("Linkong/4.9.1"))
+        assertTrue(LinkongVersion.UA.startsWith("Linkong/4.9.2"))
         // 토큰은 Authorization 헤더에만 들어간다.
         assertEquals(1, headers.values.count { it.contains(control) })
         assertFalse(headers.toString().contains(read))

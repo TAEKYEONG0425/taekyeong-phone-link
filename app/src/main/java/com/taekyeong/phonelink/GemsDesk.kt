@@ -72,6 +72,15 @@ internal class GemsDeskData(private val relay:GemsJson.Relay?){
     val returns by lazy{ GemsOps.returns(perf) }
     val modelStats by lazy{ GemsOps.modelStats(perf) }
     val searcherStats by lazy{ GemsOps.searcherStats(closingScan,perf?.optJSONArray("reviews")?.objects() ?: emptyList()) }
+    /**
+     * v4.9.2 — PC 진입 목록(`system.buy_progress`)과 예상 수량, 판단별 가격 기록
+     * (`performance.price_watch`·`price_followup`). `null` 은 미수신(0건과 다름)이다.
+     */
+    val progress by lazy{ GemsOps.progress(status) }
+    val priceWatch by lazy{ GemsOps.watch(perf) }
+    val priceFollowup by lazy{ GemsOps.followup(perf) }
+    /** 이 칸이 지난 응답 값인가 — 화면에 '이전 수신'을 적는다. */
+    fun carriedField(name:String):Boolean = relay?.carriedFields?.contains(name)==true
     /** 다음 시작 예약 시각 — PC 가 아직 보내지 않으면 빈 글자(화면은 `미수신`). */
     val nextStart get()=status.str("next_start_at").ifBlank{status.str("next_start").ifBlank{status.str("queued_start_at")}}
     /**
@@ -368,6 +377,11 @@ internal open class GemsDeskUi(val a:Activity){
         if(consensus.executionState!=null||consensus.executionMode!=null){
             txt("실행 판정   "+(consensus.executionState?:"--")+(consensus.executionMode?.let{"   ·   "+it}?:"")+"   ·   주문 승인 아님",12,sub)
         }
+        // v4.9.2 — 같은 종목이라도 장전(PRE)·장중(INTRADAY) 판단은 다른 기록이다.
+        // 판단 ID(source_review_id)를 함께 적어 두 판단을 덮어쓰지 않게 한다.
+        val ref=v.str("source_review_id").ifBlank{v.str("review_id")}
+        txt("판단 구분   "+GemsOps.phaseLabel(v.str("phase"))+
+            (if(ref.length>=8) "   ·   판단 ID "+ref.take(10)+"…" else "   ·   판단 ID 미수신"),12,sub)
         val votes=GemsOps.votes(v)
         for(vote in votes){
             val label=when(vote.id){"GEMINI"->"Gemini";"TAEKONG"->"태콩";else->vote.id}
@@ -377,6 +391,8 @@ internal open class GemsDeskUi(val a:Activity){
             ).joinToString("  ·  ")
             if(entry.isNotBlank())txt(entry,12,sub)
             vote.plan?.let{txt("매수 "+priceRange(it)+("   손절 "+(it.stop?.let{p->GemsJson.group(p)+"원"}?:"--"))+("   1차 목표 "+(it.target?.let{p->GemsJson.group(p)+"원"}?:"--")),12,ink)}
+            // v4.9.2 — 선호 구간(trade_plan)과 별도인 절대상한(chase_cap)을 따로 적는다.
+            vote.chaseCap?.let{txt("절대상한 "+GemsJson.group(it)+"원   ·   이 가격 위로는 추격 매수 없음",12,GemsD.ORANGE_TEXT)}
             vote.reason?.replace(Regex("^PLAN=[0-9,]+ *"),"")?.takeIf{it.isNotBlank()}?.let{txt(it,13)}
             vote.risk?.takeIf{it.isNotBlank()}?.let{txt("위험 · "+it,12,red)}
             vote.planReason?.takeIf{it.isNotBlank()}?.let{txt("계획 근거 · "+it,12,sub)}
@@ -391,15 +407,15 @@ internal open class GemsDeskUi(val a:Activity){
             txt("손절 "+(plan.stop?.let{p->GemsJson.group(p)+"원"}?:"--")+"     1차 목표 "+(plan.target?.let{p->GemsJson.group(p)+"원"}?:"--"),13,ink,true)
         }
         GemsOps.rules(v)?.let{r->
-            val parts=listOfNotNull(
-                r.firstPercent?.let{"첫 매수 "+it+"%"},
-                r.firstProfitPercent?.let{"1차 익절 "+it+"%"},
-                r.addOnceNetWinner?.let{ if(it)"순수익 중 1회 추가(불타기)" else "추가 매수 없음" },
-                r.validUntil?.let{"유효 "+it.clockLabel()} ?: "유효기간 미수신",
-                r.phase?.let{GemsOps.phaseLabel(it)}
-            )
+            // v4.9.2 — `first_percent` 는 서버 값만 쓴다(50% 를 고정값으로 넣지 않는다).
+            val parts=ArrayList<String>()
+            parts.add(r.firstPercent?.let{"첫 매수 "+it+"%"}?:"첫 매수 비율 미수신")
+            r.firstProfitPercent?.let{parts.add("1차 익절 "+it+"%")}
+            r.addOnceNetWinner?.let{parts.add(if(it)"순수익 중 1회 추가(불타기)" else "추가 매수 없음")}
+            parts.add(r.validUntil?.let{"유효 "+it.clockLabel()}?:"유효기간 미수신")
+            r.phase?.let{parts.add(GemsOps.phaseLabel(it))}
             txt("분할 · 계획 규칙   "+parts.joinToString("  ·  "),12,sub)
-        }
+        }?:txt("분할 · 계획 규칙   plan_rules 미수신",12,sub)
         val hits=GemsOps.hitReasons(v)
         if(hits.isNotEmpty()){
             txt("포착 검색기 · 근거",13,ink,true)

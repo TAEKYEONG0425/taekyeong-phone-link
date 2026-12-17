@@ -42,6 +42,18 @@ AI는 **Gemini API 직결**(`generativelanguage.googleapis.com`)로 동작하며
 - 시스템 프롬프트: `app/src/main/assets/ai_guide.txt`
 - **GEMS 검색 이력 (v4.8.1)**: `searchers.closing_scan`(종가 검색 **전체** 결과·검색기별 중복·제외 사유·최종 압축 후보) · `search_history.session`(장중 누적 포착·최초/최근 시각·가격·6호 뉴스·AI 판단 이력) · `system.system.live_scan`(지금 장중 포착, `ttl`·`authority`) · `system.system.funnel`(전체 포착 ↔ 유료 AI 분석 대상)을 화면에 붙였다. 큰 목록은 `zlib+base64` 를 앱에서 풀고 `bytes` 길이를 검증하며, 검색기·중복 수·종목·날짜로 조회한다. 날짜별 이력은 오라클 `GET /api/gems/scan-days`·`scan-log/{day}` 를 먼저, PC 사설 `GET /api/v1/swing/scan-log/{day}/{group}` 을 다음으로 부른다. 이력 화면에는 주문·취소·검토 제출 버튼이 없다
 
+## v4.9.2 변경 (versionCode 49) — 매수 진행·가격 보류·판단별 사후 변화
+
+`gems-quant` `pc/entry-repair-20261217`(`operator_console/relay.py` `entry_fields()`)가 중계에 더한 칸을 GEMS 탭에 붙였다.
+
+- **매수 진행 (`system.buy_progress` + `buy_progress_at`)**: 홈 「자금」 아래 카드. 종목명·기호·기준일·시간대(`PRE`/`INTRADAY`)·개별 점수(GPT·Gemini·태콩)·합의 점수·판단 상태·진입 목록 포함 여부·진행/차단 사유·매수 구간·예상 1차/총 수량·기준가와 근거(`TRADE`/`PLAN_HIGH`)를 보여 준다. `qty_status=ESTIMATE` 는 0주도 그대로, `UNKNOWN`·`NOT_APPLICABLE` 은 수량 대신 사유를 적는다. **예상 수량은 확정 주문량이 아니고, 진입 목록 포함도 주문·체결이 아니다.**
+- **가격 보류 (`performance.price_watch`)**: 분석 탭 카드. `max_low`·`min_high` 를 정렬해 매수 구간으로 만들지 않고 두 값을 그대로 보류 사유와 함께 적는다(하단 최댓값 ≥ 상단 최솟값이면 `공통 가격 없음`).
+- **판단별 사후 변화 (`performance.price_followup`)**: 분석 탭 카드. 판단별 `outcome` 과 포착가 → 다음 거래일 종가(`later_day`·`later_price`), `change_krw`·`change_pct` 를 적고 미확정은 `—` 로 둔다. 실제 체결 손익과 분리한다.
+- **후보 `chase_cap`(절대상한)**: 종목 상세의 AI 판단·매매 계획에 모델별 절대상한을 선호 구간(`trade_plan`)과 따로 적는다. `plan_rules.first_percent` 는 서버 값만 쓰고 50% 를 고정값으로 넣지 않는다.
+- **같은 종목의 장전·장중 판단 구분**: 세 목록을 `review_id` 로 잇고 `day`·`phase`·판단 ID(앞 10자)를 함께 적어 `PRE`/`INTRADAY` 를 덮어쓰지 않는다.
+- **미수신과 0건 구분**: `null`(키 없음·null)은 `미수신 · 수신 대기`, `[]` 은 `0건(정상 응답)` 으로 적는다. 값은 추정하지 않는다.
+- **부분 전송 병합 (`GemsMerge`)**: `system.buy_progress`·`buy_progress_at` 과 `performance.price_watch`·`price_followup` 이 이번 응답에 없거나 `null` 이어도 직전 값을 남기고 카드에 `이전에 받은 값` 을 적는다. 빈 배열은 그대로 0건이다.
+
 ## v4.8.1 변경 (versionCode 41) — GEMS 검색 이력 · 전체 검색 결과 · 유료 분석 구분
 `docs/GEMS_SEARCH_LOG_KO.md` 규격을 앱에 반영했습니다. 여전히 **보기만** 하고, 주문·취소·검토 제출로 이어지는 버튼은 두지 않았습니다.
 

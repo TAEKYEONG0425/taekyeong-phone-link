@@ -67,6 +67,7 @@ internal class GemsHome(
         // v4.9.0 — 실거래 상태·거래소·승인 기간·다음 예약과 실제 운용자금을 홈 맨 앞에.
         opsState()
         opsCapital()
+        opsBuyProgress()
         opsAlerts()
         box.section(if(data.fresh)GemsD.PURPLE_TINT else GemsD.RED_TINT).apply{
             txt("지금 매수할 수 있나요?",16,ink,true)
@@ -327,6 +328,243 @@ internal class GemsHome(
         }
     }
 
+    /**
+     * v4.9.2 — PC 진입 목록(`system.buy_progress`)과 예상 1차/총 수량.
+     *
+     * 진입 목록에 있어도 주문·체결이 아니고, 수량은 비용·기보유·위험 심사 전의 **예상**이다.
+     * `null`(미수신·로딩)과 `[]`(정상 0건)를 말로 구분하고, 같은 종목의 장전·장중 판단은
+     * 각각 한 줄로 남긴다(합치지 않는다).
+     */
+    fun opsBuyProgress() {
+        val feed = data.progress
+        val rows = feed.rows
+        val card = box.section()
+        val head = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        head.addView(TextView(a).apply {
+            text = "매수 진행"; textSize = 15f; setTextColor(ink); setTypeface(typeface, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        })
+        head.addView(pill(
+            when {
+                !feed.received -> "미수신"
+                feed.empty -> "0종목"
+                else -> "" + (rows?.size ?: 0) + "종목"
+            },
+            if (feed.received) GemsD.PURPLE_LIGHT else GemsD.ORANGE_LIGHT,
+            if (feed.received) blue else GemsD.ORANGE_TEXT
+        ))
+        card.addView(head)
+        val carried = data.carriedField("system.buy_progress") || data.carriedField("system.buy_progress_at")
+        card.txt(
+            "갱신   " + (feed.at?.clockLabel() ?: "시각 미수신") + ageOf(feed.at) +
+                (if (carried) "   ·   이전에 받은 값" else ""),
+            12, sub
+        )
+        if (!feed.received) {
+            card.txt("진입 목록을 받지 못했어요 · 0종목이 아니라 아직 값이 없음(수신 대기)", 13, sub)
+            card.txt("PC 운용본이 buy_progress 를 올리기 전에는 이 칸이 비어 있어요. 추정해서 채우지 않습니다.", 11, sub)
+            return
+        }
+        if (rows.isNullOrEmpty()) {
+            card.txt("진입 목록 0종목 · 이번 조회 결과에 해당 없음(정상 응답)", 13, ink)
+            card.txt("0건은 '지금 진입할 종목이 없다'는 서버 결과이고, 미수신과 다릅니다.", 11, sub)
+            return
+        }
+        val inside = rows.count { it.entryAllowed == true }
+        if (!card.listToggle("buy-progress", rows.size, "진입 목록", redraw)) {
+            card.txt("진입 포함 " + inside + "종목   ·   진입 밖 " + rows.count { it.entryAllowed == false } + "종목", 12, sub)
+            return
+        }
+        for (p in rows.take(20)) progressLine(card, p)
+        if (rows.size > 20) card.txt("위 20종목만 보여 줍니다 · 전체 " + rows.size + "종목", 11, sub)
+        card.txt("진입 목록에 있어도 주문·체결이 아닙니다. 예상 1차/총 수량은 확정 주문량이 아니에요.", 11, sub)
+        card.txt("수량은 종목별 상한이라 종목 간 합산 금지 · 실제 주문은 비용·기보유·위험 심사 뒤 더 적거나 0일 수 있어요.", 11, sub)
+        if (feed.skipped > 0) card.txt("읽지 못한 줄 " + feed.skipped + "건", 11, GemsD.ORANGE_TEXT)
+    }
+
+    private fun progressLine(card: LinearLayout, p: GemsOps.Progress) {
+        val line = column()
+        line.setPadding(0, dp(7), 0, dp(7))
+        val head = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        head.addView(TextView(a).apply {
+            text = (p.name ?: "이름 미수신") + "   " + (p.review.symbol ?: "")
+            textSize = 14.5f; setTextColor(ink); setTypeface(typeface, Typeface.BOLD)
+            maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        })
+        head.addView(pill(
+            p.review.phaseText,
+            if (p.review.phase == "INTRADAY") GemsD.GREEN_TINT else GemsD.PURPLE_LIGHT,
+            if (p.review.phase == "INTRADAY") GemsD.GREEN else blue
+        ).apply { layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) } })
+        head.addView(pill(
+            when (p.entryAllowed) { true -> "진입 포함"; false -> "진입 밖"; null -> "포함 여부 미수신" },
+            if (p.entryAllowed == true) GemsD.GREEN_TINT else GemsD.TRACK,
+            if (p.entryAllowed == true) GemsD.GREEN else GemsD.SUB
+        ).apply { layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(4) } })
+        line.addView(head)
+        line.txt(
+            "GPT " + (p.scores["GPT"]?.toString() ?: "--") + "   ·   Gemini " + (p.scores["GEMINI"]?.toString() ?: "--") +
+                "   ·   태콩 " + (p.scores["TAEKONG"]?.toString() ?: "--") +
+                "   ·   합의 " + (p.score?.let { it.fmt(1) } ?: "--"),
+            12, ink
+        )
+        line.txt((p.state ?: "판단 상태 미수신") + (p.status?.let { "   ·   " + it } ?: ""), 12, sub)
+        line.txt("기준일 " + (p.review.day ?: "미수신") + "   ·   판단 ID " + p.review.shortId, 11, sub)
+        line.txt("매수 구간   " + GemsOps.wonText(p.buyLow) + " – " + GemsOps.wonText(p.buyHigh), 13, teal, true)
+        line.txt(
+            GemsOps.qtyText(p.qty) +
+                (p.qty.referencePrice?.let { "   ·   기준가 " + GemsOps.wonText(it) + " (" + GemsOps.basisText(p.qty.basis) + ")" } ?: ""),
+            12, sub
+        )
+        p.review.symbol?.let { code ->
+            line.isClickable = true
+            line.setOnClickListener { StockSheet(a, data, code, p.name ?: "").show() }
+        }
+        card.addView(line)
+        card.addView(View(a).apply { setBackgroundColor(GemsD.BORDER) }, LinearLayout.LayoutParams(-1, dp(1)))
+    }
+
+    /**
+     * v4.9.2 — 점수는 통과했지만 공통 매수 구간을 만들지 못한 후보(`performance.price_watch`).
+     * `max_low`·`min_high` 를 뒤집어 매수 구간으로 만들지 않고, 두 값을 그대로 보류 사유와 함께 적는다.
+     */
+    fun priceHoldCard() {
+        val rows = data.priceWatch
+        val card = box.section()
+        val head = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        head.addView(TextView(a).apply {
+            text = "가격 보류"; textSize = 15f; setTextColor(ink); setTypeface(typeface, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        })
+        head.addView(pill(
+            when { rows == null -> "미수신"; rows.isEmpty() -> "0건"; else -> rows.size.toString() + "건" },
+            if (rows == null) GemsD.ORANGE_LIGHT else GemsD.PURPLE_LIGHT,
+            if (rows == null) GemsD.ORANGE_TEXT else blue
+        ))
+        card.addView(head)
+        if (data.carriedField("performance.price_watch")) card.txt("이전에 받은 값입니다", 11, GemsD.ORANGE_TEXT)
+        if (rows == null) {
+            card.txt("가격 보류 이력을 받지 못했어요 · 0건이 아니라 아직 값이 없음(수신 대기)", 12, sub)
+            return
+        }
+        if (rows.isEmpty()) {
+            card.txt("가격 보류 0건 · 이번 조회 결과에 해당 없음(정상 응답)", 12, sub)
+            return
+        }
+        card.txt("점수는 통과했지만 공통 매수 구간이 없어 보류한 종목이에요 · 최신 1,000건", 12, sub)
+        if (!card.listToggle("price-watch", rows.size, "보류 목록", redraw)) return
+        for (w in rows.take(30)) {
+            val line = column()
+            line.setPadding(0, dp(7), 0, dp(7))
+            line.txt(
+                (w.name ?: "이름 미수신") + "   " + (w.review.symbol ?: "") + "   ·   " + w.review.phaseText +
+                    "   ·   " + (w.review.day ?: "날짜 미수신"),
+                13, ink, true
+            )
+            line.txt(
+                "점수 " + (w.score?.let { it.fmt(1) } ?: "--") +
+                    "   ·   하단 최댓값 " + GemsOps.wonText(w.maxLow) +
+                    "   ·   상단 최솟값 " + GemsOps.wonText(w.minHigh),
+                12, ink
+            )
+            line.txt(
+                if (w.inverted) "공통 가격 없음 · 두 값을 정렬해 매수 구간으로 만들지 않습니다"
+                else "공통 호가가 한 칸 이하 · 재검토 대상(구간 확정 아님)",
+                11, if (w.inverted) GemsD.ORANGE_TEXT else sub
+            )
+            w.review.symbol?.let { code ->
+                line.isClickable = true
+                line.setOnClickListener { StockSheet(a, data, code, w.name ?: "").show() }
+            }
+            card.addView(line)
+            card.addView(View(a).apply { setBackgroundColor(GemsD.BORDER) }, LinearLayout.LayoutParams(-1, dp(1)))
+        }
+        if (rows.size > 30) card.txt("위 30건만 보여 줍니다 · 전체 " + rows.size + "건", 11, sub)
+        card.txt("가격 때문에 보류한 기록입니다 · 주문·체결이 아니고, 판단 원본은 그대로 남습니다.", 11, sub)
+    }
+
+    /**
+     * v4.9.2 — 판단별 결과와 다음 거래일 종가(`performance.price_followup`).
+     * 실제 체결 손익과 섞지 않고, 미확정(`null`)은 `—` 로 둔다.
+     */
+    fun priceFollowupCard() {
+        val rows = data.priceFollowup
+        val card = box.section()
+        val head = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        head.addView(TextView(a).apply {
+            text = "판단별 사후 변화"; textSize = 15f; setTextColor(ink); setTypeface(typeface, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        })
+        head.addView(pill(
+            when { rows == null -> "미수신"; rows.isEmpty() -> "0건"; else -> rows.size.toString() + "건" },
+            if (rows == null) GemsD.ORANGE_LIGHT else GemsD.PURPLE_LIGHT,
+            if (rows == null) GemsD.ORANGE_TEXT else blue
+        ))
+        card.addView(head)
+        if (data.carriedField("performance.price_followup")) card.txt("이전에 받은 값입니다", 11, GemsD.ORANGE_TEXT)
+        if (rows == null) {
+            card.txt("판단별 사후 변화를 받지 못했어요 · 0건이 아니라 아직 값이 없음(수신 대기)", 12, sub)
+            return
+        }
+        if (rows.isEmpty()) {
+            card.txt("사후 변화 0건 · 이번 조회 결과에 해당 없음(정상 응답)", 12, sub)
+            card.txt("다음 거래일 종가가 확인된 판단부터 여기에 남습니다.", 11, sub)
+            return
+        }
+        card.txt("판단 시점 가격 대비 다음 거래일 종가 · 최신 1,000건", 12, sub)
+        if (!card.listToggle("price-followup", rows.size, "판단 목록", redraw)) return
+        for (f in rows.take(30)) {
+            val line = column()
+            line.setPadding(0, dp(7), 0, dp(7))
+            line.txt(
+                (f.name ?: "이름 미수신") + "   " + (f.review.symbol ?: "") + "   ·   " + f.review.phaseText +
+                    "   ·   " + (f.review.day ?: "날짜 미수신"),
+                13, ink, true
+            )
+            line.txt("판단   " + (f.outcome ?: "결과 미수신"), 12, ink)
+            if (!f.mark.decided) {
+                line.txt(
+                    "포착가 " + GemsOps.wonText(f.mark.price) + "   →   다음 거래일 종가 미확정 —",
+                    12, sub
+                )
+                line.txt("확인 가능한 다음 거래일 종가가 없으면 — 로 둡니다(추정하지 않음).", 11, sub)
+            } else {
+                val change = f.mark.changeKrw
+                line.txt(
+                    "포착가 " + GemsOps.wonText(f.mark.price) + "   →   다음 종가 " +
+                        GemsOps.wonText(f.mark.laterPrice) + "  (" + (f.mark.laterDay ?: "--") + ")",
+                    13, ink, true
+                )
+                line.txt(
+                    "변화   " + (change?.let { signedWon(it) } ?: "—") + "   ·   " +
+                        (f.mark.changePct?.let { (if (it > 0) "+" else "") + it.fmt(2) + "%" } ?: "—"),
+                    13, if (change == null) sub else if (change > 0) GemsD.UP else if (change < 0) GemsD.DOWN else ink
+                )
+            }
+            f.review.symbol?.let { code ->
+                line.isClickable = true
+                line.setOnClickListener { StockSheet(a, data, code, f.name ?: "").show() }
+            }
+            card.addView(line)
+            card.addView(View(a).apply { setBackgroundColor(GemsD.BORDER) }, LinearLayout.LayoutParams(-1, dp(1)))
+        }
+        if (rows.size > 30) card.txt("위 30건만 보여 줍니다 · 전체 " + rows.size + "건", 11, sub)
+        card.txt("실제 체결 손익과 분리해 보세요 · 체결이 없던 판단도 포함됩니다.", 11, sub)
+    }
+
+    /** 마지막 갱신 이후 지난 시간 — 해석할 수 없으면 빈 글자. */
+    private fun ageOf(at: String?): String {
+        val t = at?.kst() ?: return ""
+        val sec = Duration.between(t, LocalDateTime.now(seoul)).seconds
+        return when {
+            sec < 0 -> "   ·   시계 차이"
+            sec < 5 -> "   ·   방금"
+            sec < 90 -> "   ·   " + sec + "초 전"
+            else -> "   ·   " + sec + "초 전 · 지연"
+        }
+    }
+
     /** 실제 운용자금 — 초기 상한(계좌 잔액 아님)·예수금·매수 여력·보유 원가·예약금·평가자산. */
     fun opsCapital() {
         val ops = data.opsCapital
@@ -437,6 +675,9 @@ internal class GemsHome(
     fun scores(){
         val api=data.status?.optJSONObject("usage")
         returnsSummary()
+        // v4.9.2 — 판단별 가격 기록(가격 보류·다음 거래일 종가)은 실현손익과 분리해 먼저 둔다.
+        priceHoldCard()
+        priceFollowupCard()
         searcherCompare()
         // v4.8.5 D안 — 어두운 카드 대신 순백 카드에 보라 포인트
         box.section().apply{
