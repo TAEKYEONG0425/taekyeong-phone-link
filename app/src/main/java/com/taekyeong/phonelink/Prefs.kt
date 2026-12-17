@@ -713,18 +713,20 @@ object Prefs {
     fun setGemsSyncAt(c: Context, v: Long) = sp(c).edit().putLong("gems_sync_at", v).apply()
 
     /**
-     * 원격 제어(주문·긴급정지) 스위치와 제어 토큰. 지금 게이트웨이는 읽기 전용이라
-     * 켜져 있어도 요청은 나가지 않는다([GemsControl]) — PC 제어 API 가 열렸을 때만 쓴다.
+     * 실거래 켜기/끄기 전용 제어 토큰(`GEMS_CONTROL_TOKEN`, v4.9.1).
+     * 조회 열쇠(`gems_relay_token`)·분석 요청 토큰(`gems_single_review_token`)·게이트웨이 토큰과
+     * **따로** 저장한다 — 같은 값이면 [GemsControl.controlToken] 이 거절하고 요청을 보내지 않는다.
      */
-    fun gemsControlOn(c: Context): Boolean = sp(c).getBoolean("gems_control_on", false)
-
-    fun setGemsControlOn(c: Context, v: Boolean) =
-        sp(c).edit().putBoolean("gems_control_on", v).apply()
-
     fun gemsControlToken(c: Context): String = sp(c).getString("gems_control_token", "") ?: ""
 
     fun setGemsControlToken(c: Context, v: String) =
         sp(c).edit().putString("gems_control_token", v.trim()).apply()
+
+    /** 예전(v4.6.0) 제어 스위치 자리 — 지금은 실거래 스위치가 서버 `live` 상태를 따르므로 쓰지 않는다. */
+    fun gemsControlOn(c: Context): Boolean = sp(c).getBoolean("gems_control_on", false)
+
+    fun setGemsControlOn(c: Context, v: Boolean) =
+        sp(c).edit().putBoolean("gems_control_on", v).apply()
 
     /** GEMS 탭에서 마지막으로 고른 「링콩에 넘길 방」 — 비어 있으면 기본 방을 쓴다. */
     fun gemsRoom(c: Context): String = sp(c).getString("gems_room", "") ?: ""

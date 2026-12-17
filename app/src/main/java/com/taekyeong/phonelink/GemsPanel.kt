@@ -41,7 +41,8 @@ import androidx.core.content.ContextCompat
  *  - 3인 점수는 후보의 `models` 와 오라클 `ai_scores` 를 **합쳐** `3/3` 과 평균을 낸다.
  *
  * 규칙
- *  - 앱은 **GET 만** 한다. 주문·긴급정지 요청은 보내지 않고, 보낸 것처럼 보이는 버튼도 두지 않는다.
+ *  - 현황은 GET 만 읽는다. 다만 v4.9.1 부터 **실거래 켜기/끄기**만 전용 토큰으로
+ *    `POST /api/gems/control` 에 보낸다(확인 다이얼로그 필수, 주문·출금 요청은 보내지 않는다).
  *  - 값이 없으면 `--`, 사유는 서버가 준 코드 그대로. 0 이나 빈 목록으로 지어내지 않는다.
  *  - 새로 고침이 실패해도 지난 값을 지우지 않고, 실패 사유를 위에 한 줄로 남긴다.
  *  - 종목·뉴스를 넘기는 다리는 `Gems` 방(`c3e4dedd`)이 기본이다.
@@ -177,12 +178,30 @@ class GemsPanel(private val host: GemsHost) {
     private var intradayOpen = false
     /** 카드를 펼친 종목 — 접었다 폈다만 하고 화면을 다시 그리지 않는다. */
     private val expanded = LinkedHashSet<String>()
+    /** v4.9.1 — 홈·매매 상단 상태 영역의 실거래 켜기/끄기 스위치. */
+    private var liveRow: LinearLayout? = null
+    private var liveButton: TextView? = null
+    /** 제어 요청이 오가는 동안 중복 클릭을 막는다. */
+    private var controlBusy = false
 
-    fun bind(status: TextView, body: LinearLayout, nav: LinearLayout, groups: LinearLayout? = null) {
+    fun bind(
+        status: TextView,
+        body: LinearLayout,
+        nav: LinearLayout,
+        groups: LinearLayout? = null,
+        liveRow: LinearLayout? = null,
+        liveButton: TextView? = null
+    ) {
         statusView = status
         this.body = body
         navRow = nav
         groupRow = groups
+        this.liveRow = liveRow
+        this.liveButton = liveButton
+        liveButton?.setOnClickListener {
+            val act = lastActivity ?: (status.context as? Activity)
+            if (act != null) onLiveButtonClick(act)
+        }
         appCtx = status.context.applicationContext
         // 화면을 붙이는 일 자체가 터져도 앱을 죽이지 않는다(v4.7.2).
         try {
@@ -424,6 +443,7 @@ class GemsPanel(private val host: GemsHost) {
         }
         // 메뉴 막대가 터져도 아래 카드는 그린다.
         guard(activity, "GEMS 메뉴") { renderNav(activity) }
+        guard(activity, "실거래 스위치") { updateLiveControl(activity) }
         markets.detach()
         val desk=deskData ?: GemsDeskData(snapshot?.relay)
         val workspace=GemsHome(activity,box,desk,{menu=it;render(activity)}){render(activity)}
@@ -1273,12 +1293,34 @@ class GemsPanel(private val host: GemsHost) {
             box.txt("감시 시작 후 오라클을 30초 간격으로 조회합니다. 데이터와 배터리를 사용하며 Android에서 감시를 중지할 수 있습니다.",12,sub)
             box.action("PC 리모컨 열기  ·  긴급정지 및 설정",true){GemsRemote(activity).start()}
         }
+        box.addView(section(activity, "실거래 제어", "켜기·끄기는 전용 토큰 GEMS_CONTROL_TOKEN 으로만 요청합니다"))
+        val controlCard = card(activity)
+        val savedControl = Prefs.gemsControlToken(activity)
+        val controlOk = GemsControl.controlToken(
+            savedControl, Prefs.gemsRelayToken(activity), Prefs.gemsSingleReviewToken(activity), Prefs.gemsToken(activity)
+        ) != null
+        controlCard.addView(
+            line(
+                activity,
+                "제어 토큰",
+                when {
+                    savedControl.isBlank() -> "없음"
+                    !controlOk -> "저장됨 · 조회·분석 토큰과 같음"
+                    else -> "저장됨"
+                },
+                if (controlOk) "OK" else "WARN"
+            )
+        )
+        controlCard.addView(line(activity, "요청 길", GemsRelay.base(activity) + GemsControl.PATH))
+        controlCard.addView(buttonRow(activity, listOf("제어 토큰 입력 · 변경" to { openControlTokenDialog(activity) })))
+        controlCard.addView(note(activity, "실거래 켜기/끄기는 홈·매매 상단의 스위치에서 확인 다이얼로그를 거쳐 보냅니다. 조회·분석 토큰은 제어에 쓰지 않습니다."))
+        box.addView(controlCard)
         box.addView(section(activity, "운용 설정", "주소·열쇠·넘길 방은 이 폰에만 저장합니다"))
         box.addView(settingsCard(activity))
         box.addView(
             note(
                 activity,
-                "오라클은 조회 전용입니다. PC 제어에는 Tailscale과 별도 제어 토큰이 필요합니다."
+                "오라클 중계는 현황 보관·전달만 하고, 실거래 켜기/끄기는 전용 제어 토큰(GEMS_CONTROL_TOKEN)으로만 요청합니다. 주문·출금 길은 없습니다."
             )
         )
         data.relay?.let { relay ->
@@ -1859,6 +1901,22 @@ class GemsPanel(private val host: GemsHost) {
         card.addView(line(activity, "중계 열쇠", if (GemsRelay.configured(activity)) "저장됨" else "없음", if (GemsRelay.configured(activity)) "OK" else "WARN"))
         val reviewToken = Prefs.gemsSingleReviewToken(activity)
         card.addView(line(activity, "분석 요청 토큰", if (reviewToken.isNotBlank()) "저장됨" else "없음", if (reviewToken.isNotBlank()) "OK" else "WARN"))
+        val controlToken = Prefs.gemsControlToken(activity)
+        val controlOk = GemsControl.controlToken(
+            controlToken, Prefs.gemsRelayToken(activity), Prefs.gemsSingleReviewToken(activity), Prefs.gemsToken(activity)
+        ) != null
+        card.addView(
+            line(
+                activity,
+                "제어 토큰",
+                when {
+                    controlToken.isBlank() -> "없음"
+                    !controlOk -> "저장됨 · 조회·분석 토큰과 같음"
+                    else -> "저장됨"
+                },
+                if (controlOk) "OK" else "WARN"
+            )
+        )
         card.addView(line(activity, "PC 게이트웨이", GemsApi.base(activity)))
         card.addView(line(activity, "게이트웨이 토큰", if (GemsApi.configured(activity)) "저장됨" else "없음"))
         card.addView(line(activity, "넘길 방", roomLabel(activity)))
@@ -1870,7 +1928,7 @@ class GemsPanel(private val host: GemsHost) {
     private fun footer(activity: Activity, data: Snapshot): View =
         note(
             activity,
-            "읽기 전용 · 주문·정지 요청은 보내지 않습니다 · " +
+            "현황 조회 전용 · 실거래 켜기/끄기만 전용 토큰으로 요청 · " +
                 GemsJson.sourceLabel(data.source) + " · " +
                 GemsJson.clock(java.time.Instant.ofEpochMilli(data.atMillis).toString())
         )
@@ -2016,6 +2074,15 @@ class GemsPanel(private val host: GemsHost) {
             textSize = 12.5f
             setTextColor(color(activity, R.color.text))
         }
+        val controlLabel = label(activity, "실거래 제어 전용 토큰 (GEMS_CONTROL_TOKEN · 조회·분석과 분리)")
+        val controlInput = EditText(activity).apply {
+            setText(Prefs.gemsControlToken(activity))
+            hint = "GEMS_CONTROL_TOKEN"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setSingleLine(true)
+            textSize = 12.5f
+            setTextColor(color(activity, R.color.text))
+        }
         val baseLabel = label(activity, "PC 게이트웨이 주소 (https · Tailscale)")
         val baseInput = EditText(activity).apply {
             setText(Prefs.gemsBase(activity))
@@ -2044,7 +2111,7 @@ class GemsPanel(private val host: GemsHost) {
         }
         for (view in listOf(
             relaySwitch, relayBaseLabel, relayBaseInput, relayTokenLabel, relayTokenInput,
-            singleReviewLabel, singleReviewInput,
+            singleReviewLabel, singleReviewInput, controlLabel, controlInput,
             baseLabel, baseInput, tokenLabel, tokenInput, roomLabelView, roomInput
         )) {
             column.addView(
@@ -2077,18 +2144,37 @@ class GemsPanel(private val host: GemsHost) {
                 }
                 val relayTokenValue = relayTokenInput.text.toString().trim()
                 val singleReviewTokenValue = singleReviewInput.text.toString().trim()
+                val controlTokenValue = controlInput.text.toString().trim()
+                val gatewayTokenValue = tokenInput.text.toString().trim()
                 if (singleReviewTokenValue.isNotEmpty() && singleReviewTokenValue == relayTokenValue) {
                     singleReviewInput.error = "조회용 중계 열쇠와 다른 분석 요청 전용 토큰을 넣어 주세요"
+                    return@setOnClickListener
+                }
+                if (singleReviewTokenValue.isNotEmpty() && controlTokenValue.isNotEmpty() && singleReviewTokenValue == controlTokenValue) {
+                    singleReviewInput.error = "실거래 제어 토큰과 다른 분석 요청 전용 토큰을 넣어 주세요"
                     return@setOnClickListener
                 }
                 if (singleReviewTokenValue.isNotEmpty() && !GemsPrivate.validToken(singleReviewTokenValue)) {
                     singleReviewInput.error = "공백 없는 토큰 값을 넣어 주세요"
                     return@setOnClickListener
                 }
+                if (controlTokenValue.isNotEmpty() && !GemsPrivate.validToken(controlTokenValue)) {
+                    controlInput.error = "공백 없는 토큰 값을 넣어 주세요"
+                    return@setOnClickListener
+                }
+                if (controlTokenValue.isNotEmpty() && (
+                        controlTokenValue == relayTokenValue ||
+                            controlTokenValue == singleReviewTokenValue ||
+                            controlTokenValue == gatewayTokenValue
+                        )) {
+                    controlInput.error = "조회·분석 토큰과 다른 전용 제어 토큰을 넣어 주세요"
+                    return@setOnClickListener
+                }
                 Prefs.setGemsSource(activity, if (relaySwitch.isChecked) GemsJson.SOURCE_RELAY else GemsJson.SOURCE_GATEWAY)
                 Prefs.setGemsRelayBase(activity, relayBaseInput.text.toString())
                 Prefs.setGemsRelayToken(activity, relayTokenInput.text.toString())
                 Prefs.setGemsSingleReviewToken(activity, singleReviewTokenValue)
+                Prefs.setGemsControlToken(activity, controlTokenValue)
                 Prefs.setGemsBase(activity, baseInput.text.toString())
                 Prefs.setGemsToken(activity, tokenInput.text.toString())
                 Prefs.setGemsRoom(activity, roomInput.text.toString())
@@ -2120,6 +2206,203 @@ class GemsPanel(private val host: GemsHost) {
                         activity.runOnUiThread { host.gemsToast(text) }
                     }
                 }
+            }
+        }
+        dialog.show()
+    }
+
+    // ------------------------------------------------------------ 실거래 켜기/끄기 (v4.9.1)
+
+    /** 지금 위 대분류 탭 — 스위치는 「홈」·「매매」 상단 상태 영역에서만 보인다. */
+    private fun currentGroup(): String =
+        groups5.entries.firstOrNull { menu in it.value }?.key ?: "홈"
+
+    /** 스냅샷의 지금 live 상태 — 모르면 null(지어내지 않는다). */
+    private fun snapshotLive(data: Snapshot?): Boolean? = when {
+        data == null -> null
+        data.relay != null -> GemsControl.liveOf(data.relay)
+        else -> data.overview?.live
+    }
+
+    /**
+     * v4.9.1 — 홈·매매 상단 상태 영역의 실거래 스위치.
+     * 현재 `live` 상태에 따라 「실거래 끄기」(안전 빨강) 또는 「실거래 켜기」(다크 네이비)로 바뀐다.
+     * 상태를 확인하지 못했으면 누를 수 없게 둔다(지어내지 않는다).
+     */
+    private fun updateLiveControl(activity: Activity, data: Snapshot? = snapshot) {
+        val row = liveRow ?: return
+        val button = liveButton ?: return
+        val group = currentGroup()
+        val show = (group == "홈" && menu != MENU_MARKET) || group == "매매"
+        row.visibility = if (show) View.VISIBLE else View.GONE
+        if (!show) return
+        val live = snapshotLive(data)
+        val action = if (live == true) GemsControl.Action.STOP else GemsControl.Action.START
+        if (live == null) {
+            button.isEnabled = false
+            button.alpha = 0.7f
+            button.text = "실거래 상태 확인 중"
+            button.background = GradientDrawable().apply {
+                cornerRadius = dp(activity, 20).toFloat()
+                setColor(GemsD.SUB)
+            }
+            button.setTextColor(0xFFFFFFFF.toInt())
+            return
+        }
+        button.isEnabled = !controlBusy
+        button.alpha = if (controlBusy) 0.65f else 1f
+        button.text = when {
+            controlBusy && action == GemsControl.Action.STOP -> "끄는 중…"
+            controlBusy -> "켜는 중…"
+            action == GemsControl.Action.STOP -> "실거래 끄기"
+            else -> "실거래 켜기"
+        }
+        button.background = GradientDrawable().apply {
+            cornerRadius = dp(activity, 20).toFloat()
+            setColor(if (action == GemsControl.Action.STOP) GemsD.UP else GemsD.NAVY)
+        }
+        button.setTextColor(0xFFFFFFFF.toInt())
+    }
+
+    /** 스위치 클릭 — 제어 토큰이 없거나 분리되지 않았으면 보내지 않고 안내한다. */
+    private fun onLiveButtonClick(activity: Activity) {
+        if (controlBusy) return
+        val ctx = activity.applicationContext
+        val live = snapshotLive(snapshot) ?: return
+        val action = if (live) GemsControl.Action.STOP else GemsControl.Action.START
+        val saved = Prefs.gemsControlToken(ctx)
+        val token = GemsControl.controlToken(
+            saved, Prefs.gemsRelayToken(ctx), Prefs.gemsSingleReviewToken(ctx), Prefs.gemsToken(ctx)
+        )
+        if (token == null) {
+            showControlTokenGuide(activity, saved.isNotBlank())
+            return
+        }
+        val title = if (action == GemsControl.Action.START) "실거래를 켤까요?" else "실거래를 끌까요?"
+        val message = if (action == GemsControl.Action.START) {
+            "실거래를 켤까요? 실제 주문이 실행될 수 있습니다.\n\n오라클 중계(" + GemsRelay.base(ctx) + ")를 거쳐 집 PC 에 요청합니다.\n계좌 대조와 운영 승인 상태를 먼저 확인하세요."
+        } else {
+            "실거래를 끌까요?\n\n자동매매 실행기가 중지됩니다. 보유 종목과 미체결 주문은 그대로 남습니다."
+        }
+        AlertDialog.Builder(activity)
+            .setTitle(title)
+            .setMessage(message)
+            .setNegativeButton("취소", null)
+            .setPositiveButton(if (action == GemsControl.Action.START) "실거래 켜기" else "실거래 끄기") { _, _ ->
+                sendLiveControl(activity, action, token)
+            }
+            .show()
+    }
+
+    /** 제어 토큰이 없거나 조회·분석 토큰과 같을 때 — 요청은 보내지 않고 설정 안내만 띄운다. */
+    private fun showControlTokenGuide(activity: Activity, duplicate: Boolean) {
+        val message = if (duplicate) {
+            "저장된 제어 토큰이 조회·분석 토큰과 같습니다.\n\n실거래 켜기·끄기는 조회용 열쇠(GEMS_RELAY_TOKEN)·분석 요청 토큰(GEMS_SINGLE_REVIEW_TOKEN)과 다른 전용 토큰(GEMS_CONTROL_TOKEN)으로만 보냅니다.\n\n관리 > 운용 설정 또는 GEMS 설정에서 제어 토큰을 따로 넣어 주세요."
+        } else {
+            "실거래 켜기·끄기에는 전용 제어 토큰(GEMS_CONTROL_TOKEN)이 필요합니다.\n\n조회용 열쇠·분석 요청 토큰과 다른 값을 관리 > 운용 설정 또는 GEMS 설정에서 넣어 주세요."
+        }
+        AlertDialog.Builder(activity)
+            .setTitle("실거래 제어 토큰이 필요합니다")
+            .setMessage(message)
+            .setNegativeButton("닫기", null)
+            .setNeutralButton("전체 설정") { _, _ -> openSettings(activity) }
+            .setPositiveButton("제어 토큰 입력") { _, _ -> openControlTokenDialog(activity) }
+            .show()
+    }
+
+    /** 확인 다이얼로그 뒤 실제 POST — 응답을 사람 말로 보여 주고 성공하면 스냅샷을 다시 읽는다. */
+    private fun sendLiveControl(activity: Activity, action: GemsControl.Action, token: String) {
+        if (controlBusy) return
+        controlBusy = true
+        updateLiveControl(activity)
+        val ctx = activity.applicationContext
+        val base = GemsRelay.base(ctx)
+        try {
+            Bg.start("gems-live-control") {
+                val outcome = GemsControl.send(base, token, action)
+                onUi(activity, "실거래 제어") {
+                    controlBusy = false
+                    updateLiveControl(activity)
+                    if (outcome.ok) {
+                        host.gemsToast(outcome.message)
+                        refreshAfterControl(activity)
+                    } else {
+                        AlertDialog.Builder(activity)
+                            .setTitle(if (action == GemsControl.Action.START) "실거래 켜기 실패" else "실거래 끄기 실패")
+                            .setMessage(outcome.message)
+                            .setPositiveButton("확인", null)
+                            .show()
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            controlBusy = false
+            updateLiveControl(activity)
+            CrashCatcher.note(ctx, "실거래 제어 시작", t)
+            host.gemsToast("실거래 요청을 시작하지 못했습니다")
+        }
+    }
+
+    /** 제어 성공 뒤 스냅샷을 즉시 다시 읽는다. 읽기가 겹치면 끝난 뒤 한 번 더 시도한다. */
+    private fun refreshAfterControl(activity: Activity, attempt: Int = 0) {
+        if (activity.isFinishing || activity.isDestroyed) return
+        if (loading && attempt < 10) {
+            body?.postDelayed({ refreshAfterControl(activity, attempt + 1) }, 300)
+        } else {
+            refresh(activity, force = true)
+        }
+    }
+
+    /** 관리 탭·설정에서 제어 토큰만 따로 넣고 지우는 작은 창. */
+    private fun openControlTokenDialog(activity: Activity) {
+        val ctx = activity.applicationContext
+        val input = EditText(activity).apply {
+            setText(Prefs.gemsControlToken(ctx))
+            hint = "GEMS_CONTROL_TOKEN"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setSingleLine(true)
+            textSize = 13f
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        }
+        val column = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(activity, 18), dp(activity, 8), dp(activity, 18), 0)
+            addView(input, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        val dialog = AlertDialog.Builder(activity)
+            .setTitle("실거래 제어 토큰 (GEMS_CONTROL_TOKEN)")
+            .setMessage("실거래 켜기·끄기 요청에만 쓰는 전용 토큰입니다. 조회용(GEMS_RELAY_TOKEN)·분석용(GEMS_SINGLE_REVIEW_TOKEN)과 다른 값을 넣어 주세요. 이 폰에만 저장합니다.")
+            .setView(column)
+            .setPositiveButton("저장", null)
+            .setNeutralButton("지우기", null)
+            .setNegativeButton("닫기", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val value = input.text.toString().trim()
+                val relay = Prefs.gemsRelayToken(ctx).trim()
+                val single = Prefs.gemsSingleReviewToken(ctx).trim()
+                val gateway = Prefs.gemsToken(ctx).trim()
+                if (value.isNotEmpty()) {
+                    if (!GemsPrivate.validToken(value)) {
+                        input.error = "공백 없는 토큰 값을 넣어 주세요"
+                        return@setOnClickListener
+                    }
+                    if (value == relay || value == single || value == gateway) {
+                        input.error = "조회·분석 토큰과 다른 전용 제어 토큰을 넣어 주세요"
+                        return@setOnClickListener
+                    }
+                }
+                Prefs.setGemsControlToken(ctx, value)
+                dialog.dismiss()
+                host.gemsToast(if (value.isEmpty()) "제어 토큰을 지웠습니다" else "제어 토큰을 저장했습니다")
+                render(activity)
+            }
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                Prefs.setGemsControlToken(ctx, "")
+                dialog.dismiss()
+                host.gemsToast("제어 토큰을 지웠습니다")
+                render(activity)
             }
         }
         dialog.show()
