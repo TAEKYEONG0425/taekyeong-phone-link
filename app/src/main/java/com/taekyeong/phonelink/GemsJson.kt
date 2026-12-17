@@ -876,7 +876,13 @@ object GemsJson {
          * v4.9.0 — 이번 응답에 없어서 **직전에 받은 본문을 그대로 쓴** 섹션.
          * 화면은 이 섹션의 값에 '이전 수신'을 함께 적어 지금 값과 구분한다([GemsMerge]).
          */
-        val carried: Set<String> = emptySet()
+        val carried: Set<String> = emptySet(),
+        /**
+         * v4.9.2 — 이번 응답에 없거나 `null` 이라 **직전 값을 그대로 쓴 칸**
+         * (`system.buy_progress`, `performance.price_watch` 처럼 섹션 안의 한 칸).
+         * 화면은 이 칸에 '이전 수신'을 함께 적는다.
+         */
+        val carriedFields: Set<String> = emptySet()
     ) {
         fun section(name: String): String? = sections[name]
         fun has(name: String): Boolean = sections.containsKey(name)

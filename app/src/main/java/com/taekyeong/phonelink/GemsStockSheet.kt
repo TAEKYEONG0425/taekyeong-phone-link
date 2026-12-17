@@ -57,7 +57,15 @@ internal class StockSheet(a:Activity,private var data:GemsDeskData,private val i
                 },13,blue,true)
                 val rule=picks.first().optJSONObject("plan_rules")
                 txt("유효 기한  "+rule.str("valid_until").clockLabel()+"   ·   "+picks.first().str("plan_status"),12,sub)
-                if(rule.num("first_percent")!=null)txt("첫 매수 "+rule.num("first_percent").fmt()+"%  ·  1차 익절 "+rule.num("first_profit_percent").fmt()+"%"+if(rule?.optBoolean("add_once_net_winner")==true)"  ·  순수익 중 1회 추가" else "",12,sub)
+                // v4.9.2 — 첫 매수 비율은 서버 `plan_rules.first_percent` 만 쓴다(50% 고정값을 넣지 않는다).
+                val first=rule.num("first_percent")
+                val profit=rule.num("first_profit_percent")
+                txt("첫 매수 "+(first?.let{it.fmt()+"%"}?:"미수신")+"  ·  1차 익절 "+(profit?.let{it.fmt()+"%"}?:"미수신")+
+                    (if(rule?.optBoolean("add_once_net_winner")==true)"  ·  순수익 중 1회 추가" else ""),12,sub)
+                // 선호 구간과 별도인 모델별 절대상한(`chase_cap`). 없으면 `--` 이고 구간 상단으로 대신 채우지 않는다.
+                val caps=GemsOps.chaseCaps(picks.first())
+                if(caps.isNotEmpty())txt("절대상한   "+caps.joinToString("   ·   "){it.first+" "+GemsJson.group(it.second)+"원"},13,ink,true)
+                else txt("절대상한   모델별 chase_cap 미수신(구간 상단으로 대신 보지 않음)",12,sub)
             }
             txt("표시용 가격 비교입니다. 실제 진입 여부는 PC에서 결정합니다.",12,sub)
         }
@@ -91,6 +99,7 @@ internal class StockSheet(a:Activity,private var data:GemsDeskData,private val i
                 aiDetail(v)
             }
         }
+        priceRecords()
         facts.section().apply{
             txt("관련 뉴스 · 공시",17,ink,true)
             val items=data.news.filter{it.str("symbol")==this@StockSheet.id}
@@ -102,6 +111,74 @@ internal class StockSheet(a:Activity,private var data:GemsDeskData,private val i
             }
         }
     }
+    /**
+     * v4.9.2 — 이 종목의 PC 진입 목록(`system.buy_progress`)과 판단별 가격 기록
+     * (`performance.price_watch`·`price_followup`). 장전·장중 판단을 각각 따로 보여 준다.
+     */
+    private fun priceRecords() {
+        val mine = data.progress.rows?.filter { it.review.symbol == id }.orEmpty()
+        if (mine.isNotEmpty()) {
+            facts.section().apply {
+                txt("PC 매수 진행   ·   " + (data.progress.at?.clockLabel() ?: "갱신 시각 미수신"), 16, ink, true)
+                if (data.carriedField("system.buy_progress")) txt("이전에 받은 값입니다", 11, GemsD.ORANGE_TEXT)
+                for (p in mine) {
+                    txt(p.review.phaseText + "   ·   " + (p.review.day ?: "날짜 미수신") + "   ·   판단 ID " + p.review.shortId, 12, sub)
+                    txt(
+                        "점수 GPT " + (p.scores["GPT"]?.toString() ?: "--") + " · Gemini " + (p.scores["GEMINI"]?.toString() ?: "--") +
+                            " · 태콩 " + (p.scores["TAEKONG"]?.toString() ?: "--") + " · 합의 " + (p.score?.let { it.fmt(1) } ?: "--"),
+                        13, ink
+                    )
+                    txt(
+                        (p.state ?: "상태 미수신") + (p.status?.let { "   ·   " + it } ?: "") + "   ·   " +
+                            when (p.entryAllowed) { true -> "진입 목록 포함"; false -> "진입 목록 밖"; null -> "포함 여부 미수신" },
+                        13, if (p.entryAllowed == true) teal else sub, true
+                    )
+                    txt("매수 구간 " + GemsOps.wonText(p.buyLow) + " – " + GemsOps.wonText(p.buyHigh), 13, ink)
+                    txt(
+                        GemsOps.qtyText(p.qty) +
+                            (p.qty.referencePrice?.let { "   ·   기준가 " + GemsOps.wonText(it) + " (" + GemsOps.basisText(p.qty.basis) + ")" } ?: ""),
+                        12, sub
+                    )
+                }
+                txt("예상 수량은 확정 주문량이 아닙니다 · 진입 목록 포함도 주문·체결이 아닙니다.", 11, sub)
+            }
+        }
+        val watch = data.priceWatch?.filter { it.review.symbol == id }.orEmpty()
+        val follow = data.priceFollowup?.filter { it.review.symbol == id }.orEmpty()
+        if (watch.isEmpty() && follow.isEmpty()) return
+        facts.section().apply {
+            txt("가격 판단 기록", 16, ink, true)
+            for (w in watch) {
+                txt(
+                    "보류 · " + w.review.phaseText + "   ·   " + (w.review.day ?: "날짜 미수신") +
+                        "   ·   점수 " + (w.score?.let { it.fmt(1) } ?: "--"),
+                    13, GemsD.ORANGE_TEXT, true
+                )
+                txt("하단 최댓값 " + GemsOps.wonText(w.maxLow) + "   ·   상단 최솟값 " + GemsOps.wonText(w.minHigh), 12, ink)
+                txt(if (w.inverted) "공통 가격 없음 · 구간으로 만들지 않음" else "공통 호가 한 칸 이하 · 재검토 대상", 11, sub)
+            }
+            for (f in follow) {
+                txt(
+                    "판단 " + (f.outcome ?: "결과 미수신") + "   ·   " + f.review.phaseText +
+                        "   ·   " + (f.review.day ?: "날짜 미수신"),
+                    13, ink, true
+                )
+                txt(
+                    "포착가 " + GemsOps.wonText(f.mark.price) + "   →   " +
+                        (if (f.mark.decided) "다음 종가 " + GemsOps.wonText(f.mark.laterPrice) + " (" + (f.mark.laterDay ?: "--") + ")"
+                        else "다음 거래일 종가 미확정 —"),
+                    12, ink
+                )
+                if (f.mark.decided) txt(
+                    "변화   " + (f.mark.changeKrw?.let { (if (it > 0) "+" else "") + GemsJson.group(it) + "원" } ?: "—") +
+                        "   ·   " + (f.mark.changePct?.let { (if (it > 0) "+" else "") + it.fmt(2) + "%" } ?: "—"),
+                    12, sub
+                )
+            }
+            txt("실제 체결 손익과 별개입니다 · 미확정은 — 로 둡니다.", 11, sub)
+        }
+    }
+
     private fun <T> task(fetch:()->T,draw:(T?)->Unit){
         if(stopped)return
         pool.execute{

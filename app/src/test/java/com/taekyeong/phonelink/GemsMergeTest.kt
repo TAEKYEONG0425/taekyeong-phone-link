@@ -103,6 +103,78 @@ class GemsMergeTest {
     }
 
     @Test
+    fun `판단별 가격 목록은 성과 섹션이 일부만 와도 남는다`() {
+        val previous = relay(
+            """
+            {"ok": true, "sections": {
+              "performance": {
+                "summary": {"net_realized": 12500},
+                "price_watch": [{"review_id": "${"a".repeat(64)}", "symbol": "035720", "phase": "PRE", "max_low": 52000, "min_high": 51000}],
+                "price_followup": [{"review_id": "${"a".repeat(64)}", "symbol": "035720", "phase": "PRE", "outcome": "가격 때문에 보류"}]
+              }}}
+            """
+        )
+        // 이번 응답에는 summary 만 있고 판단별 목록은 없다.
+        val next = relay(
+            """
+            {"ok": true, "sections": {"performance": {"summary": {"net_realized": 13000}}}}
+            """
+        )
+        val merged = GemsMerge.relay(previous, next)
+        val body = org.json.JSONObject(sectionOf(merged, "performance")!!)
+        assertEquals(13000L, body.getJSONObject("summary").optLong("net_realized"))
+        assertEquals(1, body.getJSONArray("price_watch").length())
+        assertEquals(1, body.getJSONArray("price_followup").length())
+        assertTrue(merged.carriedFields.contains("performance.price_watch"))
+        assertTrue(merged.carriedFields.contains("performance.price_followup"))
+        // 화면 해석기까지 이어진다.
+        val data = GemsDeskData(merged)
+        assertEquals(1, data.priceWatch!!.size)
+        assertEquals("035720", data.priceWatch!!.first().review.symbol)
+    }
+
+    @Test
+    fun `빈 판단 목록은 0건으로 둔다`() {
+        val previous = relay(
+            """
+            {"ok": true, "sections": {"performance": {"price_watch": [{"symbol": "035720", "phase": "PRE"}]}}}
+            """
+        )
+        val next = relay("""{"ok": true, "sections": {"performance": {"price_watch": []}}}""")
+        val merged = GemsMerge.relay(previous, next)
+        val body = org.json.JSONObject(sectionOf(merged, "performance")!!)
+        // [] 는 '보류 없음'이라는 서버 결과다 — 지난 목록으로 되살리지 않는다.
+        assertEquals(0, body.getJSONArray("price_watch").length())
+        assertFalse(merged.carriedFields.contains("performance.price_watch"))
+    }
+
+    @Test
+    fun `진입 목록이 null 로 와도 직전 값을 이전 수신으로 남긴다`() {
+        val previous = relay(
+            """
+            {"ok": true, "sections": {"system": {"system": {
+              "buy_progress_at": "2026-12-18T01:00:00+09:00",
+              "buy_progress": [{"review_id": "${"b".repeat(64)}", "symbol": "005930", "phase": "PRE", "entry_allowed": true}]
+            }}}}
+            """
+        )
+        val next = relay(
+            """
+            {"ok": true, "sections": {"system": {"system": {"runner": "ACTIVE", "buy_progress": null, "buy_progress_at": null}}}}
+            """
+        )
+        val merged = GemsMerge.relay(previous, next)
+        val body = org.json.JSONObject(sectionOf(merged, "system")!!).getJSONObject("system")
+        assertEquals(1, body.getJSONArray("buy_progress").length())
+        assertEquals("2026-12-18T01:00:00+09:00", body.optString("buy_progress_at"))
+        assertTrue(merged.carriedFields.contains("system.buy_progress"))
+        assertTrue(merged.carriedFields.contains("system.buy_progress_at"))
+        val data = GemsDeskData(merged)
+        assertEquals(1, data.progress.rows!!.size)
+        assertTrue(data.carriedField("system.buy_progress"))
+    }
+
+    @Test
     fun `처음 받는 스냅샷은 그대로 쓴다`() {
         val next = relay(full)
         val merged = GemsMerge.relay(null, next)

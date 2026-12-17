@@ -372,7 +372,12 @@ internal object GemsOps {
         val risk: String?,
         val planReason: String?,
         val at: String?,
-        val plan: Plan?
+        val plan: Plan?,
+        /**
+         * v4.9.2 — `chase_cap`(절대상한). 선호 구간([plan])과 **다른 값**이라 따로 둔다.
+         * 없으면 null 이고 화면은 `--` 로 둔다(구간 상단으로 대신 채우지 않는다).
+         */
+        val chaseCap: Long? = null
     )
 
     fun votes(candidate: JSONObject?): List<Vote> {
@@ -392,7 +397,8 @@ internal object GemsOps {
                     risk = textOf(row, "risk"),
                     planReason = textOf(row, "plan_reason"),
                     at = textOf(row, "receivedAt") ?: textOf(row, "at"),
-                    plan = plan(row)
+                    plan = plan(row),
+                    chaseCap = moneyOf(row, "chase_cap")
                 )
             )
         }
@@ -619,6 +625,257 @@ internal object GemsOps {
         return out
     }
 
+    // ------------------------------------------------------------ 매수 진행·가격 보류·사후 변화 (v4.9.2)
+
+    /**
+     * 한 판단의 신원 — `system.buy_progress`·`performance.price_watch`·`performance.price_followup`
+     * 세 목록의 공통 키다.
+     *
+     * 같은 종목이라도 장전(`PRE`)과 장중(`INTRADAY`)은 **다른 판단**이라 [key] 에 시간대를 넣는다.
+     * `review_id` 가 없으면 앱이 임의로 합치지 않고 날짜·시간대·종목으로만 구분한다(계약: 임의 병합 금지).
+     */
+    class Review(val reviewId: String?, val day: String?, val phase: String?, val symbol: String?) {
+        val key: String
+            get() = reviewId?.takeIf { it.isNotBlank() }
+                ?: listOf(day.orEmpty(), phase.orEmpty(), symbol.orEmpty()).joinToString("|")
+        val phaseText: String get() = phaseLabel(phase)
+        /** 화면에 적는 짧은 판단 ID — 없으면 `미수신`. */
+        val shortId: String get() = reviewId?.takeIf { it.length >= 8 }?.take(10) ?: "미수신"
+    }
+
+    private val DAY = Regex("\\d{4}-\\d{2}-\\d{2}")
+    private val CODE = Regex("[A-Z0-9]{6}")
+
+    private fun reviewOf(row: JSONObject): Review = Review(
+        reviewId = textOf(row, "review_id"),
+        day = textOf(row, "day")?.takeIf { DAY.matches(it) },
+        phase = textOf(row, "phase")?.uppercase(Locale.ROOT)?.takeIf { it == "PRE" || it == "INTRADAY" },
+        symbol = textOf(row, "symbol")?.uppercase(Locale.ROOT)?.takeIf { CODE.matches(it) }
+    )
+
+    /** 계약의 세 가지 `qty_status` — ESTIMATE 만 수량이 있고 UNKNOWN·NOT_APPLICABLE 은 null + 사유다. */
+    class Qty(
+        val status: String?,
+        val reason: String?,
+        val first: Long?,
+        val total: Long?,
+        val referencePrice: Long?,
+        val basis: String?
+    )
+
+    private fun qtyOf(row: JSONObject): Qty {
+        val status = textOf(row, "qty_status")?.uppercase(Locale.ROOT)
+        // UNKNOWN(계좌 대조·한도 미확인)·NOT_APPLICABLE(진입 대상 밖)은 수량이 '없는' 것이 맞다.
+        val counted = status != "UNKNOWN" && status != "NOT_APPLICABLE"
+        return Qty(
+            status = status,
+            reason = textOf(row, "qty_reason"),
+            first = if (counted) longOf(row, "first_qty") else null,
+            total = if (counted) longOf(row, "total_qty") else null,
+            referencePrice = moneyOf(row, "reference_price"),
+            basis = textOf(row, "price_basis")?.uppercase(Locale.ROOT)
+        )
+    }
+
+    /** `buy_progress` 한 줄 — 진입 목록에 포함돼도 주문·체결이 아니다. */
+    class Progress(
+        val review: Review,
+        val name: String?,
+        val scores: Map<String, Long?>,
+        val score: Double?,
+        val state: String?,
+        val entryAllowed: Boolean?,
+        val status: String?,
+        val buyLow: Long?,
+        val buyHigh: Long?,
+        val qty: Qty
+    )
+
+    /**
+     * `system.buy_progress` — [rows] 가 `null` 이면 **미수신**(키 없음·null, 0건과 다르다),
+     * 빈 목록이면 정상 조회 결과 0건이다.
+     */
+    class ProgressFeed(val at: String?, val rows: List<Progress>?, val skipped: Int) {
+        val received: Boolean get() = rows != null
+        val empty: Boolean get() = rows != null && rows.isEmpty()
+    }
+
+    private fun scoresOf(row: JSONObject): Map<String, Long?> {
+        val out = linkedMapOf<String, Long?>("GPT" to null, "GEMINI" to null, "TAEKONG" to null)
+        val node = objOf(row, "scores") ?: return out
+        for (key in node.keys()) {
+            val id = when (key.trim().uppercase(Locale.ROOT)) {
+                "GPT" -> "GPT"
+                "GEMINI" -> "GEMINI"
+                "TAEKONG" -> "TAEKONG"
+                else -> null
+            } ?: continue
+            out[id] = longOf(node, key)
+        }
+        return out
+    }
+
+    fun progress(system: JSONObject?): ProgressFeed {
+        if (system == null) return ProgressFeed(null, null, 0)
+        val at = textOf(system, "buy_progress_at")
+        if (!system.has("buy_progress")) return ProgressFeed(at, null, 0)
+        val node = system.opt("buy_progress")
+        if (node == null || node == JSONObject.NULL) return ProgressFeed(at, null, 0)
+        val array = node as? JSONArray ?: return ProgressFeed(at, null, 1)
+        val rows = ArrayList<Progress>()
+        var skipped = 0
+        for (row in array.objects()) {
+            val item: Progress? = runCatching {
+                val review = reviewOf(row)
+                if (review.symbol == null) return@runCatching null
+                Progress(
+                    review = review,
+                    name = textOf(row, "name"),
+                    scores = scoresOf(row),
+                    score = row.num("score"),
+                    state = textOf(row, "state"),
+                    entryAllowed = boolOf(row, "entry_allowed"),
+                    status = textOf(row, "status"),
+                    buyLow = moneyOf(row, "buy_low"),
+                    buyHigh = moneyOf(row, "buy_high"),
+                    qty = qtyOf(row)
+                )
+            }.getOrNull()
+            if (item == null) skipped++ else rows.add(item)
+        }
+        return ProgressFeed(at, rows, skipped)
+    }
+
+    /** 판단 시점 가격과 다음 거래일 종가 — 미확정이면사후 값 네 칸이 모두 null 이다. */
+    class Mark(
+        val price: Long?,
+        val laterDay: String?,
+        val laterPrice: Long?,
+        val changeKrw: Long?,
+        val changePct: Double?
+    ) {
+        val decided: Boolean get() = laterDay != null && laterPrice != null
+    }
+
+    private fun markOf(row: JSONObject): Mark {
+        val day = textOf(row, "later_day")?.takeIf { DAY.matches(it) }
+        val later = moneyOf(row, "later_price")
+        val decided = day != null && later != null
+        return Mark(
+            price = moneyOf(row, "price"),
+            laterDay = if (decided) day else null,
+            laterPrice = if (decided) later else null,
+            changeKrw = if (decided) longOf(row, "change_krw") else null,
+            changePct = if (decided) row.num("change_pct") else null
+        )
+    }
+
+    /**
+     * `performance.price_watch` 한 줄 — 점수는 통과했지만 공통 매수 구간을 만들지 못한 후보다.
+     * [inverted] 면 하단 최댓값이 상단 최솟값 이상이라 공통 가격이 없다 — **정렬해 구간으로 만들지 않는다.**
+     */
+    class Watch(
+        val review: Review,
+        val name: String?,
+        val score: Double?,
+        val maxLow: Long?,
+        val minHigh: Long?,
+        val mark: Mark
+    ) {
+        val inverted: Boolean get() = maxLow != null && minHigh != null && maxLow >= minHigh
+    }
+
+    /** `performance.price_followup` 한 줄 — 판단별 outcome 과 사후 가격 변화. */
+    class Followup(val review: Review, val name: String?, val outcome: String?, val mark: Mark)
+
+    /** 키가 없거나 `null` 이면 `null`(미수신), 배열이면 그 목록(빈 배열 = 0건). */
+    private fun arrayOf(node: JSONObject?, key: String): JSONArray? {
+        if (node == null || !node.has(key)) return null
+        val value = node.opt(key) ?: return null
+        if (value == JSONObject.NULL) return null
+        return value as? JSONArray
+    }
+
+    fun watch(performance: JSONObject?): List<Watch>? {
+        val array = arrayOf(performance, "price_watch") ?: return null
+        val out = ArrayList<Watch>()
+        for (row in array.objects()) {
+            runCatching {
+                val review = reviewOf(row)
+                if (review.symbol == null) return@runCatching
+                out.add(
+                    Watch(
+                        review = review,
+                        name = textOf(row, "name"),
+                        score = row.num("score"),
+                        maxLow = moneyOf(row, "max_low"),
+                        minHigh = moneyOf(row, "min_high"),
+                        mark = markOf(row)
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    fun followup(performance: JSONObject?): List<Followup>? {
+        val array = arrayOf(performance, "price_followup") ?: return null
+        val out = ArrayList<Followup>()
+        for (row in array.objects()) {
+            runCatching {
+                val review = reviewOf(row)
+                if (review.symbol == null) return@runCatching
+                out.add(
+                    Followup(
+                        review = review,
+                        name = textOf(row, "name"),
+                        outcome = textOf(row, "outcome"),
+                        mark = markOf(row)
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    /** 후보 한 줄의 모델별 `chase_cap`(절대상한) — 값이 있는 모델만. */
+    fun chaseCaps(candidate: JSONObject?): List<Pair<String, Long>> {
+        val models = objOf(candidate, "models") ?: return emptyList()
+        val out = ArrayList<Pair<String, Long>>()
+        for (id in listOf("GPT", "GEMINI", "TAEKONG")) {
+            val cap = longOf(objOf(models, id), "chase_cap") ?: continue
+            out.add(id to cap)
+        }
+        return out
+    }
+
+    // 화면 표기 — 없는 값은 `--`·사유이고 0 으로 채우지 않는다.
+
+    fun wonText(value: Long?): String = if (value == null) "--" else GemsJson.group(value) + "원"
+
+    fun qtyText(qty: Qty): String {
+        val reason = qty.reason?.takeIf { it.isNotBlank() }
+        return when (qty.status) {
+            "UNKNOWN" -> "수량 미확인" + (reason?.let { " · " + it } ?: " · 계좌 대조·한도 확인 전")
+            "NOT_APPLICABLE" -> "진입 대상 밖"
+            else -> {
+                if (qty.first == null && qty.total == null) {
+                    "수량 미수신" + (reason?.let { " · " + it } ?: "")
+                } else {
+                    "예상 1차 " + (qty.first?.toString() ?: "--") + "주 / 총 " +
+                        (qty.total?.toString() ?: "--") + "주" + (reason?.let { " · " + it } ?: "")
+                }
+            }
+        }
+    }
+
+    fun basisText(basis: String?): String = when (basis) {
+        "TRADE" -> "구간 내 체결가 기준"
+        "PLAN_HIGH" -> "구간 상단 기준"
+        null -> "기준가 미수신"
+        else -> basis
+    }
+
     /** 검색기 이름(`dante_256` …)을 `1호` 로 — 화면·집계가 같은 말을 쓰게. */
     fun unitLabel(raw: String?): String? {
         val value = raw?.trim() ?: return null
@@ -649,6 +906,7 @@ internal object GemsMerge {
         if (previous == null) return next
         val sections = LinkedHashMap<String, String>()
         val carried = LinkedHashSet<String>()
+        val carriedFields = LinkedHashSet<String>()
         for (name in GemsJson.RELAY_SECTIONS) {
             val incoming = next.section(name)
             val prior = previous.section(name)
@@ -659,8 +917,10 @@ internal object GemsMerge {
                 }
                 incoming == null -> Unit
                 prior == null -> sections[name] = incoming
-                name == "system" -> sections[name] = mergeSystem(prior, incoming)
+                name == "system" -> sections[name] = mergeSystem(prior, incoming, carriedFields)
                 name == "account" -> sections[name] = mergeObjectKeys(prior, incoming, ACCOUNT_KEYS)
+                // v4.9.2 — 판단별 가격 목록(price_watch·price_followup)도 부분 전송에서 지우지 않는다.
+                name == "performance" -> sections[name] = mergePerformance(prior, incoming, carriedFields)
                 else -> sections[name] = incoming
             }
         }
@@ -680,11 +940,45 @@ internal object GemsMerge {
             missing = GemsJson.RELAY_SECTIONS.filter { !sections.containsKey(it) || sections[it] == null },
             sectionAt = sectionAt,
             scores = if (next.scores.rows.isNotEmpty() || next.scores.updatedAt != null) next.scores else previous.scores,
-            carried = carried
+            carried = carried,
+            carriedFields = carriedFields
         )
     }
 
     private val ACCOUNT_KEYS = listOf("account", "orders", "fills", "positions")
+
+    /** v4.9.2 — 판단별 가격 목록은 섹션째가 아니라 칸째로 남긴다. */
+    private val PERFORMANCE_KEYS = listOf("summary", "by_day", "reviews", "price_watch", "price_followup")
+
+    /** v4.9.2 — 진입 목록·갱신 시각은 PC 가 아직 계산하지 못해 `null` 을 보내도 직전 값을 남긴다. */
+    private val PROGRESS_KEYS = listOf("buy_progress", "buy_progress_at")
+
+    /**
+     * `null` 은 '이번에는 계산 전'이라는 뜻이다 — 직전에 받은 값이 있으면 그대로 쓰고
+     * [into] 에 칸 이름을 남겨 화면이 '이전 수신'으로 구분하게 한다.
+     * 금액(`capital`)에는 쓰지 않는다: 대조 전 `null` 은 '확인 불가'라 되살리면 거짓 금액이 된다.
+     */
+    private fun carryNull(a: JSONObject, b: JSONObject, keys: List<String>, prefix: String, into: MutableSet<String>) {
+        for (key in keys) {
+            if (!b.has(key) || !b.isNull(key)) continue
+            if (!a.has(key) || a.isNull(key)) continue
+            b.put(key, a.opt(key))
+            into.add(prefix + key)
+        }
+    }
+
+    private fun mergePerformance(prior: String, next: String, carriedFields: MutableSet<String>): String = runCatching {
+        val a = JSONObject(prior)
+        val b = JSONObject(next)
+        for (key in PERFORMANCE_KEYS) {
+            val priorHas = a.has(key) && !a.isNull(key)
+            val nextHas = b.has(key) && !b.isNull(key)
+            if (nextHas || !priorHas) continue
+            b.put(key, a.opt(key))
+            carriedFields.add("performance." + key)
+        }
+        b.toString()
+    }.getOrDefault(next)
 
     private fun mergeObjectKeys(prior: String, next: String, keys: List<String>): String = runCatching {
         val a = JSONObject(prior)
@@ -701,7 +995,7 @@ internal object GemsMerge {
      * `system` 섹션 — `{system:{…}, units:[…], capital:{…}}`.
      * 안쪽 `system` 의 `funnel`·`usage`·`live_scan` 은 그 안에서 한 번 더 없는 칸을 채운다.
      */
-    private fun mergeSystem(prior: String, next: String): String = runCatching {
+    private fun mergeSystem(prior: String, next: String, carriedFields: MutableSet<String>): String = runCatching {
         val a = JSONObject(prior)
         val b = JSONObject(next)
         // 안쪽 system 객체
@@ -712,6 +1006,7 @@ internal object GemsMerge {
                 if (bCore.has(key)) continue
                 bCore.put(key, aCore.opt(key))
             }
+            carryNull(aCore, bCore, PROGRESS_KEYS, "system.", carriedFields)
             for (key in listOf("funnel", "usage", "live_scan")) {
                 val priorNode = aCore.optJSONObject(key) ?: continue
                 val nextNode = bCore.optJSONObject(key) ?: continue
