@@ -1093,6 +1093,43 @@
                     android:textIsSelectable="true"
                     android:textSize="11.5sp" />
 
+                <!-- v4.9.1: 홈 · 매매 상단 상태 영역의 실거래 켜기/끄기 스위치 (D안: 다크 네이비 / 안전 빨강) -->
+                <LinearLayout
+                    android:id="@+id/gemsLiveRow"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="14dp"
+                    android:layout_marginTop="6dp"
+                    android:layout_marginEnd="14dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:id="@+id/tvGemsLiveHint"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="실거래 스위치 · 오라클 중계"
+                        android:textColor="#8A8FA3"
+                        android:textSize="11sp" />
+
+                    <TextView
+                        android:id="@+id/btnGemsLive"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:gravity="center"
+                        android:minHeight="40dp"
+                        android:paddingStart="18dp"
+                        android:paddingEnd="18dp"
+                        android:paddingTop="8dp"
+                        android:paddingBottom="8dp"
+                        android:text="실거래 켜기"
+                        android:textColor="#FFFFFF"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
                 <!-- v4.7.1: 대분류 3탭(모니터링 / 투자 기록 / 관리) + 그 묶음의 하위 메뉴를 옆으로 넘긴다 -->
                 <LinearLayout
                     android:layout_width="match_parent"
