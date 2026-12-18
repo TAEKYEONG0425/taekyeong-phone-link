@@ -96,13 +96,9 @@ internal class GemsDeskData(private val relay:GemsJson.Relay?){
     }
     val age get()=status.str("pc_time").kst()?.let{ Duration.between(it,LocalDateTime.now(seoul)).seconds }
     val fresh get()=age?.let{it in 0..90}==true
-    val state get()=when{
-        !fresh -> "연결 확인 필요"
-        status?.optBoolean("emergency_stop")==true -> "긴급정지"
-        status?.optBoolean("live")==true -> "실거래 가동"
-        status.str("runner")=="OFF" -> "실거래 꺼짐"
-        else->status.str("runner").ifBlank{"실행 상태 미수신"}
-    }
+    var controlState: GemsRun? = null
+    val runState get() = controlState ?: GemsRun.from(status, fresh && "system" !in carried)
+    val state get() = if (!fresh) "연결 확인 필요" else "실거래 " + runState.label
     fun why():String=when{
         !fresh -> "PC 시각을 확인할 수 없거나 90초가 지났어요. 이전 자료로 주문 가능 여부를 판단할 수 없어요."
         status.str("runner")!="ACTIVE" -> "$state · 검색과 분석은 별도로 진행될 수 있어요."

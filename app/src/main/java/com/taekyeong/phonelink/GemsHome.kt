@@ -285,17 +285,14 @@ internal class GemsHome(
         val st = data.status ?: return
         val runner = st.str("runner")
         val stage = st.str("stage")
-        val live = st.optBoolean("live")
-        val emergency = st.optBoolean("emergency_stop")
         val next = data.nextStart
-        val (label, tone) = when {
-            !data.fresh -> "동기화 확인 필요" to GemsD.ORANGE_TEXT
-            emergency || runner == "FULL_STOP" -> "긴급정지" to GemsD.UP
-            runner == "STARTING" || stage.contains("시작 점검") -> "시작 점검 중" to GemsD.ORANGE_TEXT
-            live || runner == "ACTIVE" -> "실거래 가동" to GemsD.GREEN
-            runner == "OFF" -> "실거래 꺼짐" to GemsD.MID
-            next.isNotBlank() -> "시작 예약 대기" to GemsD.PURPLE
-            else -> "상태 미수신" to GemsD.SUB
+        val label = data.runState.label
+        val tone = when (data.runState) {
+            GemsRun.ACTIVE -> GemsD.GREEN
+            GemsRun.RESERVED -> GemsD.PURPLE
+            GemsRun.HALTED, GemsRun.FAILED -> GemsD.UP
+            GemsRun.OFF -> GemsD.MID
+            else -> GemsD.ORANGE_TEXT
         }
         val card = box.section()
         val head = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -304,8 +301,8 @@ internal class GemsHome(
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
         })
         head.addView(pill(label, when {
-            label == "실거래 가동" -> GemsD.GREEN_TINT
-            label == "긴급정지" -> 0xFFFFE4E8.toInt()
+            data.runState == GemsRun.ACTIVE -> GemsD.GREEN_TINT
+            data.runState in setOf(GemsRun.HALTED, GemsRun.FAILED) -> 0xFFFFE4E8.toInt()
             else -> GemsD.ORANGE_LIGHT
         }, tone))
         card.addView(head)
@@ -318,7 +315,7 @@ internal class GemsHome(
                     ?.let { left -> if (left >= 0) "   ·   남은 " + (left / 60) + "시간 " + (left % 60) + "분" else "   ·   기간 지남" } ?: ""),
             13, if (end == null) sub else ink
         )
-        card.txt("다음 시작 예약   " + (next.ifBlank { "미수신" }) + (if (next.isBlank()) "  ·  PC 가 아직 보내지 않음" else ""), 13, if (next.isBlank()) sub else ink, true)
+        card.txt("다음 시작 예약   " + (if (next.isNotBlank()) next.clockLabel() else if (st.has("next_start_at")) "없음" else "미수신"), 13, if (next.isBlank()) sub else ink, true)
         if (stage.isNotBlank()) card.txt("단계   " + stage + (if (runner.isNotBlank()) "   ·   실행기 " + runner else ""), 12, sub)
         if (st.str("blockers").isNotBlank()) card.txt("막는 사유   " + st.str("blockers"), 12, red)
         card.txt("마지막 정상 동기화   " + data.status.str("pc_time").clockLabel() +

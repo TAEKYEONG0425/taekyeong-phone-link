@@ -94,6 +94,8 @@ class GemsPanel(private val host: GemsHost) {
     }
 
     companion object {
+        // Keep a pending start across activity recreation. No token or account data.
+        private val launch = GemsLaunch()
         const val MENU_SYSTEM = "system"
         const val MENU_MARKET = "market"
         const val MENU_INTRADAY = GemsJson.INTRADAY_SECTION
@@ -620,7 +622,7 @@ class GemsPanel(private val host: GemsHost) {
             val a=lastActivity ?: return
             val container=body ?: return
             if(!container.isAttachedToWindow || a.isFinishing || a.isDestroyed)return
-            if(container.isShown && a.hasWindowFocus() && a.currentFocus !is android.widget.EditText && menu in listOf(MENU_SYSTEM,MENU_INTRADAY,MENU_CANDIDATES,MENU_ACCOUNT,MENU_CONNECTIONS) && !loading)refresh(a)
+            if(container.isShown && a.hasWindowFocus() && a.currentFocus !is android.widget.EditText && menu in listOf(MENU_SYSTEM,MENU_INTRADAY,MENU_CANDIDATES,MENU_ACCOUNT,MENU_CONNECTIONS,MENU_JOURNAL) && !loading)refresh(a)
             container.postDelayed(this,15000)
         }
     }
@@ -711,11 +713,7 @@ class GemsPanel(private val host: GemsHost) {
         card.addView(
             titleRow(
                 activity,
-                when (live) {
-                    true -> "실거래 켜짐"
-                    false -> "실거래 꺼짐"
-                    null -> "실거래 상태 미확인"
-                },
+                "실거래 " + runState(data).label,
                 when (live) {
                     true -> R.color.danger
                     false -> R.color.primary
@@ -2217,45 +2215,59 @@ class GemsPanel(private val host: GemsHost) {
     private fun currentGroup(): String =
         groups5.entries.firstOrNull { menu in it.value }?.key ?: "홈"
 
-    /** 스냅샷의 지금 live 상태 — 모르면 null(지어내지 않는다). */
-    private fun snapshotLive(data: Snapshot?): Boolean? = when {
-        data == null -> null
-        data.relay != null -> GemsControl.liveOf(data.relay)
-        else -> data.overview?.live
+    private fun runState(data: Snapshot?): GemsRun {
+        if (data == null) return GemsRun.UNKNOWN
+        val desk = deskData
+        val fresh = !data.stale && if (data.relay != null)
+            data.relay.ok && desk != null && desk.fresh && "system" !in desk.carried
+        else System.currentTimeMillis() - data.atMillis in 0L..90_000L
+        val fallback = when (data.overview?.live) {
+            true -> GemsRun.ACTIVE
+            false -> GemsRun.OFF
+            null -> GemsRun.UNKNOWN
+        }
+        val state = launch.state(desk?.status, fresh, System.currentTimeMillis(),
+            if (data.relay == null) fallback else GemsRun.UNKNOWN)
+        desk?.controlState = state
+        return state
     }
 
-    /**
-     * v4.9.1 — 홈·매매 상단 상태 영역의 실거래 스위치.
-     * 현재 `live` 상태에 따라 「실거래 끄기」(안전 빨강) 또는 「실거래 켜기」(다크 네이비)로 바뀐다.
-     * 상태를 확인하지 못했으면 누를 수 없게 둔다(지어내지 않는다).
-     */
+    // A stale running snapshot can still be stopped. It can never enable START.
+    private fun liveAction(data: Snapshot?, state: GemsRun): GemsControl.Action? =
+        if (state == GemsRun.UNKNOWN && (GemsControl.liveOf(data?.relay) == true ||
+                (data?.relay == null && data?.overview?.live == true))) GemsControl.Action.STOP
+        else state.action
+
     private fun updateLiveControl(activity: Activity, data: Snapshot? = snapshot) {
         val row = liveRow ?: return
         val button = liveButton ?: return
         val group = currentGroup()
         val show = (group == "홈" && menu != MENU_MARKET) || group == "매매"
         row.visibility = if (show) View.VISIBLE else View.GONE
+        val state = runState(data)
         if (!show) return
-        val live = snapshotLive(data)
-        val action = if (live == true) GemsControl.Action.STOP else GemsControl.Action.START
-        if (live == null) {
-            button.isEnabled = false
-            button.alpha = 0.7f
-            button.text = "실거래 상태 확인 중"
-            button.background = GradientDrawable().apply {
-                cornerRadius = dp(activity, 20).toFloat()
-                setColor(GemsD.SUB)
-            }
-            button.setTextColor(0xFFFFFFFF.toInt())
-            return
+        val action = liveAction(data, state)
+        val hint = row.findViewById<TextView>(R.id.tvGemsLiveHint)
+        hint?.text = when (state) {
+            GemsRun.RESERVED -> "예약 대기 · " + deskData?.nextStart.orEmpty().clockLabel()
+            GemsRun.STARTING -> "시작 중 · PC 점검 중"
+            GemsRun.FAILED -> "시작 실패 · 운영 상태 확인"
+            else -> "실거래 " + state.label
         }
-        button.isEnabled = !controlBusy
-        button.alpha = if (controlBusy) 0.65f else 1f
+        hint?.setTextColor(when (state) {
+            GemsRun.ACTIVE -> GemsD.GREEN
+            GemsRun.FAILED, GemsRun.HALTED -> GemsD.UP
+            GemsRun.STARTING, GemsRun.UNKNOWN -> GemsD.ORANGE_TEXT
+            else -> GemsD.SUB
+        })
+        button.isEnabled = !controlBusy && action != null
+        button.alpha = if (button.isEnabled) 1f else 0.65f
         button.text = when {
             controlBusy && action == GemsControl.Action.STOP -> "끄는 중…"
-            controlBusy -> "켜는 중…"
+            controlBusy || state == GemsRun.STARTING -> "시작 중…"
             action == GemsControl.Action.STOP -> "실거래 끄기"
-            else -> "실거래 켜기"
+            action == GemsControl.Action.START -> "실거래 켜기"
+            else -> state.label
         }
         button.background = GradientDrawable().apply {
             cornerRadius = dp(activity, 20).toFloat()
@@ -2268,8 +2280,7 @@ class GemsPanel(private val host: GemsHost) {
     private fun onLiveButtonClick(activity: Activity) {
         if (controlBusy) return
         val ctx = activity.applicationContext
-        val live = snapshotLive(snapshot) ?: return
-        val action = if (live) GemsControl.Action.STOP else GemsControl.Action.START
+        val action = liveAction(snapshot, runState(snapshot)) ?: return
         val saved = Prefs.gemsControlToken(ctx)
         val token = GemsControl.controlToken(
             saved, Prefs.gemsRelayToken(ctx), Prefs.gemsSingleReviewToken(ctx), Prefs.gemsToken(ctx)
@@ -2312,9 +2323,10 @@ class GemsPanel(private val host: GemsHost) {
 
     /** 확인 다이얼로그 뒤 실제 POST — 응답을 사람 말로 보여 주고 성공하면 스냅샷을 다시 읽는다. */
     private fun sendLiveControl(activity: Activity, action: GemsControl.Action, token: String) {
-        if (controlBusy) return
+        if (controlBusy || liveAction(snapshot, runState(snapshot)) != action) return
         controlBusy = true
-        updateLiveControl(activity)
+        if (action == GemsControl.Action.START) launch.sent(System.currentTimeMillis())
+        render(activity)
         val ctx = activity.applicationContext
         val base = GemsRelay.base(ctx)
         try {
@@ -2322,8 +2334,9 @@ class GemsPanel(private val host: GemsHost) {
                 val outcome = GemsControl.send(base, token, action)
                 onUi(activity, "실거래 제어") {
                     controlBusy = false
-                    updateLiveControl(activity)
-                    if (outcome.ok) {
+                    if (action == GemsControl.Action.START) launch.response(outcome)
+                    render(activity)
+                    if (outcome.ok || outcome.pending || outcome.uncertain) {
                         host.gemsToast(outcome.message)
                         refreshAfterControl(activity)
                     } else {
@@ -2337,7 +2350,8 @@ class GemsPanel(private val host: GemsHost) {
             }
         } catch (t: Throwable) {
             controlBusy = false
-            updateLiveControl(activity)
+            if (action == GemsControl.Action.START) launch.failed()
+            render(activity)
             CrashCatcher.note(ctx, "실거래 제어 시작", t)
             host.gemsToast("실거래 요청을 시작하지 못했습니다")
         }
@@ -2416,7 +2430,7 @@ class GemsPanel(private val host: GemsHost) {
      */
     private fun statusText(data: Snapshot): String {
         if(data.relay?.ok==true){
-            val desk=GemsDeskData(data.relay)
+            val desk=deskData ?: GemsDeskData(data.relay)
             val carried = data.relay.carried.isNotEmpty()
             return desk.state+"   ·   PC "+desk.status.str("pc_time").clockLabel()+
                 (if(data.stale) "   ·   이전 수신" else if(carried) "   ·   일부 이전 수신" else "")
@@ -2428,11 +2442,7 @@ class GemsPanel(private val host: GemsHost) {
         val label = if (connected) "연결됨" else "확인 필요"
         val latest = data.relay?.updatedAt?.let { GemsJson.clock(it) }
             ?: GemsJson.clock(java.time.Instant.ofEpochMilli(data.atMillis).toString())
-        val live = when (data.overview?.live) {
-            true -> "실거래 켜짐"
-            false -> "실거래 꺼짐"
-            null -> "실거래 --"
-        }
+        val live = "실거래 " + runState(data).label
         return listOf(dot + " " + label, "최신 " + (latest ?: "--"), live).joinToString(" · ")
     }
 
