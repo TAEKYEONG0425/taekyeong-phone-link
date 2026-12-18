@@ -52,8 +52,12 @@ object GemsControl {
         val live: Boolean?,
         val serverCode: String?,
         val serverError: String?,
-        val message: String
-    )
+        val message: String,
+        val pending: Boolean = false
+    ) {
+        val uncertain get() = serverCode in setOf("PC_RESULT_UNKNOWN", "TIMEOUT", "gems_upstream_timeout") ||
+            http == 504 || (http == 502 && serverCode != "gems_upstream_auth")
+    }
 
     /** 요청 주소 — 오라클 중계 주소 + `/api/gems/control`. 주소가 형식에 맞지 않으면 null. */
     fun controlUrl(base: String, fallback: String = GemsJson.GEMS_RELAY_DEFAULT): String? {
@@ -111,12 +115,13 @@ object GemsControl {
     /** 성공 응답을 사람 말로. 응답의 `live` 가 요청과 어긋나면 지어내지 않고 다시 확인하라고 말한다. */
     fun successMessage(action: Action, live: Boolean?): String = when (action) {
         Action.START -> when (live) {
-            false -> "요청은 전달됐지만 실거래가 아직 꺼져 있습니다 · 상태를 다시 확인합니다"
-            else -> "실거래를 켰습니다"
+            true -> "실거래 가동 중"
+            else -> "시작 요청 접수 · PC 가동 확인 중"
         }
         Action.STOP -> when (live) {
             true -> "요청은 전달됐지만 실거래가 아직 켜져 있습니다 · 상태를 다시 확인합니다"
-            else -> "실거래를 껐습니다"
+            false -> "실거래를 껐습니다"
+            null -> "정지 요청 접수 · PC 종료 확인 중"
         }
     }
 
@@ -125,8 +130,11 @@ object GemsControl {
         val detail = serverError?.trim()?.takeIf { it.isNotEmpty() }
         val base = when (code) {
             400 -> when (serverCode) {
+                "START_PENDING" -> "이미 시작 점검 중이거나 예약이 있습니다"
+                "START_FAILED" -> "PC 실행기 시작 실패 · 운영 설정과 차단 사유를 확인하세요"
                 "gems_action_invalid" -> "요청한 동작이 올바르지 않습니다"
-                else -> "요청 형식이 올바르지 않습니다"
+                else -> if (serverCode?.matches(Regex("[A-Z][A-Z0-9_]{1,50}")) == true)
+                    "PC가 요청을 거절했습니다 · $serverCode" else "요청 형식이 올바르지 않습니다"
             }
             401 -> "제어 토큰이 올바르지 않습니다 · 설정에서 GEMS_CONTROL_TOKEN(실거래 제어 전용)을 확인하세요"
             403 -> "이 토큰으로는 실거래를 켜고 끌 수 없습니다 · 전용 제어 토큰을 확인하세요"
@@ -153,8 +161,27 @@ object GemsControl {
         return base + " (서버: " + detail + ")"
     }
 
-    private fun errorMessage(code: Int, json: JSONObject?): String =
-        errorMessage(code, json?.optString("code")?.takeIf { it.isNotBlank() }, json?.optString("error")?.takeIf { it.isNotBlank() })
+    internal fun decode(action: Action, code: Int, json: JSONObject?): Outcome {
+        val serverCode = json.str("code").ifBlank { null }
+        val detail = json.str("error").ifBlank { null }
+        val status = json.str("status")
+        val ok = code in 200..299 && json?.opt("ok") != false
+        val pending = action == Action.START && ((code == 400 || code == 409) && serverCode == "START_PENDING" ||
+            ok && (json?.optBoolean("pending") == true || status == "STARTING"))
+        val live = when {
+            pending -> null
+            ok && status == "ACTIVE" && json?.opt("active") == true -> true
+            ok && status == "OFF" -> false
+            else -> json.str("live").lowercase().toBooleanStrictOrNull()
+        }
+        val message = when {
+            pending && !ok -> "이미 시작 점검 중이거나 예약이 있습니다 · PC 상태를 확인합니다"
+            ok -> successMessage(action, live)
+            code in 200..299 -> "PC가 요청을 거절했습니다"
+            else -> errorMessage(code, serverCode, detail)
+        }
+        return Outcome(ok, code, live, serverCode, detail, message, pending)
+    }
 
     /**
      * `POST /api/gems/control` 한 번. 절대 여기 밖에서 임의 동작을 넘기지 못한다([Action]).
@@ -188,28 +215,7 @@ object GemsControl {
             val stream = if (code in 200..299) connection.inputStream else connection.errorStream
             val text = stream?.let { read(it) } ?: ""
             val json = runCatching { JSONObject(text) }.getOrNull()
-            val serverCode = json?.optString("code")?.takeIf { it.isNotBlank() }
-            val serverError = json?.optString("error")?.takeIf { it.isNotBlank() }
-            val live = when (val value = json?.opt("live")) {
-                is Boolean -> value
-                is String -> when (value.trim().lowercase()) {
-                    "true" -> true
-                    "false" -> false
-                    else -> null
-                }
-                else -> null
-            }
-            val serverOk = json?.opt("ok") != false
-            return if (code in 200..299 && serverOk) {
-                Outcome(true, code, live, serverCode, serverError, successMessage(action, live))
-            } else {
-                val effective = if (code in 200..299) 502 else code
-                Outcome(
-                    false, code, live, serverCode, serverError,
-                    if (code in 200..299) "서버가 처리 실패를 알렸습니다" + (serverError?.let { " · $it" } ?: "")
-                    else errorMessage(effective, serverCode, serverError)
-                )
-            }
+            return decode(action, code, json)
         } catch (e: UnknownHostException) {
             return Outcome(false, 0, null, "UNKNOWN_HOST", null, "중계 주소를 찾지 못했습니다 · 주소와 인터넷 연결을 확인하세요")
         } catch (e: ConnectException) {

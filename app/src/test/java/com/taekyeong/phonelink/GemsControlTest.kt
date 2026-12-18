@@ -68,7 +68,7 @@ class GemsControlTest {
         assertEquals("application/json", headers["Content-Type"])
         assertEquals("application/json", headers["Accept"])
         assertEquals(LinkongVersion.UA, headers["User-Agent"])
-        assertTrue(LinkongVersion.UA.startsWith("Linkong/4.9.2"))
+        assertTrue(LinkongVersion.UA.startsWith("Linkong/" + LinkongVersion.NAME))
         // 토큰은 Authorization 헤더에만 들어간다.
         assertEquals(1, headers.values.count { it.contains(control) })
         assertFalse(headers.toString().contains(read))
@@ -103,11 +103,11 @@ class GemsControlTest {
 
     @Test
     fun `성공 문구는 요청과 응답의 live 를 함께 본다`() {
-        assertEquals("실거래를 켰습니다", GemsControl.successMessage(GemsControl.Action.START, true))
-        assertEquals("실거래를 켰습니다", GemsControl.successMessage(GemsControl.Action.START, null))
-        assertTrue(GemsControl.successMessage(GemsControl.Action.START, false).contains("아직 꺼져"))
+        assertEquals("실거래 가동 중", GemsControl.successMessage(GemsControl.Action.START, true))
+        assertTrue(GemsControl.successMessage(GemsControl.Action.START, null).contains("가동 확인 중"))
+        assertTrue(GemsControl.successMessage(GemsControl.Action.START, false).contains("가동 확인 중"))
         assertEquals("실거래를 껐습니다", GemsControl.successMessage(GemsControl.Action.STOP, false))
-        assertEquals("실거래를 껐습니다", GemsControl.successMessage(GemsControl.Action.STOP, null))
+        assertTrue(GemsControl.successMessage(GemsControl.Action.STOP, null).contains("종료 확인 중"))
         assertTrue(GemsControl.successMessage(GemsControl.Action.STOP, true).contains("아직 켜져"))
     }
 
