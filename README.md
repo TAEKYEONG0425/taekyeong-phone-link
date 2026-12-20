@@ -42,6 +42,17 @@ AI는 **Gemini API 직결**(`generativelanguage.googleapis.com`)로 동작하며
 - 시스템 프롬프트: `app/src/main/assets/ai_guide.txt`
 - **GEMS 검색 이력 (v4.8.1)**: `searchers.closing_scan`(종가 검색 **전체** 결과·검색기별 중복·제외 사유·최종 압축 후보) · `search_history.session`(장중 누적 포착·최초/최근 시각·가격·6호 뉴스·AI 판단 이력) · `system.system.live_scan`(지금 장중 포착, `ttl`·`authority`) · `system.system.funnel`(전체 포착 ↔ 유료 AI 분석 대상)을 화면에 붙였다. 큰 목록은 `zlib+base64` 를 앱에서 풀고 `bytes` 길이를 검증하며, 검색기·중복 수·종목·날짜로 조회한다. 날짜별 이력은 오라클 `GET /api/gems/scan-days`·`scan-log/{day}` 를 먼저, PC 사설 `GET /api/v1/swing/scan-log/{day}/{group}` 을 다음으로 부른다. 이력 화면에는 주문·취소·검토 제출 버튼이 없다
 
+## v4.9.4 변경 (versionCode 51) — GEMS 원격 연결 상태 · 실거래 8상태 · 제어 안전장치
+
+`GET /api/gems/snapshot`·`POST /api/gems/control` 계약은 그대로 두고, GEMS 탭 맨 위에 원격 상태를 요약하고 연결 장애 때의 표시·버튼 판정을 보강한 빌드입니다. 실거래 켜기·끄기는 여전히 사용자가 확인 다이얼로그를 거쳐 누를 때만 전용 토큰(`GEMS_CONTROL_TOKEN`)으로 보냅니다.
+
+- **원격 상태 요약 카드 (`GemsHome.remoteSummary`)**: GEMS 탭 맨 위에서 실거래 상태 · 다음 자동 시작 날짜와 시각 · PC 연결 상태(오라클·PC 자료) · 원격 제어 가능 여부 · 마지막 자료 갱신 시각 · 매수 차단 사유를 한눈에 봅니다. 설정의 「연결 상태」에도 자료 조회 연결과 실거래 제어 연결을 나눠 원인·마지막 정상 시각·인증 상태를 적습니다.
+- **실거래 8상태 구분**: 꺼짐 · 예약 대기 · 시작 중 · 가동 중 · 시작 실패 · 정지 중 · 긴급정지 · 연결 끊김 및 상태 확인 필요. PC 가 `runner=OFF`, `live=false`, `start_pending=false`, `next_start_at=2026-12-21T08:00:00+09:00` 을 보내면 **`12월 21일 월요일 08시 자동 시작 예약 대기`** 로 그대로 표시합니다(`GemsStatus.reservedLabel`).
+- **자료 조회 연결과 제어 연결 분리 (`GemsLink`)**: 오라클 연결 · PC 자료(스냅샷 업로드) 신선도 · 집 PC 원격 제어 게이트웨이 연결 · 제어 인증을 따로 계산합니다. 현재 중계 응답에 게이트웨이 상태 전용 필드가 없으면 `미확인`으로 두고, 중계가 `meta.gateway`(또는 `gateway`·`meta.pc_gateway`)를 보내면 그 값(`reachable`/`status`, `auth_ok`/`auth`, `error`/`code`, `checkedAt`, `lastOkAt`)을 읽습니다. **PC 연결이 끊겼다고 실거래를 꺼짐으로 표시하지 않습니다.**
+- **제어 버튼 안전장치**: 예약 대기·시작 중에는 중복 켜기를 막고(버튼 잠금), 가동 중에는 끄기, 시작 실패는 `stage`·`alerts`·`blockers`의 구체 사유를 표시합니다. 연결 장애(오라클 또는 게이트웨이 끊김) 동안에는 상태 조회만 15초 자동 재시도하고 켜기·끄기 요청은 자동으로 다시 보내지 않습니다. 연결이 복구되면 실제 PC 상태를 다시 읽어 화면을 갱신합니다.
+- **원격 제어 인증 상태**: 전용 제어 토큰이 없거나 조회·분석 토큰과 같은지, 마지막 실제 제어 응답이 인증 거절(401/403·`gems_upstream_auth` 등)이었는지 보여 줍니다 — 토큰 값은 저장·로그에 남기지 않습니다.
+- **버전·UA**: `versionName 4.9.4` / `versionCode 51`, `User-Agent` 도 `Linkong/4.9.4 (Android)`
+
 ## v4.9.2 변경 (versionCode 49) — 매수 진행·가격 보류·판단별 사후 변화
 
 `gems-quant` `pc/entry-repair-20261217`(`operator_console/relay.py` `entry_fields()`)가 중계에 더한 칸을 GEMS 탭에 붙였다.

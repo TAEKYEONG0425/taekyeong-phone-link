@@ -941,7 +941,9 @@ internal object GemsMerge {
             sectionAt = sectionAt,
             scores = if (next.scores.rows.isNotEmpty() || next.scores.updatedAt != null) next.scores else previous.scores,
             carried = carried,
-            carriedFields = carriedFields
+            carriedFields = carriedFields,
+            // v4.9.4 — 게이트웨이 연결 상태는 지금 응답의 스냅샷 값만 쓴다(오래된 연결 상태를 이어 붙이지 않는다).
+            gateway = next.gateway
         )
     }
 

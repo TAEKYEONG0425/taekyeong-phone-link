@@ -280,13 +280,85 @@ internal class GemsHome(
     private fun fmtWon(value: Long): String = GemsJson.group(value) + "원"
     private fun signedWon(value: Long): String = (if (value > 0) "+" else "") + GemsJson.group(value) + "원"
 
+    /**
+     * v4.9.4 — GEMS 탭 맨 위 원격 상태 요약.
+     * 실거래 상태 · 다음 자동 시작 날짜·시각 · PC 연결 상태 · 원격 제어 가능 여부 ·
+     * 마지막 자료 갱신 시각 · 매수 차단 사유를 한 카드에 모은다.
+     */
+    fun remoteSummary() {
+        val st = data.status
+        val link = data.link
+        val run = data.runState
+        val card = box.section()
+        val head = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        head.addView(TextView(a).apply {
+            text = "원격 상태"; textSize = 15f; setTextColor(ink); setTypeface(typeface, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        })
+        head.addView(pill(GemsStatus.stateLabel(run, link), when (run) {
+            GemsRun.ACTIVE -> GemsD.GREEN_TINT
+            GemsRun.RESERVED -> GemsD.PURPLE_LIGHT
+            GemsRun.HALTED, GemsRun.FAILED -> 0xFFFFE4E8.toInt()
+            GemsRun.UNKNOWN -> GemsD.ORANGE_LIGHT
+            else -> GemsD.TRACK
+        }, when (run) {
+            GemsRun.ACTIVE -> GemsD.GREEN
+            GemsRun.RESERVED -> GemsD.PURPLE
+            GemsRun.HALTED, GemsRun.FAILED -> GemsD.UP
+            GemsRun.UNKNOWN -> GemsD.ORANGE_TEXT
+            else -> GemsD.MID
+        }))
+        card.addView(head)
+        val reserved = GemsStatus.reservedLabel(st)
+        if (run == GemsRun.RESERVED && reserved != null) {
+            card.txt(reserved, 14, GemsD.PURPLE, true)
+        } else {
+            card.txt("다음 자동 시작   " + GemsStatus.nextStartText(st), 12,
+                if (GemsStatus.nextStart(st) == null) sub else ink, true)
+        }
+        val dataLine = when {
+            link.oracleDown -> "오라클 연결 끊김" + (link.oracle.cause?.let { " · $it" } ?: "")
+            link.data.conn == GemsLink.Conn.DISCONNECTED ->
+                "PC 자료 연결 끊김" + (link.data.cause?.let { " · $it" } ?: "")
+            link.data.conn == GemsLink.Conn.CONNECTED -> "PC 자료 정상 수신"
+            else -> "미확인"
+        }
+        card.txt("PC 연결 상태   " + dataLine, 12,
+            if (link.oracleDown || link.data.conn == GemsLink.Conn.DISCONNECTED) GemsD.ORANGE_TEXT else ink)
+        card.txt(
+            "   PC 자료 " + (link.lastPcAt?.clockLabel() ?: "미수신") +
+                "   ·   오라클 수신 " + (link.lastRelayAt?.clockLabel() ?: "미수신"),
+            11, sub
+        )
+        card.txt(
+            "   마지막 정상 연결 " + (link.oracle.lastOkAt?.clockLabel() ?: "--") +
+                "   ·   앱 확인 " + (link.lastReadOkAt?.clockLabel() ?: "--"),
+            11, sub
+        )
+        card.txt(
+            "원격 제어 게이트웨이   " + link.gateway.label + (link.gateway.cause?.let { " · $it" } ?: ""),
+            12,
+            when (link.gateway.conn) {
+                GemsLink.Conn.CONNECTED -> GemsD.GREEN
+                GemsLink.Conn.DISCONNECTED -> GemsD.UP
+                GemsLink.Conn.UNKNOWN -> sub
+            }
+        )
+        link.gateway.lastOkAt?.let { card.txt("   게이트웨이 마지막 정상 " + (it.clockLabel() ?: it), 11, sub) }
+        card.txt("원격 제어 가능 여부   " + GemsStatus.controlAvailability(run, link), 12,
+            if (GemsStatus.action(run, link) != null) ink else sub, true)
+        card.txt("   인증   " + link.auth.label + (link.authCause?.let { " · $it" } ?: ""), 11, sub)
+        val block = GemsStatus.buyBlockReason(st, run, data.fresh, link)
+        card.txt("매수 차단 사유   " + block, 12,
+            if (st.str("blockers").isNotBlank() || run == GemsRun.HALTED) red else sub)
+    }
+
     /** 실거래 가동·꺼짐·시작 점검·긴급정지와 거래소·운영 시간·승인 기간·다음 예약. */
     fun opsState() {
         val st = data.status ?: return
         val runner = st.str("runner")
         val stage = st.str("stage")
-        val next = data.nextStart
-        val label = data.runState.label
+        val label = GemsStatus.stateLabel(data.runState, data.link)
         val tone = when (data.runState) {
             GemsRun.ACTIVE -> GemsD.GREEN
             GemsRun.RESERVED -> GemsD.PURPLE
@@ -315,7 +387,16 @@ internal class GemsHome(
                     ?.let { left -> if (left >= 0) "   ·   남은 " + (left / 60) + "시간 " + (left % 60) + "분" else "   ·   기간 지남" } ?: ""),
             13, if (end == null) sub else ink
         )
-        card.txt("다음 시작 예약   " + (if (next.isNotBlank()) next.clockLabel() else if (st.has("next_start_at")) "없음" else "미수신"), 13, if (next.isBlank()) sub else ink, true)
+        val reserved = GemsStatus.reservedLabel(st)
+        if (data.runState == GemsRun.RESERVED && reserved != null) {
+            card.txt(reserved, 14, GemsD.PURPLE, true)
+        } else {
+            card.txt("다음 시작 예약   " + GemsStatus.nextStartText(st), 13,
+                if (GemsStatus.nextStart(st) == null) sub else ink, true)
+        }
+        if (data.runState == GemsRun.FAILED) {
+            GemsStatus.failureReason(st, data.alerts)?.let { card.txt("실패 사유   " + it, 12, red, true) }
+        }
         if (stage.isNotBlank()) card.txt("단계   " + stage + (if (runner.isNotBlank()) "   ·   실행기 " + runner else ""), 12, sub)
         if (st.str("blockers").isNotBlank()) card.txt("막는 사유   " + st.str("blockers"), 12, red)
         card.txt("마지막 정상 동기화   " + data.status.str("pc_time").clockLabel() +
