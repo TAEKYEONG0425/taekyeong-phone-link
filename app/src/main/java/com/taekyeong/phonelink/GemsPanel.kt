@@ -84,7 +84,13 @@ class GemsPanel(private val host: GemsHost) {
         val accountAlias: String? = null,
         val reconciled: String? = null,
         /** v4.9.0 — 이번에 중계를 읽지 못해 **직전에 받은 자료**를 그대로 보여 주는 화면인가. */
-        val stale: Boolean = false
+        val stale: Boolean = false,
+        /** v4.9.4 — 이번 조회가 성공했는가. 실패 사유와 마지막 정상 읽은 시각을 함께 남긴다. */
+        val fetchOk: Boolean = true,
+        val fetchError: String? = null,
+        val lastOkMillis: Long? = null,
+        /** v4.9.4 — 자료 조회 연결과 실거래 제어 연결을 따로 담은 원격 연결 상태. */
+        val link: GemsLink.Info = GemsLink.Info.UNKNOWN
     ) {
         fun missing(section: String): Boolean = relay?.missing?.contains(section) ?: false
 
@@ -245,7 +251,7 @@ class GemsPanel(private val host: GemsHost) {
                 }
                 // 무거운 데스크 자료(압축 해제·2,800행 JSON)는 **백그라운드에서** 미리 만든다.
                 val deskNext = try {
-                    next.relay?.let { GemsDeskData(it).also { d -> d.warm() } }
+                    next.relay?.let { GemsDeskData(it, next.link).also { d -> d.warm() } }
                 } catch (t: Throwable) {
                     CrashCatcher.note(ctx, "GEMS 데스크 준비", t)
                     null
@@ -285,13 +291,20 @@ class GemsPanel(private val host: GemsHost) {
         val errors = ArrayList<String>()
         val previous = snapshot?.relay ?: GemsRelay.cached(ctx)
         val res = GemsRelay.fetch(ctx)
+        val now = System.currentTimeMillis()
+        val priorOk = snapshot?.lastOkMillis ?: Prefs.gemsLastOkAt(ctx).takeIf { it > 0L }
+        val lastOk = if (res.ok) now else priorOk
         if (!res.ok) errors.add(res.error ?: "오라클 중계를 읽지 못했습니다")
         val incoming = res.relay
         if (incoming == null) {
             // 응답이 JSON 이 아예 아님 — 지난 값을 그대로 쓴다.
-            if (previous == null) return empty(ctx, errors.firstOrNull() ?: "중계를 읽지 못했습니다")
+            if (previous == null) {
+                val reason = errors.firstOrNull() ?: "중계를 읽지 못했습니다"
+                return empty(ctx, reason, fetchOk = false, fetchError = res.error ?: reason, lastOkMillis = lastOk)
+            }
             errors.add("마지막으로 받은 자료를 보여 줍니다 · 값이 오래되었을 수 있습니다")
-            return snapshotOf(previous, errors, stale = true)
+            return snapshotOf(ctx, previous, errors, stale = true, fetchOk = false,
+                fetchError = res.error, lastOkMillis = lastOk)
         }
         val relay = GemsMerge.relay(previous, incoming)
         if (relay.carried.isNotEmpty()) {
@@ -300,15 +313,28 @@ class GemsPanel(private val host: GemsHost) {
                     relay.carried.joinToString(", ") { labelOf(it) }
             )
         }
-        GemsRelay.store(ctx, relay)
+        if (res.ok) {
+            GemsRelay.store(ctx, relay)
+            Prefs.setGemsLastOkAt(ctx, now)
+        }
         if (relay.missing.isNotEmpty()) {
             errors.add("아직 오지 않은 메뉴: " + relay.missing.joinToString(", ") { labelOf(it) })
         }
-        return snapshotOf(relay, errors, stale = false)
+        return snapshotOf(ctx, relay, errors, stale = !res.ok, fetchOk = res.ok,
+            fetchError = res.error, lastOkMillis = lastOk)
     }
 
-    private fun snapshotOf(relay: GemsJson.Relay, errors: List<String>, stale: Boolean): Snapshot {
+    private fun snapshotOf(
+        ctx: Context,
+        relay: GemsJson.Relay,
+        errors: List<String>,
+        stale: Boolean,
+        fetchOk: Boolean = true,
+        fetchError: String? = null,
+        lastOkMillis: Long? = null
+    ): Snapshot {
         val reading = GemsJson.read(relay)
+        val lastOk = lastOkMillis ?: Prefs.gemsLastOkAt(ctx).takeIf { it > 0L }
         return Snapshot(
             source = GemsJson.SOURCE_RELAY,
             relay = relay,
@@ -336,7 +362,57 @@ class GemsPanel(private val host: GemsHost) {
             atMillis = System.currentTimeMillis(),
             accountAlias = reading.accountAlias,
             reconciled = reading.reconciled,
-            stale = stale
+            stale = stale,
+            fetchOk = fetchOk,
+            fetchError = fetchError,
+            lastOkMillis = lastOk,
+            link = linkOf(ctx, GemsJson.SOURCE_RELAY, relay, fetchOk, fetchError, lastOk, freshOverride = null)
+        )
+    }
+
+    /**
+     * v4.9.4 — 원격 연결 상태 묶음.
+     * 자료 조회(오라클 · PC 스냅샷)와 실거래 제어(집 PC 원격 제어 게이트웨이 · 제어 토큰)를 따로 계산한다.
+     */
+    private fun linkOf(
+        ctx: Context,
+        source: String,
+        relay: GemsJson.Relay?,
+        fetchOk: Boolean?,
+        fetchError: String?,
+        lastOkMillis: Long?,
+        freshOverride: Boolean?
+    ): GemsLink.Info {
+        val st = GemsJson.sectionObject(relay?.section("system"), "system")
+        val pcAt = st?.str("pc_time")?.takeIf { it.isNotBlank() }
+        val age = pcAt?.kst()?.let { java.time.Duration.between(it, java.time.LocalDateTime.now(seoul)).seconds }
+        val fresh = freshOverride
+            ?: (relay?.ok == true && !relay.carriedSection("system") && age?.let { it in 0..90L } == true)
+        val lastControl = GemsLink.logOf(Prefs.gemsLastControl(ctx))
+        val (auth, authCause) = GemsLink.auth(
+            Prefs.gemsControlToken(ctx), Prefs.gemsRelayToken(ctx),
+            Prefs.gemsSingleReviewToken(ctx), Prefs.gemsToken(ctx), lastControl
+        )
+        val nowIso = java.time.Instant.now().toString()
+        val lastOkIso = lastOkMillis?.let { java.time.Instant.ofEpochMilli(it).toString() }
+        val connected = GemsLink.oracle(fetchOk, fetchError, nowIso, lastOkIso)
+        val data = if (source == GemsJson.SOURCE_GATEWAY) {
+            if (fetchOk == true) GemsLink.Endpoint(GemsLink.Conn.CONNECTED, null, nowIso, nowIso)
+            else connected
+        } else {
+            GemsLink.data(fresh, pcAt, age)
+        }
+        return GemsLink.Info(
+            source = source,
+            oracle = connected,
+            data = data,
+            gateway = GemsLink.gateway(relay, fetchOk == true && relay != null),
+            auth = auth,
+            authCause = authCause,
+            lastPcAt = if (source == GemsJson.SOURCE_GATEWAY) nowIso.takeIf { fetchOk == true } else pcAt,
+            lastRelayAt = relay?.updatedAt,
+            lastReadOkAt = lastOkIso,
+            lastControl = lastControl
         )
     }
 
@@ -369,6 +445,9 @@ class GemsPanel(private val host: GemsHost) {
         val stopRes = GemsApi.get(ctx, GemsApi.STOP)
         val stop = if (stopRes.ok) GemsJson.stop(stopRes.body) else GemsJson.stopError(stopRes.error)
 
+        val ok = errors.isEmpty()
+        val now = System.currentTimeMillis()
+        val lastOk = if (ok) now else (snapshot?.lastOkMillis ?: Prefs.gemsLastOkAt(ctx).takeIf { it > 0L })
         return Snapshot(
             source = GemsJson.SOURCE_GATEWAY,
             relay = null,
@@ -393,11 +472,21 @@ class GemsPanel(private val host: GemsHost) {
             intraday = null,
             scores = null,
             errors = errors,
-            atMillis = System.currentTimeMillis()
+            atMillis = now,
+            fetchOk = ok,
+            fetchError = errors.firstOrNull(),
+            lastOkMillis = lastOk,
+            link = linkOf(ctx, GemsJson.SOURCE_GATEWAY, null, ok, errors.firstOrNull(), lastOk, freshOverride = ok)
         )
     }
 
-    private fun empty(ctx: Context, reason: String): Snapshot = Snapshot(
+    private fun empty(
+        ctx: Context,
+        reason: String,
+        fetchOk: Boolean = false,
+        fetchError: String? = reason,
+        lastOkMillis: Long? = null
+    ): Snapshot = Snapshot(
         source = GemsJson.sourceOf(Prefs.gemsSource(ctx)),
         relay = null,
         funding = null,
@@ -421,7 +510,11 @@ class GemsPanel(private val host: GemsHost) {
         intraday = null,
         scores = null,
         errors = listOf(reason),
-        atMillis = System.currentTimeMillis()
+        atMillis = System.currentTimeMillis(),
+        fetchOk = fetchOk,
+        fetchError = fetchError,
+        lastOkMillis = lastOkMillis,
+        link = linkOf(ctx, GemsJson.sourceOf(Prefs.gemsSource(ctx)), null, fetchOk, fetchError, lastOkMillis, freshOverride = false)
     )
 
     // ------------------------------------------------------------ 그리기
@@ -447,7 +540,7 @@ class GemsPanel(private val host: GemsHost) {
         guard(activity, "GEMS 메뉴") { renderNav(activity) }
         guard(activity, "실거래 스위치") { updateLiveControl(activity) }
         markets.detach()
-        val desk=deskData ?: GemsDeskData(snapshot?.relay)
+        val desk=deskData ?: GemsDeskData(snapshot?.relay, snapshot?.link ?: GemsLink.Info.UNKNOWN)
         val workspace=GemsHome(activity,box,desk,{menu=it;render(activity)}){render(activity)}
         val scan=GemsScanUi(activity,box,desk,scanState){render(activity)}
         // v4.8.4 — 홈에서는 「시장 한눈에」를 맨 위에 둔다. 시세가 늦게 와도 이 카드만 다시 그리고
@@ -463,6 +556,8 @@ class GemsPanel(private val host: GemsHost) {
         guard(activity,"GEMS 대시보드"){
             when(menu){
                 MENU_SYSTEM -> if(snapshot?.relay!=null){
+                    // v4.9.4 — GEMS 탭 맨 위에 실거래·다음 자동 시작·PC 연결·원격 제어·마지막 갱신·매수 차단 사유 요약
+                    guard(activity,"원격 상태"){workspace.remoteSummary()}
                     // v4.8.5 D안 — 히어로 아래에 최종 압축 후보(도넛 게이지·3인 바)와 검색기 포착 카드
                     guard(activity,"최종 압축 후보"){workspace.homeCandidates()}
                     guard(activity,"검색기 포착"){workspace.homeCapture()}
@@ -622,7 +717,9 @@ class GemsPanel(private val host: GemsHost) {
             val a=lastActivity ?: return
             val container=body ?: return
             if(!container.isAttachedToWindow || a.isFinishing || a.isDestroyed)return
-            if(container.isShown && a.hasWindowFocus() && a.currentFocus !is android.widget.EditText && menu in listOf(MENU_SYSTEM,MENU_INTRADAY,MENU_CANDIDATES,MENU_ACCOUNT,MENU_CONNECTIONS,MENU_JOURNAL) && !loading)refresh(a)
+            // v4.9.4 — 연결 장애(오라클·PC 자료 끊김) 중에는 지금 메뉴와 무관하게 상태 조회만 자동 재시도한다.
+            val retry = snapshot?.let { s -> s.relay != null && (!s.fetchOk || s.stale || s.link.oracleDown || s.link.data.conn == GemsLink.Conn.DISCONNECTED) } == true
+            if(container.isShown && a.hasWindowFocus() && a.currentFocus !is android.widget.EditText && (retry || menu in listOf(MENU_SYSTEM,MENU_INTRADAY,MENU_CANDIDATES,MENU_ACCOUNT,MENU_CONNECTIONS,MENU_JOURNAL)) && !loading)refresh(a)
             container.postDelayed(this,15000)
         }
     }
@@ -1199,8 +1296,64 @@ class GemsPanel(private val host: GemsHost) {
 
     // ------------------------------------------------------------ 9. 연결 상태
 
+    private fun connTone(conn: GemsLink.Conn): String = when (conn) {
+        GemsLink.Conn.CONNECTED -> "OK"
+        GemsLink.Conn.DISCONNECTED -> "BAD"
+        GemsLink.Conn.UNKNOWN -> "MUTED"
+    }
+
     private fun renderConnections(activity: Activity, data: Snapshot) {
         val box = body ?: return
+        val link = data.link
+        val direct = data.source == GemsJson.SOURCE_GATEWAY
+        box.addView(section(activity, "원격 연결 상태", "자료 조회 연결과 실거래 제어 연결을 따로 봅니다"))
+        val remoteCard = card(activity)
+        remoteCard.addView(titleRow(activity, "자료 조회 연결", R.color.text))
+        val oracle = link.oracle
+        remoteCard.addView(
+            line(activity, if (direct) "PC 게이트웨이(직접)" else "오라클 서버",
+                oracle.label + (oracle.cause?.let { " · $it" } ?: ""), connTone(oracle.conn))
+        )
+        remoteCard.addView(line(activity, "마지막 정상 연결", oracle.lastOkAt?.clockLabel() ?: "--"))
+        val dataLink = link.data
+        remoteCard.addView(
+            line(activity, "집 PC 자료 연결",
+                dataLink.label + (dataLink.cause?.let { " · $it" } ?: ""), connTone(dataLink.conn))
+        )
+        remoteCard.addView(line(activity, "PC 자료 시각", link.lastPcAt?.clockLabel() ?: "--"))
+        remoteCard.addView(line(activity, "오라클 마지막 수신", link.lastRelayAt?.clockLabel() ?: "--"))
+        remoteCard.addView(line(activity, "앱 마지막 확인", link.lastReadOkAt?.clockLabel() ?: "--"))
+        remoteCard.addView(titleRow(activity, "실거래 제어 연결", R.color.text))
+        val gateway = link.gateway
+        remoteCard.addView(
+            line(activity, "집 PC 원격 제어 게이트웨이",
+                gateway.label + (gateway.cause?.let { " · $it" } ?: ""), connTone(gateway.conn))
+        )
+        gateway.checkedAt?.let { remoteCard.addView(line(activity, "게이트웨이 확인 시각", it.clockLabel() ?: it)) }
+        remoteCard.addView(line(activity, "게이트웨이 마지막 정상", gateway.lastOkAt?.clockLabel() ?: "--"))
+        gateway.authOk?.let {
+            remoteCard.addView(line(activity, "중계→PC 인증", if (it) "확인됨" else "거절됨", if (it) "OK" else "BAD"))
+        }
+        remoteCard.addView(
+            line(activity, "원격 제어 인증",
+                link.auth.label + (link.authCause?.let { " · $it" } ?: ""),
+                if (link.auth == GemsLink.Auth.READY) "OK" else "WARN")
+        )
+        link.lastControl?.let { last ->
+            val at = java.time.Instant.ofEpochMilli(last.at).atZone(seoul)
+                .format(java.time.format.DateTimeFormatter.ofPattern("MM.dd HH:mm:ss"))
+            remoteCard.addView(
+                line(activity, "마지막 제어 요청", at + " · " + last.message, if (last.ok) "OK" else "WARN")
+            )
+        }
+        remoteCard.addView(
+            note(
+                activity,
+                "자료 조회 연결과 실거래 제어 연결은 다른 길입니다. PC 자료가 잠시 오지 않아도 실거래가 꺼진 것은 아닙니다." +
+                    " 중계가 보내지 않은 연결 상태는 지어내지 않고 미확인으로 둡니다."
+            )
+        )
+        box.addView(remoteCard)
         box.addView(section(activity, "읽는 길", "설정에서 바꿉니다"))
         val linkCard = card(activity)
         linkCard.addView(line(activity, "경로", GemsJson.sourceLabel(data.source)))
@@ -2172,6 +2325,7 @@ class GemsPanel(private val host: GemsHost) {
                 Prefs.setGemsRelayBase(activity, relayBaseInput.text.toString())
                 Prefs.setGemsRelayToken(activity, relayTokenInput.text.toString())
                 Prefs.setGemsSingleReviewToken(activity, singleReviewTokenValue)
+                if (Prefs.gemsControlToken(activity).trim() != controlTokenValue) Prefs.setGemsLastControl(activity, "")
                 Prefs.setGemsControlToken(activity, controlTokenValue)
                 Prefs.setGemsBase(activity, baseInput.text.toString())
                 Prefs.setGemsToken(activity, tokenInput.text.toString())
@@ -2218,7 +2372,7 @@ class GemsPanel(private val host: GemsHost) {
     private fun runState(data: Snapshot?): GemsRun {
         if (data == null) return GemsRun.UNKNOWN
         val desk = deskData
-        val fresh = !data.stale && if (data.relay != null)
+        val fresh = data.fetchOk && !data.stale && if (data.relay != null)
             data.relay.ok && desk != null && desk.fresh && "system" !in desk.carried
         else System.currentTimeMillis() - data.atMillis in 0L..90_000L
         val fallback = when (data.overview?.live) {
@@ -2232,11 +2386,13 @@ class GemsPanel(private val host: GemsHost) {
         return state
     }
 
-    // A stale running snapshot can still be stopped. It can never enable START.
+    /**
+     * 지금 누를 수 있는 제어 동작 (v4.9.4).
+     * 연결이 끊겼거나 상태를 모르면 아무 동작도 내지 않는다 — 상태 조회만 자동 재시도한다.
+     * 사용자가 확인 다이얼로그를 거치기 전에는 요청을 보내지 않는다.
+     */
     private fun liveAction(data: Snapshot?, state: GemsRun): GemsControl.Action? =
-        if (state == GemsRun.UNKNOWN && (GemsControl.liveOf(data?.relay) == true ||
-                (data?.relay == null && data?.overview?.live == true))) GemsControl.Action.STOP
-        else state.action
+        GemsStatus.action(state, data?.link ?: GemsLink.Info.UNKNOWN)
 
     private fun updateLiveControl(activity: Activity, data: Snapshot? = snapshot) {
         val row = liveRow ?: return
@@ -2247,13 +2403,9 @@ class GemsPanel(private val host: GemsHost) {
         val state = runState(data)
         if (!show) return
         val action = liveAction(data, state)
+        val link = data?.link ?: GemsLink.Info.UNKNOWN
         val hint = row.findViewById<TextView>(R.id.tvGemsLiveHint)
-        hint?.text = when (state) {
-            GemsRun.RESERVED -> "예약 대기 · " + deskData?.nextStart.orEmpty().clockLabel()
-            GemsRun.STARTING -> "시작 중 · PC 점검 중"
-            GemsRun.FAILED -> "시작 실패 · 운영 상태 확인"
-            else -> "실거래 " + state.label
-        }
+        hint?.text = GemsStatus.liveHint(state, deskData?.status, link)
         hint?.setTextColor(when (state) {
             GemsRun.ACTIVE -> GemsD.GREEN
             GemsRun.FAILED, GemsRun.HALTED -> GemsD.UP
@@ -2332,6 +2484,11 @@ class GemsPanel(private val host: GemsHost) {
         try {
             Bg.start("gems-live-control") {
                 val outcome = GemsControl.send(base, token, action)
+                // 마지막 제어 결과(토큰 없음)를 남겨 인증 상태를 실제 응답으로만 보여 준다.
+                try {
+                    Prefs.setGemsLastControl(ctx, GemsLink.encodeLog(outcome, System.currentTimeMillis()))
+                } catch (ignored: Throwable) {
+                }
                 onUi(activity, "실거래 제어") {
                     controlBusy = false
                     if (action == GemsControl.Action.START) launch.response(outcome)
@@ -2351,6 +2508,13 @@ class GemsPanel(private val host: GemsHost) {
         } catch (t: Throwable) {
             controlBusy = false
             if (action == GemsControl.Action.START) launch.failed()
+            try {
+                Prefs.setGemsLastControl(ctx, GemsLink.encodeLog(
+                    GemsControl.Outcome(false, 0, null, t.javaClass.simpleName, null, "실거래 요청을 시작하지 못했습니다"),
+                    System.currentTimeMillis()
+                ))
+            } catch (ignored: Throwable) {
+            }
             render(activity)
             CrashCatcher.note(ctx, "실거래 제어 시작", t)
             host.gemsToast("실거래 요청을 시작하지 못했습니다")
@@ -2408,12 +2572,14 @@ class GemsPanel(private val host: GemsHost) {
                     }
                 }
                 Prefs.setGemsControlToken(ctx, value)
+                Prefs.setGemsLastControl(ctx, "")
                 dialog.dismiss()
                 host.gemsToast(if (value.isEmpty()) "제어 토큰을 지웠습니다" else "제어 토큰을 저장했습니다")
                 render(activity)
             }
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
                 Prefs.setGemsControlToken(ctx, "")
+                Prefs.setGemsLastControl(ctx, "")
                 dialog.dismiss()
                 host.gemsToast("제어 토큰을 지웠습니다")
                 render(activity)
@@ -2429,21 +2595,24 @@ class GemsPanel(private val host: GemsHost) {
      * ⚙ 설정은 오른쪽 버튼이다. 사유는 아래 카드에 한 번 더 적는다.
      */
     private fun statusText(data: Snapshot): String {
-        if(data.relay?.ok==true){
-            val desk=deskData ?: GemsDeskData(data.relay)
+        val run = runState(data)
+        val link = data.link
+        val stateText = GemsStatus.statusLine(run, link)
+        if (data.relay?.ok == true) {
+            val desk = deskData ?: GemsDeskData(data.relay, link)
             val carried = data.relay.carried.isNotEmpty()
-            return desk.state+"   ·   PC "+desk.status.str("pc_time").clockLabel()+
-                (if(data.stale) "   ·   이전 수신" else if(carried) "   ·   일부 이전 수신" else "")
+            val oracle = if (!data.stale && data.fetchOk) "● 오라클 연결됨" else "○ 오라클 연결 끊김"
+            return oracle + "   ·   " + stateText + "   ·   PC " + desk.status.str("pc_time").clockLabel() +
+                (if (data.stale) "   ·   이전 수신" else if (carried) "   ·   일부 이전 수신" else "")
         }
-        val connected = data.relay?.ok != false && data.errors.none {
+        val connected = data.fetchOk && data.relay?.ok != false && data.errors.none {
             it.contains("열쇠") || it.contains("중계를 읽지 못") || it.contains("읽지 못했습니다")
         }
         val dot = if (connected) "●" else "○"
-        val label = if (connected) "연결됨" else "확인 필요"
+        val label = if (connected) "오라클 연결됨" else "오라클 연결 끊김"
         val latest = data.relay?.updatedAt?.let { GemsJson.clock(it) }
             ?: GemsJson.clock(java.time.Instant.ofEpochMilli(data.atMillis).toString())
-        val live = "실거래 " + runState(data).label
-        return listOf(dot + " " + label, "최신 " + (latest ?: "--"), live).joinToString(" · ")
+        return listOf(dot + " " + label, "최신 " + (latest ?: "--"), stateText).joinToString(" · ")
     }
 
     private fun roomLabel(activity: Activity): String {

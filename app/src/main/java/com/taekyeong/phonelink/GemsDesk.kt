@@ -25,7 +25,7 @@ internal fun JSONObject.hits():String {
     val a=optJSONArray("searchers") ?: return ""
     return (0 until a.length()).map { a.optString(it) }.map{ s-> routes.indexOf(s).let{if(it<0)s else ""+(it+1)+"호"} }.distinct().sorted().joinToString(" · ")
 }
-internal class GemsDeskData(private val relay:GemsJson.Relay?){
+internal class GemsDeskData(private val relay:GemsJson.Relay?, val link:GemsLink.Info = GemsLink.Info.UNKNOWN){
     private val values=relay?.sections?.mapValues { runCatching{ JSONObject(it.value) }.getOrNull() }.orEmpty()
     fun sec(k:String)=values[k]
     /** 섹션 안의 한 키를 JSON 글자로 — 없거나 null 이면 null(압축 블록·객체 모두). */
@@ -95,7 +95,7 @@ internal class GemsDeskData(private val relay:GemsJson.Relay?){
         runCatching{ scanNames }
     }
     val age get()=status.str("pc_time").kst()?.let{ Duration.between(it,LocalDateTime.now(seoul)).seconds }
-    val fresh get()=age?.let{it in 0..90}==true
+    val fresh get()=age?.let{it in 0..90}==true && relay?.ok!=false && "system" !in carried
     var controlState: GemsRun? = null
     val runState get() = controlState ?: GemsRun.from(status, fresh && "system" !in carried)
     val state get() = if (!fresh) "연결 확인 필요" else "실거래 " + runState.label

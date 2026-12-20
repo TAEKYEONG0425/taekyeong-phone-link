@@ -861,6 +861,26 @@ object GemsJson {
      * `GET /api/gems/snapshot` 응답 — 집 PC 가 올린 섹션을 그대로 담고 있는 그릇.
      * 섹션 본문은 **해석하지 않고 글자 그대로** 두고, 메뉴별 해석기는 [Reading] 이 한다.
      */
+    /**
+     * v4.9.4 — 오라클 중계가 알려 주는 **집 PC 원격 제어 게이트웨이**의 연결 상태.
+     *
+     * 현재 aigit 중계 응답에는 이 칸이 없으므로(전용 필드 없음) 대개 null 이고 화면은
+     * `미확인`으로 둔다. 중계가 아래 키 중 하나로 보내면 그대로 읽는다(값을 지어내지 않는다).
+     *
+     *   meta.gateway = { reachable/connected/ok/up/status, auth_ok/auth/auth_status,
+     *                    code, error/reason, checkedAt, lastOkAt }
+     *
+     * 자료 조회 연결(PC → 오라클 스냅샷 업로드)과 **다른 길**이다.
+     */
+    class Gateway(
+        val reachable: Boolean?,
+        val authOk: Boolean?,
+        val code: String?,
+        val error: String?,
+        val checkedAt: String?,
+        val lastOkAt: String?
+    )
+
     class Relay(
         val ok: Boolean,
         val error: String?,
@@ -882,7 +902,9 @@ object GemsJson {
          * (`system.buy_progress`, `performance.price_watch` 처럼 섹션 안의 한 칸).
          * 화면은 이 칸에 '이전 수신'을 함께 적는다.
          */
-        val carriedFields: Set<String> = emptySet()
+        val carriedFields: Set<String> = emptySet(),
+        /** v4.9.4 — 선택 필드. 중계가 보내지 않으면 null(화면은 미확인). */
+        val gateway: Gateway? = null
     ) {
         fun section(name: String): String? = sections[name]
         fun has(name: String): Boolean = sections.containsKey(name)
@@ -1038,7 +1060,73 @@ object GemsJson {
             sections = sections,
             missing = strings(meta, "missing"),
             sectionAt = sectionAt,
-            scores = scores(obj(root, "ai_scores") ?: obj(root, "scores"))
+            scores = scores(obj(root, "ai_scores") ?: obj(root, "scores")),
+            gateway = gateway(root, meta)
+        )
+    }
+
+    // ------------------------------------------------------------ 원격 제어 게이트웨이 상태 (v4.9.4)
+
+    private val GATEWAY_NAMES = listOf("gateway", "pc_gateway", "control_gateway", "gateway_status", "control_link")
+    private val UP_WORDS = setOf("OK", "UP", "CONNECTED", "REACHABLE", "HEALTHY", "ONLINE", "READY", "정상", "연결됨")
+    private val DOWN_WORDS = setOf(
+        "DOWN", "DISCONNECTED", "UNREACHABLE", "OFFLINE", "TIMEOUT", "ERROR", "FAILED",
+        "AUTH_FAILED", "AUTH_REJECTED", "CLOSED", "연결 끊김"
+    )
+
+    /** Boolean 이나 참거짓 글자("true"·"OK" 아님)를 참거짓으로. 해석 못 하면 null. */
+    private fun binary(parent: JSONObject, vararg keys: String): Boolean? {
+        for (key in keys) {
+            if (!parent.has(key)) continue
+            flag(parent, key)?.let { return it }
+        }
+        return null
+    }
+
+    private fun gatewayNode(root: JSONObject, meta: JSONObject?): JSONObject? {
+        for (name in GATEWAY_NAMES) {
+            root.optJSONObject(name)?.let { return it }
+            meta?.optJSONObject(name)?.let { return it }
+        }
+        for (box in listOf("connections", "links", "remote")) {
+            val holder = meta?.optJSONObject(box) ?: root.optJSONObject(box) ?: continue
+            for (name in GATEWAY_NAMES + "pc") holder.optJSONObject(name)?.let { return it }
+        }
+        return null
+    }
+
+    /** 중계 응답의 선택 필드 — 게이트웨이 연결 상태. 없으면 null(지어내지 않는다). */
+    fun gateway(root: JSONObject, meta: JSONObject?): Gateway? {
+        val node = gatewayNode(root, meta) ?: return null
+        val direct = binary(node, "reachable", "connected", "ok", "up", "alive")
+        val reachable = if (direct != null) direct else {
+            val word = (text(node, "status") ?: text(node, "state") ?: text(node, "connection") ?: text(node, "result"))
+                ?.uppercase()
+            when (word) {
+                null -> null
+                in UP_WORDS -> true
+                in DOWN_WORDS -> false
+                else -> null
+            }
+        }
+        val directAuth = binary(node, "auth_ok", "authOk", "control_auth_ok", "controlAuthOk", "authorized")
+        val authOk = if (directAuth != null) directAuth else {
+            val word = (text(node, "auth") ?: text(node, "auth_status") ?: text(node, "authStatus"))
+                ?.uppercase()
+            when (word) {
+                null -> null
+                in UP_WORDS, "VALID", "PASS", "AUTHORIZED", "ACCEPTED" -> true
+                in DOWN_WORDS, "INVALID", "REJECTED", "UNAUTHORIZED", "MISCONFIGURED", "DENIED" -> false
+                else -> null
+            }
+        }
+        return Gateway(
+            reachable = reachable,
+            authOk = authOk,
+            code = text(node, "code"),
+            error = text(node, "error") ?: text(node, "reason") ?: text(node, "message"),
+            checkedAt = text(node, "checkedAt") ?: text(node, "checked_at") ?: text(node, "probedAt") ?: text(node, "at"),
+            lastOkAt = text(node, "lastOkAt") ?: text(node, "last_ok_at") ?: text(node, "lastSuccessAt") ?: text(node, "last_success_at")
         )
     }
 

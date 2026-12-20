@@ -712,6 +712,19 @@ object Prefs {
 
     fun setGemsSyncAt(c: Context, v: Long) = sp(c).edit().putLong("gems_sync_at", v).apply()
 
+    /** v4.9.4 — 오라클 중계를 마지막으로 정상 읽은 시각(ms). 실패해도 지우지 않는다. */
+    fun gemsLastOkAt(c: Context): Long = sp(c).getLong("gems_last_ok_at", 0L)
+
+    fun setGemsLastOkAt(c: Context, v: Long) = sp(c).edit().putLong("gems_last_ok_at", v).apply()
+
+    /**
+     * v4.9.4 — 마지막 실거래 제어 요청 결과(JSON: ok·http·code·message·at).
+     * 토큰 값은 담지 않는다. 원격 제어 인증 상태를 지어내지 않고 실제 응답으로만 보여 준다.
+     */
+    fun gemsLastControl(c: Context): String = sp(c).getString("gems_last_control", "") ?: ""
+
+    fun setGemsLastControl(c: Context, v: String) = sp(c).edit().putString("gems_last_control", v).apply()
+
     /**
      * 실거래 켜기/끄기 전용 제어 토큰(`GEMS_CONTROL_TOKEN`, v4.9.1).
      * 조회 열쇠(`gems_relay_token`)·분석 요청 토큰(`gems_single_review_token`)·게이트웨이 토큰과
