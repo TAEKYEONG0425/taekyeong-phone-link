@@ -688,8 +688,21 @@ internal object GemsOps {
         val status: String?,
         val buyLow: Long?,
         val buyHigh: Long?,
-        val qty: Qty
-    )
+        val qty: Qty,
+        /** v5.0.5 — PC 가 보낸 차단 코드·사유 원문. 없으면 null(모른다고 0건 처리하지 않는다). */
+        val blockCode: String? = null,
+        val blockReason: String? = null,
+        /** v5.0.5 — 매수 심사 소요시간(ms)과 10단계별 진행. */
+        val elapsedMs: Long? = null,
+        val stages: List<BuyStage> = emptyList(),
+        val lastPassedStage: String? = null,
+        val blockedStage: String? = null
+    ) {
+        /** 12종 차단 사유 중 한국어 이름 — 모르는 코드는 원문 그대로 둔다. */
+        val blockLabel: String? get() = blockReasonKo(blockCode ?: blockReason)
+        /** `31.26초` 처럼 소수 둘째 자리까지 — 값이 없으면 null. */
+        val elapsedText: String? get() = secondsText(elapsedMs)
+    }
 
     /**
      * `system.buy_progress` — [rows] 가 `null` 이면 **미수신**(키 없음·null, 0건과 다르다),
@@ -715,11 +728,14 @@ internal object GemsOps {
         return out
     }
 
-    fun progress(system: JSONObject?): ProgressFeed {
-        if (system == null) return ProgressFeed(null, null, 0)
-        val at = textOf(system, "buy_progress_at")
-        if (!system.has("buy_progress")) return ProgressFeed(at, null, 0)
-        val node = system.opt("buy_progress")
+    fun progress(system: JSONObject?, inner: JSONObject? = system): ProgressFeed {
+        // v5.0.5 — 실제 오라클 스냅샷은 `sections.system.buy_progress`(섹션 최상위)에 있고,
+        // 이전 스냅샷·시험 자료는 `sections.system.system.buy_progress`(안쪽)에 있다. 둘 다 본다.
+        val holders = listOfNotNull(inner, system).distinct()
+        if (holders.isEmpty()) return ProgressFeed(null, null, 0)
+        val at = holders.firstNotNullOfOrNull { textOf(it, "buy_progress_at") }
+        val holder = holders.firstOrNull { it.has("buy_progress") } ?: return ProgressFeed(at, null, 0)
+        val node = holder.opt("buy_progress")
         if (node == null || node == JSONObject.NULL) return ProgressFeed(at, null, 0)
         val array = node as? JSONArray ?: return ProgressFeed(at, null, 1)
         val rows = ArrayList<Progress>()
@@ -728,6 +744,11 @@ internal object GemsOps {
             val item: Progress? = runCatching {
                 val review = reviewOf(row)
                 if (review.symbol == null) return@runCatching null
+                val rawReason = textOf(row, "block_reason") ?: textOf(row, "block_code")
+                    ?: textOf(row, "blocked_reason") ?: textOf(row, "reason_code")
+                    ?: textOf(row, "blocker") ?: textOf(row, "blocked_by")
+                val rawCode = textOf(row, "block_code") ?: textOf(row, "reason_code") ?: rawReason
+                val elapsedMs = durationMs(row, "elapsed_ms", "review_ms", "duration_ms", "took_ms", "processing_ms")
                 Progress(
                     review = review,
                     name = textOf(row, "name"),
@@ -738,7 +759,13 @@ internal object GemsOps {
                     status = textOf(row, "status"),
                     buyLow = moneyOf(row, "buy_low"),
                     buyHigh = moneyOf(row, "buy_high"),
-                    qty = qtyOf(row)
+                    qty = qtyOf(row),
+                    blockCode = rawCode,
+                    blockReason = rawReason,
+                    elapsedMs = elapsedMs,
+                    stages = stagesOf(row, rawReason, elapsedMs),
+                    lastPassedStage = textOf(row, "last_passed_stage") ?: textOf(row, "last_stage"),
+                    blockedStage = textOf(row, "blocked_stage") ?: textOf(row, "block_stage")
                 )
             }.getOrNull()
             if (item == null) skipped++ else rows.add(item)
@@ -885,6 +912,344 @@ internal object GemsOps {
         ).indexOf(value)
         return if (index >= 0) (index + 1).toString() + "호" else value
     }
+
+    // ------------------------------------------------------------ 매수 심사 10단계·차단 사유·자료 준비 현황 (v5.0.5)
+
+    /** 매수 심사 10단계 — PC 운영본(`GEMS_R3_CANDIDATE_20261221`)의 단계 순서 그대로. */
+    val BUY_STAGES = listOf(
+        "종목 포착", "매수 조건 확인", "자료 준비", "뉴스·공시 확인", "계좌 확인",
+        "수량 산정", "주문 직전 검증", "주문 전송", "증권사 접수", "체결"
+    )
+
+    /** PC 내부 상태 키 9종 — 자료 준비 현황 화면이 그대로 받는다. */
+    val READY_STATE_KEYS = listOf(
+        "DAILY_READY", "WEEKLY_READY", "GRID_READY", "OPEN_VOLUME_READY",
+        "INTRADAY_BAR_READY", "BOLLINGER_READY", "TRADE_READY", "QUOTE_READY", "ACCOUNT_READY"
+    )
+
+    enum class StageStatus(val mark: String, val label: String) {
+        DONE("✓", "통과"), CURRENT("●", "진행 중"), BLOCKED("✕", "차단"), PENDING("·", "대기"), UNKNOWN("?", "확인 불가")
+    }
+
+    /** 매수 심사 10단계 중 한 칸. [index] 는 0부터. */
+    class BuyStage(
+        val index: Int,
+        val label: String,
+        val status: StageStatus,
+        val elapsedMs: Long? = null,
+        val detail: String? = null,
+        val at: String? = null
+    )
+
+    /** 매수 차단 사유 12종 — PC 코드·원문을 같은 한국어로 바꾼다. */
+    private val BLOCK_REASONS: List<Pair<String, List<String>>> = listOf(
+        "매수 조건 미충족" to listOf(
+            "CONDITION_INVALID", "R3_RULE_NOT_MET", "R3_RULE_ENTRY_NOT_MET", "R3_ENTRY_NOT_MET",
+            "BUY_CONDITION_NOT_MET", "ENTRY_NOT_MET", "CONDITION_NOT_MET"
+        ),
+        "전일 일봉 자료 부족" to listOf(
+            "R3_RULE_DAILY_MISSING", "R3_RULE_DAILY_BAR_MISSING", "DAILY_MISSING",
+            "DAILY_BAR_MISSING", "DAILY_READY_MISSING", "DAILY_READY_NOT_READY"
+        ),
+        "장초 거래량 자료 부족" to listOf(
+            "R3_RULE_OPEN_VOLUME_MISSING", "OPEN_VOLUME_MISSING", "OPEN_VOLUME_READY_MISSING",
+            "OPEN_VOLUME_NOT_READY"
+        ),
+        "완료 5분봉 자료 부족" to listOf(
+            "R3_RULE_INTRADAY_BAR_MISSING", "R3_RULE_5MIN_MISSING", "INTRADAY_BAR_MISSING",
+            "INTRADAY_BAR_READY_MISSING", "FIVE_MIN_MISSING", "5MIN_MISSING"
+        ),
+        "주봉 격자 자료 부족" to listOf(
+            "R3_RULE_WEEKLY_GRID_MISSING", "R3_RULE_WEEKLY_MISSING", "R3_RULE_GRID_MISSING",
+            "WEEKLY_GRID_MISSING", "WEEKLY_MISSING", "GRID_MISSING", "WEEKLY_READY_MISSING",
+            "GRID_READY_MISSING"
+        ),
+        "시세 유효시간 초과" to listOf(
+            "R3_RULE_QUOTE_STALE", "R3_RULE_PRICE_STALE", "QUOTE_STALE", "PRICE_STALE",
+            "STALE_QUOTE", "R3_QUOTE_STALE"
+        ),
+        "계좌 정보 확인 지연" to listOf(
+            "R3_RULE_ACCOUNT_PENDING", "R3_RULE_ACCOUNT_DELAYED", "ACCOUNT_PENDING",
+            "ACCOUNT_DELAYED", "ACCOUNT_READY_PENDING", "ACCOUNT_STATE_STALE", "STALE_ACCOUNT_STATE"
+        ),
+        "뉴스 정보 유효시간 초과 (R3_RULE_NEWS_STALE)" to listOf(
+            "R3_RULE_NEWS_STALE", "NEWS_STALE", "R3_NEWS_STALE"
+        ),
+        "주문 전송 권한 대기" to listOf(
+            "R3_RULE_ORDER_PERMISSION_PENDING", "R3_RULE_PERMISSION_PENDING",
+            "ORDER_PERMISSION_PENDING", "ORDER_PERMISSION_WAIT", "PERMISSION_PENDING"
+        ),
+        "주문 가능 금액 부족" to listOf(
+            "R3_RULE_NO_BUYING_POWER", "R3_RULE_INSUFFICIENT_CASH", "R3_RULE_NO_AVAILABLE_CASH",
+            "INSUFFICIENT_CASH", "NO_BUYING_POWER", "NO_AVAILABLE_CASH", "BUYING_POWER_SHORT"
+        ),
+        "중복 주문 방지" to listOf(
+            "R3_RULE_DUPLICATE_ORDER", "DUPLICATE_ORDER", "DUPLICATE_BLOCKED",
+            "DUPLICATE_INTENT", "R3_DUPLICATE_BLOCKED"
+        ),
+        "시장 운영시간 외" to listOf(
+            "R3_RULE_MARKET_CLOSED", "R3_RULE_OUTSIDE_HOURS", "R3_RULE_OUTSIDE_TRADING_HOURS",
+            "OUTSIDE_TRADING_HOURS", "OUTSIDE_SESSION", "MARKET_CLOSED", "OUTSIDE_MARKET_HOURS"
+        )
+    )
+
+    /** 차단 코드·원문을 12종 한국어 중 하나로 옮긴다. 모르면 원문 그대로(지우지 않는다). */
+    fun blockReasonKo(raw: String?): String? {
+        val text = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val upper = text.uppercase(Locale.ROOT)
+        for ((label, codes) in BLOCK_REASONS) {
+            if (codes.any { code -> upper == code || upper.contains(code) }) return label
+        }
+        return when {
+            text.contains("뉴스") && (text.contains("유효") || text.contains("지연") || text.contains("초과") || text.contains("stale", true)) ->
+                "뉴스 정보 유효시간 초과 (R3_RULE_NEWS_STALE)"
+            text.contains("일봉") -> "전일 일봉 자료 부족"
+            text.contains("장초") || (text.contains("거래량") && text.contains("부족")) -> "장초 거래량 자료 부족"
+            text.contains("5분봉") -> "완료 5분봉 자료 부족"
+            text.contains("주봉") || text.contains("격자") -> "주봉 격자 자료 부족"
+            text.contains("시세") && (text.contains("유효") || text.contains("초과") || text.contains("오래")) -> "시세 유효시간 초과"
+            text.contains("계좌") -> "계좌 정보 확인 지연"
+            text.contains("권한") -> "주문 전송 권한 대기"
+            text.contains("금액") || text.contains("현금") -> "주문 가능 금액 부족"
+            text.contains("중복") -> "중복 주문 방지"
+            text.contains("운영시간") || text.contains("장 마감") || text.contains("장외") || text.contains("시간 외") -> "시장 운영시간 외"
+            text.contains("조건") && text.contains("미충족") -> "매수 조건 미충족"
+            else -> text
+        }
+    }
+
+    private val STAGE_ALIASES: List<List<String>> = listOf(
+        listOf("종목 포착", "포착", "CAPTURE", "FOUND", "SCAN", "PICK"),
+        listOf("매수 조건 확인", "조건 확인", "조건", "CONDITION", "ENTRY_CHECK", "BUY_CHECK"),
+        listOf("자료 준비", "자료", "DATA", "PREP", "READY"),
+        listOf("뉴스·공시 확인", "뉴스", "공시", "NEWS", "DISCLOSURE"),
+        listOf("계좌 확인", "계좌", "ACCOUNT"),
+        listOf("수량 산정", "수량", "QTY", "SIZE", "QUANTITY"),
+        listOf("주문 직전 검증", "직전 검증", "검증", "PRE_ORDER", "PREORDER", "VALIDAT", "PRECHECK"),
+        listOf("주문 전송", "주문 전송", "전송", "SEND", "SUBMIT", "ORDER_SEND"),
+        listOf("증권사 접수", "증권사", "접수", "BROKER", "ACCEPT", "ACK"),
+        listOf("체결", "체결", "FILL", "EXECUT")
+    )
+
+    /** 단계 이름·코드·번호(`1`~`10`)를 0~9 번째로. 모르면 null(추측해서 넣지 않는다). */
+    fun stageIndexOf(raw: String?): Int? {
+        val text = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val digits = Regex("^(\\d{1,2})\\s*(단계)?$").find(text)?.groupValues?.get(1)?.toIntOrNull()
+            ?: Regex("(\\d{1,2})\\s*단계").find(text)?.groupValues?.get(1)?.toIntOrNull()
+        if (digits != null) return if (digits in 1..10) digits - 1 else null
+        val upper = text.uppercase(Locale.ROOT)
+        for ((idx, aliases) in STAGE_ALIASES.withIndex()) {
+            if (aliases.any { alias -> upper.contains(alias.uppercase(Locale.ROOT)) }) {
+                if (idx == 2 && upper.contains("ACCOUNT")) continue // ACCOUNT_READY 는 계좌 확인
+                return idx
+            }
+        }
+        return null
+    }
+
+    private fun stageStatus(raw: String?): StageStatus? = when (raw?.trim()?.uppercase(Locale.ROOT)) {
+        null, "" -> null
+        "DONE", "PASS", "PASSED", "OK", "COMPLETE", "COMPLETED", "SUCCESS", "통과", "완료" -> StageStatus.DONE
+        "CURRENT", "NOW", "IN_PROGRESS", "RUNNING", "PROGRESS", "진행", "진행 중" -> StageStatus.CURRENT
+        "BLOCKED", "BLOCK", "FAIL", "FAILED", "REJECTED", "차단", "실패" -> StageStatus.BLOCKED
+        "PENDING", "WAIT", "WAITING", "QUEUED", "대기" -> StageStatus.PENDING
+        else -> StageStatus.UNKNOWN
+    }
+
+    private fun durationMs(node: JSONObject?, vararg msKeys: String): Long? {
+        for (k in msKeys) longOf(node, k)?.let { return it }
+        for (k in listOf("elapsed_seconds", "duration_seconds", "took_seconds", "elapsed_sec", "duration_sec")) {
+            val s = node?.num(k)?.takeIf { it.isFinite() } ?: continue
+            return Math.round(s * 1000.0)
+        }
+        return null
+    }
+
+    /** 소요시간 사람 말 — `31260` → `31.26초`. 1초 미만은 `0.42초`, 없으면 null. */
+    fun secondsText(ms: Long?): String? {
+        if (ms == null) return null
+        val seconds = ms / 1000.0
+        return String.format(Locale.US, "%.2f초", seconds)
+    }
+
+    /** `buy_progress` 한 줄의 10단계 진행. 단계 정보가 없으면 빈 목록(미연동). */
+    private fun stagesOf(row: JSONObject, reason: String?, elapsedMs: Long?): List<BuyStage> {
+        val array = arrayOf(row, "stages") ?: arrayOf(row, "stage_log") ?: arrayOf(row, "review_stages")
+        if (array != null) {
+            val slots = arrayOfNulls<BuyStage>(BUY_STAGES.size)
+            for (item in array.objects()) {
+                val label = textOf(item, "label") ?: textOf(item, "name") ?: textOf(item, "stage") ?: textOf(item, "key")
+                val idx = longOf(item, "index")?.toInt()?.minus(1)?.takeIf { it in BUY_STAGES.indices }
+                    ?: stageIndexOf(label)
+                if (idx == null || idx !in BUY_STAGES.indices) continue
+                val status = stageStatus(textOf(item, "status") ?: textOf(item, "state"))
+                    ?: if (textOf(item, "reason") != null || textOf(item, "detail") != null) StageStatus.BLOCKED else StageStatus.DONE
+                val ms = durationMs(item, "elapsed_ms", "duration_ms", "took_ms")
+                val detail = textOf(item, "detail") ?: textOf(item, "note") ?: textOf(item, "reason")
+                val at = textOf(item, "at") ?: textOf(item, "time")
+                slots[idx] = BuyStage(idx, BUY_STAGES[idx], status, ms, detail, at)
+            }
+            return slots.mapIndexed { i, s ->
+                s ?: BuyStage(i, BUY_STAGES[i], StageStatus.UNKNOWN)
+            }
+        }
+        val current = stageIndexOf(textOf(row, "stage") ?: textOf(row, "current_stage") ?: textOf(row, "stage_name") ?: textOf(row, "review_stage"))
+        val lastPassed = stageIndexOf(textOf(row, "last_passed_stage") ?: textOf(row, "last_stage"))
+        val blocked = stageIndexOf(textOf(row, "blocked_stage") ?: textOf(row, "block_stage"))
+        if (current == null && lastPassed == null && blocked == null) return emptyList()
+        val statuses = Array(BUY_STAGES.size) { StageStatus.UNKNOWN }
+        if (current != null) {
+            for (i in 0 until current) statuses[i] = StageStatus.DONE
+            statuses[current] = if (reason != null) StageStatus.BLOCKED else StageStatus.CURRENT
+        }
+        if (lastPassed != null) {
+            for (i in 0..lastPassed) statuses[i] = if (statuses[i] == StageStatus.BLOCKED) StageStatus.BLOCKED else StageStatus.DONE
+        }
+        if (blocked != null) {
+            for (i in 0 until blocked) if (statuses[i] == StageStatus.UNKNOWN) statuses[i] = StageStatus.DONE
+            statuses[blocked] = StageStatus.BLOCKED
+        }
+        return BUY_STAGES.indices.map { i ->
+            val status = statuses[i]
+            val ms = if ((status == StageStatus.CURRENT || status == StageStatus.BLOCKED) && i == (current ?: blocked)) elapsedMs else null
+            BuyStage(i, BUY_STAGES[i], status, ms)
+        }
+    }
+
+    // ------------------------------------------------------------ 자료 준비 현황 (v5.0.5)
+
+    /** 자료 준비 현황 한 벌. 값이 없는 칸은 null 이고 화면은 `미연동`·`확인 불가`로 둔다. */
+    class Readiness(
+        val at: String?,
+        val linked: Boolean,
+        val totalSymbols: Long?,
+        val dailyReady: Long?,
+        val weeklyReady: Long?,
+        val gridReady: Long?,
+        val openVolumeReady: Long?,
+        val intradayBarReady: Long?,
+        val bollingerReady: Long?,
+        val tradeReady: Boolean?,
+        val quoteReady: Boolean?,
+        val accountReady: Boolean?,
+        val recoverPending: Long?,
+        val apiWaitMs: Double?,
+        val reviewAvgMs: Double?,
+        val reviewMaxMs: Double?,
+        val reviewOver40s: Long?,
+        val ordersSent: Long?,
+        val fills: Long?,
+        val rawStates: Map<String, String?>
+    ) {
+        val weeklyGridReady: Long? get() = weeklyReady ?: gridReady
+        val bollinger5mReady: Long? get() = bollingerReady ?: intradayBarReady
+    }
+
+    private fun doubleOf(node: JSONObject?, key: String): Double? = node?.num(key)?.takeIf { it.isFinite() }
+
+    private fun anyOf(containers: List<JSONObject>, key: String): Any? {
+        for (c in containers) {
+            if (c.has(key) && !c.isNull(key)) return c.opt(key)
+        }
+        return null
+    }
+
+    private fun stateCount(v: Any?): Long? = when (v) {
+        is Number -> if (v.toDouble().isFinite()) Math.round(v.toDouble()) else null
+        is String -> v.trim().toLongOrNull()
+        is JSONObject -> longOf(v, "ready") ?: longOf(v, "count") ?: longOf(v, "ready_count")
+            ?: longOf(v, "ready_symbols") ?: longOf(v, "ready_total") ?: longOf(v, "value")
+        else -> null
+    }
+
+    private fun stateBool(v: Any?): Boolean? = when (v) {
+        is Boolean -> v
+        is Number -> v.toInt() != 0
+        is String -> when (v.trim().uppercase(Locale.ROOT)) {
+            "READY", "OK", "TRUE", "ON", "YES", "1", "CONNECTED", "준비", "완료" -> true
+            "NOT_READY", "MISSING", "NOTREADY", "FALSE", "OFF", "NO", "0", "DISCONNECTED",
+            "STALE", "ERROR", "FAIL", "미준비", "없음" -> false
+            else -> null
+        }
+        is JSONObject -> boolOf(v, "ready") ?: boolOf(v, "ok") ?: boolOf(v, "connected") ?: boolOf(v, "available")
+        else -> null
+    }
+
+    private fun stateText(v: Any?): String? = when (v) {
+        null -> null
+        is JSONObject -> textOf(v, "status") ?: textOf(v, "state")
+            ?: boolOf(v, "ready")?.let { if (it) "READY" else "NOT_READY" }
+        is Boolean -> if (v) "READY" else "NOT_READY"
+        is Number -> if (v.toInt() != 0) "READY" else "NOT_READY"
+        is String -> v.trim().takeIf { it.isNotEmpty() && it.toLongOrNull() == null && it.toDoubleOrNull() == null }
+        else -> null
+    }
+
+    /**
+     * v5.0.5 — 자료 준비 현황.
+     *
+     * 읽는 곳: `system.system.readiness`(또는 `system.readiness`)와 PC 내부 상태 키 9종
+     * (`DAILY_READY` … `ACCOUNT_READY`). 현재 오라클 스냅샷에서 받는 것(`funnel.scanned`·
+     * `funnel.orders`·`funnel.fills`·`account.account.reconciled`)은 그대로 채우고,
+     * 아직 오지 않은 칸은 null 로 남겨 화면이 `미연동`·`확인 불가`로 표시한다.
+     */
+    fun readiness(root: JSONObject?, status: JSONObject?, account: JSONObject?, funnel: Funnel?): Readiness {
+        val node = objOf(status, "readiness") ?: objOf(status, "data_readiness") ?: objOf(status, "prep")
+            ?: objOf(root, "readiness") ?: objOf(root, "data_readiness") ?: objOf(root, "prep")
+        val containers = listOfNotNull(node, status, root).distinct()
+        val rawStates = LinkedHashMap<String, String?>()
+        for (key in READY_STATE_KEYS) rawStates[key] = stateText(anyOf(containers, key))
+        val anyStateKey = containers.any { c -> READY_STATE_KEYS.any { c.has(it) && !c.isNull(it) } }
+        val linked = node != null || anyStateKey
+        val nodes = listOfNotNull(node) + containers
+        fun readyCount(key: String, vararg aliases: String): Long? {
+            stateCount(anyOf(containers, key))?.let { return it }
+            for (c in nodes) for (a in aliases) longOf(c, a)?.let { return it }
+            return null
+        }
+        fun readyBool(key: String, vararg aliases: String): Boolean? {
+            stateBool(anyOf(containers, key))?.let { return it }
+            for (c in nodes) for (a in aliases) boolOf(c, a)?.let { return it }
+            return null
+        }
+        fun numAny(vararg keys: String): Double? {
+            for (c in nodes) for (k in keys) doubleOf(c, k)?.let { return it }
+            return null
+        }
+        fun longAny(vararg keys: String): Long? {
+            for (c in nodes) for (k in keys) longOf(c, k)?.let { return it }
+            return null
+        }
+        fun durationAny(msKeys: List<String>, secKeys: List<String>): Double? {
+            for (c in nodes) for (k in msKeys) doubleOf(c, k)?.let { return it }
+            for (c in nodes) for (k in secKeys) doubleOf(c, k)?.let { return it * 1000.0 }
+            return null
+        }
+        val reconciled = boolOf(objOf(account, "account") ?: account, "reconciled")
+        val at = node?.let { textOf(it, "updated_at") ?: textOf(it, "at") ?: textOf(it, "observed_at") }
+        return Readiness(
+            at = at,
+            linked = linked,
+            totalSymbols = longAny("universe_total", "total_symbols", "scanned_total", "total_count") ?: funnel?.scanned,
+            dailyReady = readyCount("DAILY_READY", "daily_ready", "daily_ready_count", "daily_ready_symbols", "daily"),
+            weeklyReady = readyCount("WEEKLY_READY", "weekly_ready", "weekly_ready_count", "weekly_grid_ready"),
+            gridReady = readyCount("GRID_READY", "grid_ready", "grid_ready_count", "weekly_grid_ready"),
+            openVolumeReady = readyCount("OPEN_VOLUME_READY", "open_volume_ready", "open_volume_ready_count"),
+            intradayBarReady = readyCount("INTRADAY_BAR_READY", "intraday_bar_ready", "intraday_bar_ready_count", "completed_5min_ready"),
+            bollingerReady = readyCount("BOLLINGER_READY", "bollinger_ready", "bollinger_ready_count", "bollinger_5min_ready"),
+            tradeReady = readyBool("TRADE_READY", "trade_ready", "realtime_trade_ready"),
+            quoteReady = readyBool("QUOTE_READY", "quote_ready", "realtime_quote_ready"),
+            accountReady = readyBool("ACCOUNT_READY", "account_ready") ?: reconciled,
+            recoverPending = longAny("recover_pending", "recovery_pending", "pending_recovery", "recover_waiting"),
+            apiWaitMs = durationAny(listOf("api_wait_ms", "api_call_wait_ms", "api_wait_avg_ms"), listOf("api_wait_seconds", "api_wait_sec")),
+            reviewAvgMs = durationAny(listOf("review_avg_ms", "buy_review_avg_ms"), listOf("review_avg_seconds", "review_avg_sec")),
+            reviewMaxMs = durationAny(listOf("review_max_ms", "buy_review_max_ms"), listOf("review_max_seconds", "review_max_sec")),
+            reviewOver40s = longAny("review_over_40s", "review_over_40_count", "review_over_40s_count", "over_40s_count"),
+            ordersSent = longAny("orders_sent", "order_sent", "order_sent_count", "actual_orders") ?: funnel?.orders,
+            fills = longAny("fills", "fill_count", "actual_fills") ?: funnel?.fills,
+            rawStates = rawStates
+        )
+    }
 }
 
 /**
@@ -955,6 +1320,9 @@ internal object GemsMerge {
     /** v4.9.2 — 진입 목록·갱신 시각은 PC 가 아직 계산하지 못해 `null` 을 보내도 직전 값을 남긴다. */
     private val PROGRESS_KEYS = listOf("buy_progress", "buy_progress_at")
 
+    /** v5.0.5 — 실제 스냅샷은 이 키들을 `sections.system` 최상위에 둔다. 이번 응답에 빠지면 직전 값을 남긴다. */
+    private val ROOT_SYSTEM_KEYS = listOf("buy_progress", "buy_progress_at", "rule_diagnostics")
+
     /**
      * `null` 은 '이번에는 계산 전'이라는 뜻이다 — 직전에 받은 값이 있으면 그대로 쓰고
      * [into] 에 칸 이름을 남겨 화면이 '이전 수신'으로 구분하게 한다.
@@ -1024,6 +1392,13 @@ internal object GemsMerge {
         // units 배열 — 이번에 없으면 직전 배열
         if (!b.has("units") && a.has("units")) {
             b.put("units", a.opt("units"))
+        }
+        // 실제 스냅샷 최상위의 진입 목록·심사 진단 — 이번 응답에 빠지면 직전 것을 남긴다.
+        for (key in ROOT_SYSTEM_KEYS) {
+            if (!b.has(key) && a.has(key)) {
+                b.put(key, a.opt(key))
+                carriedFields.add("system." + key)
+            }
         }
         // capital 객체 — 없는 키만 채운다(명시된 null 은 '확인 불가'라 그대로 둔다)
         val aCap = a.optJSONObject("capital")

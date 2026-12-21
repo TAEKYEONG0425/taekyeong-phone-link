@@ -103,6 +103,9 @@ class GemsPanel(private val host: GemsHost) {
         // Keep a pending start across activity recreation. No token or account data.
         private val launch = GemsLaunch()
         const val MENU_SYSTEM = "system"
+        const val MENU_PROGRESS = "buy_progress"
+        const val MENU_READINESS = "readiness"
+        const val MENU_SEARCH = "search"
         const val MENU_MARKET = "market"
         const val MENU_INTRADAY = GemsJson.INTRADAY_SECTION
         const val MENU_CANDIDATES = "closing_candidates"
@@ -115,25 +118,37 @@ class GemsPanel(private val host: GemsHost) {
         const val MENU_NEWS = "news"
         const val MENU_SETTINGS = "settings"
 
-        /** PC 왼쪽 메뉴 한 칸. [group] 은 PC 화면의 묶음 이름 그대로. */
+        /** PC 왼쪽 메뉴 한 칸. [group] 은 폰 GEMS 탭의 묶음이다(v5.0.5: 운영 / 관리). */
         class Item(val key: String, val label: String, val icon: String, val group: String, val hint: String)
 
-        val ITEMS = listOf(
-            Item(MENU_SYSTEM, "운용 현황", "▦", "모니터링", "실거래 · 호기 · 자금"),
-            Item(MENU_MARKET, "시장 차트", "↗", "모니터링", "국내외 지수 · 원화 환율"),
-            Item(MENU_INTRADAY, "장중 검색", "◉", "모니터링", "장중 포착 종목"),
-            Item(MENU_CANDIDATES, "종가 검색", "⌕", "모니터링", "후보와 3인 합의"),
-            Item(MENU_HISTORY, "검색 기록", "◷", "모니터링", "검색기별 포착 기록"),
-            Item(MENU_JOURNAL, "매매일지", "▤", "투자 기록", "체결과 손익"),
-            Item(MENU_PERFORMANCE, "수익률 분석", "◔", "투자 기록", "기간별 성과"),
-            Item(MENU_SEARCHERS, "검색기 관리", "⌗", "관리", "1~6호 켜짐 · 규칙"),
-            Item(MENU_ACCOUNT, "계좌·체결", "▥", "관리", "자금 · 포지션 · 원장"),
-            Item(MENU_CONNECTIONS, "연결 상태", "⇄", "관리", "중계 · PC · 수집기"),
-            Item(MENU_NEWS, "뉴스·공시", "☰", "관리", "6호 뉴스 단독")
+        /**
+         * v5.0.5 — 모바일에서 한눈에 보는 8개 구성(운영 묶음)이 먼저, 기존 상세·관리 화면이 뒤에 온다.
+         *   운영 현황 · 매수 진행 · 자료 준비 현황 · 종목 검색 · 보유 종목 · 매매일지 · 수익률 · 뉴스·공시
+         */
+        val MAIN_MENU_KEYS = listOf(
+            MENU_SYSTEM, MENU_PROGRESS, MENU_READINESS, MENU_SEARCH,
+            MENU_ACCOUNT, MENU_JOURNAL, MENU_PERFORMANCE, MENU_NEWS
         )
 
-        /** 대분류 세 탭 — PC 화면의 묶음과 같다. */
-        val GROUPS = listOf("모니터링", "투자 기록", "관리")
+        val ITEMS = listOf(
+            Item(MENU_SYSTEM, "운영 현황", "▦", "운영", "실거래 · 호기 · 자금"),
+            Item(MENU_PROGRESS, "매수 진행", "▸", "운영", "10단계 심사 · 차단 사유"),
+            Item(MENU_READINESS, "자료 준비 현황", "▤", "운영", "일봉 · 5분봉 · 실시간 · 계좌"),
+            Item(MENU_SEARCH, "종목 검색", "⌕", "운영", "종목 · 장중 · 종가 검색"),
+            Item(MENU_ACCOUNT, "보유 종목", "▥", "운영", "자금 · 포지션 · 원장"),
+            Item(MENU_JOURNAL, "매매일지", "▤", "운영", "체결과 손익"),
+            Item(MENU_PERFORMANCE, "수익률", "◔", "운영", "기간별 성과"),
+            Item(MENU_NEWS, "뉴스·공시", "☰", "운영", "6호 뉴스 단독"),
+            Item(MENU_INTRADAY, "장중 검색", "◉", "관리", "장중 포착 종목"),
+            Item(MENU_CANDIDATES, "종가 검색", "⌕", "관리", "후보와 3인 합의"),
+            Item(MENU_HISTORY, "검색 기록", "◷", "관리", "검색기별 포착 기록"),
+            Item(MENU_MARKET, "시장 차트", "↗", "관리", "국내외 지수 · 원화 환율"),
+            Item(MENU_SEARCHERS, "검색기 관리", "⌗", "관리", "1~6호 켜짐 · 규칙"),
+            Item(MENU_CONNECTIONS, "연결 상태", "⇄", "관리", "중계 · PC · 수집기")
+        )
+
+        /** 대분류 두 탭 — 운영(8개 구성)과 관리(기존 상세 · 설정). */
+        val GROUPS = listOf("운영", "관리")
 
         const val SETTINGS_LABEL = "운용 설정"
 
@@ -144,7 +159,7 @@ class GemsPanel(private val host: GemsHost) {
             if (key == MENU_SETTINGS) "주소 · 열쇠" else ITEMS.firstOrNull { it.key == key }?.hint ?: ""
 
         fun groupOf(key: String): String =
-            if (key == MENU_SETTINGS) "관리" else ITEMS.firstOrNull { it.key == key }?.group ?: "모니터링"
+            if (key == MENU_SETTINGS) "관리" else ITEMS.firstOrNull { it.key == key }?.group ?: "운영"
 
         fun chipsOf(group: String): List<Item> {
             val out = ArrayList(ITEMS.filter { it.group == group })
@@ -195,15 +210,21 @@ class GemsPanel(private val host: GemsHost) {
     private val scanState = GemsScanState()
     /** 백그라운드에서 미리 만든 데스크 자료 — 화면이 zlib 을 메인 스레드에서 풀지 않게. */
     private var deskData: GemsDeskData? = null
+    /** v5.0.5 — 심사 진단 화면의 전체↔본심사·이력 필터 선택 상태. */
+    private val diagUi = GemsDiagUiState()
     /** v4.8.4 — 장중 후보 종목 카드 묶음을 펼쳐 두었는지. 처음은 접힘. */
     private var intradayOpen = false
     /** 카드를 펼친 종목 — 접었다 폈다만 하고 화면을 다시 그리지 않는다. */
     private val expanded = LinkedHashSet<String>()
-    /** v4.9.1 — 홈·매매 상단 상태 영역의 실거래 켜기/끄기 스위치. */
+    /** v4.9.1 — 홈·매매 상단 상태 영역의 실거래 켜기/끄기 스위치. v5.0.5 — 켜기·끄기 두 버튼. */
     private var liveRow: LinearLayout? = null
     private var liveButton: TextView? = null
-    /** 제어 요청이 오가는 동안 중복 클릭을 막는다. */
-    private var controlBusy = false
+    private var stopButton: TextView? = null
+    /** 지금 나가 있는 제어 요청 — 켜기 중에도 끄기는 따로 누를 수 있게 동작으로 구분한다(v5.0.5). */
+    @Volatile
+    private var controlAction: GemsControl.Action? = null
+    /** 제어 요청 순번 — 먼저 보낸 요청의 응답이 나중 요청의 상태를 덮지 않게. */
+    private var controlSeq = 0
 
     fun bind(
         status: TextView,
@@ -211,7 +232,8 @@ class GemsPanel(private val host: GemsHost) {
         nav: LinearLayout,
         groups: LinearLayout? = null,
         liveRow: LinearLayout? = null,
-        liveButton: TextView? = null
+        liveButton: TextView? = null,
+        liveStopButton: TextView? = null
     ) {
         statusView = status
         this.body = body
@@ -219,9 +241,14 @@ class GemsPanel(private val host: GemsHost) {
         groupRow = groups
         this.liveRow = liveRow
         this.liveButton = liveButton
+        this.stopButton = liveStopButton
         liveButton?.setOnClickListener {
             val act = lastActivity ?: (status.context as? Activity)
-            if (act != null) onLiveButtonClick(act)
+            if (act != null) onLiveButtonClick(act, GemsControl.Action.START)
+        }
+        liveStopButton?.setOnClickListener {
+            val act = lastActivity ?: (status.context as? Activity)
+            if (act != null) onLiveButtonClick(act, GemsControl.Action.STOP)
         }
         appCtx = status.context.applicationContext
         // 화면을 붙이는 일 자체가 터져도 앱을 죽이지 않는다(v4.7.2).
@@ -596,7 +623,7 @@ class GemsPanel(private val host: GemsHost) {
         guard(activity, "실거래 스위치") { updateLiveControl(activity) }
         markets.detach()
         val desk=deskData ?: GemsDeskData(snapshot?.relay, snapshot?.link ?: GemsLink.Info.UNKNOWN)
-        val workspace=GemsHome(activity,box,desk,{menu=it;render(activity)}){render(activity)}
+        val workspace=GemsHome(activity,box,desk,{menu=it;render(activity)},{render(activity)},diagUi)
         val scan=GemsScanUi(activity,box,desk,scanState){render(activity)}
         // v4.8.4 — 홈에서는 「시장 한눈에」를 맨 위에 둔다. 시세가 늦게 와도 이 카드만 다시 그리고
         //           (host 컨테이너) 아래 운용 현황 카드는 그대로 남는다.
@@ -611,13 +638,28 @@ class GemsPanel(private val host: GemsHost) {
         guard(activity,"GEMS 대시보드"){
             when(menu){
                 MENU_SYSTEM -> if(snapshot?.relay!=null){
+                    // v5.0.5 — 운영 현황에서 8개 구성을 한눈에 누를 수 있는 바로가기.
+                    guard(activity,"GEMS 메뉴 8개"){workspace.quickMenu(MAIN_MENU_KEYS.map{it to labelOf(it)}){key->menu=key;render(activity)}}
                     // v4.9.4 — GEMS 탭 맨 위에 실거래·다음 자동 시작·PC 연결·원격 제어·마지막 갱신·매수 차단 사유 요약
                     guard(activity,"원격 상태"){workspace.remoteSummary()}
+                    // v5.0.5 — 오늘 심사 요약(rule_diagnostics) 바로 아래에
+                    guard(activity,"오늘 심사 현황"){workspace.diagBrief()}
                     // v4.8.5 D안 — 히어로 아래에 최종 압축 후보(도넛 게이지·3인 바)와 검색기 포착 카드
                     guard(activity,"최종 압축 후보"){workspace.homeCandidates()}
                     guard(activity,"검색기 포착"){workspace.homeCapture()}
                     workspace.overview();guard(activity,"검색 단계"){scan.funnel()}
                 } else workspace.search()
+                MENU_PROGRESS -> if(snapshot?.relay!=null) workspace.progressScreen() else workspace.search()
+                MENU_READINESS -> if(snapshot?.relay!=null) workspace.readiness() else workspace.search()
+                MENU_SEARCH -> {
+                    workspace.search()
+                    if (snapshot?.relay != null) {
+                        workspace.searchHub { key -> menu = key; render(activity) }
+                    } else if (snapshot != null) {
+                        // PC 게이트웨이 직접일 때는 예전 장중 검색 화면을 그대로 쓴다.
+                        renderIntraday(activity, snapshot!!)
+                    }
+                }
                 MENU_MARKET -> workspace.search()
                 MENU_INTRADAY -> {
                     workspace.search()
@@ -668,6 +710,7 @@ class GemsPanel(private val host: GemsHost) {
             // 오라클 중계면 검색 이력 화면(회차·누적·뉴스·AI 판단)이 같은 회차 기록을 이미 보여 준다 —
             // 같은 줄을 두 번 그리지 않도록 예전 카드는 PC 게이트웨이 직접일 때만 쓴다.
             MENU_HISTORY -> if (data.relay == null) guard(activity, "검색 기록") { renderSearchHistory(activity, data) }
+            MENU_PROGRESS, MENU_READINESS, MENU_SEARCH -> Unit
             MENU_JOURNAL -> guard(activity, "매매일지") { renderJournal(activity, data) }
             MENU_PERFORMANCE -> guard(activity, "수익률 분석") { renderPerformance(activity, data) }
             MENU_SEARCHERS -> guard(activity, "검색기 관리") { renderSearchers(activity, data) }
@@ -757,15 +800,12 @@ class GemsPanel(private val host: GemsHost) {
     }
 
     /**
-     * 메뉴 탐색 — 위에 **대분류 3탭**(모니터링 / 투자 기록 / 관리), 아래에 그 묶음의
-     * 하위 메뉴를 가로로 넘긴다. 좁은 칩을 열두 개 늘어놓지 않아 찾기 쉽고, 터치 영역도 넓다.
+     * 메뉴 탐색 (v5.0.5) — 대분류 두 탭(`운영` / `관리`), 아래에 그 묶음의 하위 메뉴를 가로로 넘긴다.
+     * `운영` 묶음이 모바일 8개 구성(운영 현황·매수 진행·자료 준비 현황·종목 검색·보유 종목·매매일지·수익률·뉴스·공시)이다.
      */
     private val groups5 = linkedMapOf(
-        "홈" to listOf(MENU_SYSTEM,MENU_MARKET),
-        "검색" to listOf(MENU_INTRADAY,MENU_CANDIDATES,MENU_HISTORY,MENU_NEWS),
-        "매매" to listOf(MENU_ACCOUNT,MENU_JOURNAL),
-        "분석" to listOf(MENU_PERFORMANCE),
-        "관리" to listOf(MENU_SEARCHERS,MENU_CONNECTIONS,MENU_SETTINGS)
+        "운영" to MAIN_MENU_KEYS,
+        "관리" to listOf(MENU_INTRADAY, MENU_CANDIDATES, MENU_HISTORY, MENU_MARKET, MENU_SEARCHERS, MENU_CONNECTIONS, MENU_SETTINGS)
     )
     private val ticker=object:Runnable{
         override fun run(){
@@ -774,12 +814,12 @@ class GemsPanel(private val host: GemsHost) {
             if(!container.isAttachedToWindow || a.isFinishing || a.isDestroyed)return
             // v4.9.4 — 연결 장애(오라클·PC 자료 끊김) 중에는 지금 메뉴와 무관하게 상태 조회만 자동 재시도한다.
             val retry = snapshot?.let { s -> s.relay != null && (!s.fetchOk || s.stale || s.link.oracleDown || s.link.data.conn == GemsLink.Conn.DISCONNECTED) } == true
-            if(container.isShown && a.hasWindowFocus() && a.currentFocus !is android.widget.EditText && (retry || menu in listOf(MENU_SYSTEM,MENU_INTRADAY,MENU_CANDIDATES,MENU_ACCOUNT,MENU_CONNECTIONS,MENU_JOURNAL)) && !loading)refresh(a)
+            if(container.isShown && a.hasWindowFocus() && a.currentFocus !is android.widget.EditText && (retry || menu in listOf(MENU_SYSTEM,MENU_PROGRESS,MENU_READINESS,MENU_SEARCH,MENU_INTRADAY,MENU_CANDIDATES,MENU_ACCOUNT,MENU_CONNECTIONS,MENU_JOURNAL)) && !loading)refresh(a)
             container.postDelayed(this,15000)
         }
     }
     private fun renderNav(activity: Activity) {
-        val current = groups5.entries.firstOrNull{menu in it.value}?.key ?: "홈"
+        val current = groups5.entries.firstOrNull{menu in it.value}?.key ?: "운영"
         body?.removeCallbacks(ticker)
         body?.postDelayed(ticker,15000)
         groupRow?.let { row ->
@@ -2452,42 +2492,62 @@ class GemsPanel(private val host: GemsHost) {
     private fun updateLiveControl(activity: Activity, data: Snapshot? = snapshot) {
         val row = liveRow ?: return
         val button = liveButton ?: return
+        val stop = stopButton
         val group = currentGroup()
-        val show = (group == "홈" && menu != MENU_MARKET) || group == "매매"
+        // v5.0.5 — 운영 묶음(8개 구성) 어디서든 실거래 상태와 켜기·끄기 버튼을 보인다.
+        val show = group == "운영"
         row.visibility = if (show) View.VISIBLE else View.GONE
         val state = runState(data)
         if (!show) return
         val action = liveAction(data, state)
         val link = data?.link ?: GemsLink.Info.UNKNOWN
+        val st = deskData?.status
+        val liveState = GemsStatus.liveState(state, st)
         val hint = row.findViewById<TextView>(R.id.tvGemsLiveHint)
-        hint?.text = GemsStatus.liveHint(state, deskData?.status, link)
-        hint?.setTextColor(when (state) {
-            GemsRun.ACTIVE -> GemsD.GREEN
-            GemsRun.FAILED, GemsRun.HALTED -> GemsD.UP
-            GemsRun.STARTING, GemsRun.UNKNOWN -> GemsD.ORANGE_TEXT
+        hint?.text = GemsStatus.liveHint(state, st, link)
+        hint?.setTextColor(when (liveState) {
+            GemsStatus.LiveState.ACTIVE -> GemsD.GREEN
+            GemsStatus.LiveState.RESERVED -> GemsD.PURPLE
+            GemsStatus.LiveState.START_FAILED, GemsStatus.LiveState.HALTED -> GemsD.UP
+            GemsStatus.LiveState.STARTING, GemsStatus.LiveState.STOPPING,
+            GemsStatus.LiveState.ACTIVE_LIMITED, GemsStatus.LiveState.UNKNOWN -> GemsD.ORANGE_TEXT
             else -> GemsD.SUB
         })
-        button.isEnabled = !controlBusy && action != null
-        button.alpha = if (button.isEnabled) 1f else 0.65f
-        button.text = when {
-            controlBusy && action == GemsControl.Action.STOP -> "끄는 중…"
-            controlBusy || state == GemsRun.STARTING -> "시작 중…"
-            action == GemsControl.Action.STOP -> "실거래 끄기"
-            action == GemsControl.Action.START -> "실거래 켜기"
-            else -> state.label
-        }
+        val startBusy = controlAction == GemsControl.Action.START
+        val stopBusy = controlAction == GemsControl.Action.STOP
+        // 시작 요청 중에도 끄기는 따로 누를 수 있다. 켜기만 중복을 막고 STARTING 에서는 비활성이다.
+        val canStart = !startBusy && !stopBusy && action == GemsControl.Action.START
+        val canStop = !stopBusy && action == GemsControl.Action.STOP
+        button.isEnabled = canStart
+        button.alpha = if (canStart) 1f else 0.55f
+        button.text = if (startBusy) "켜는 중…" else "실거래 켜기"
         button.background = GradientDrawable().apply {
             cornerRadius = dp(activity, 20).toFloat()
-            setColor(if (action == GemsControl.Action.STOP) GemsD.UP else GemsD.NAVY)
+            setColor(GemsD.NAVY)
         }
         button.setTextColor(0xFFFFFFFF.toInt())
+        stop?.isEnabled = canStop
+        stop?.alpha = if (canStop) 1f else 0.55f
+        stop?.text = when {
+            stopBusy -> "끄는 중…"
+            state == GemsRun.STOPPING -> "종료 중…"
+            else -> "실거래 끄기"
+        }
+        stop?.background = GradientDrawable().apply {
+            cornerRadius = dp(activity, 20).toFloat()
+            setColor(GemsD.UP)
+        }
+        stop?.setTextColor(0xFFFFFFFF.toInt())
     }
 
     /** 스위치 클릭 — 제어 토큰이 없거나 분리되지 않았으면 보내지 않고 안내한다. */
-    private fun onLiveButtonClick(activity: Activity) {
-        if (controlBusy) return
+    private fun onLiveButtonClick(activity: Activity, requested: GemsControl.Action) {
         val ctx = activity.applicationContext
         val action = liveAction(snapshot, runState(snapshot)) ?: return
+        if (action != requested) return
+        val busy = controlAction
+        if (requested == GemsControl.Action.START && busy != null) return
+        if (requested == GemsControl.Action.STOP && busy == GemsControl.Action.STOP) return
         val saved = Prefs.gemsControlToken(ctx)
         val token = GemsControl.controlToken(
             saved, Prefs.gemsRelayToken(ctx), Prefs.gemsSingleReviewToken(ctx), Prefs.gemsToken(ctx)
@@ -2496,14 +2556,14 @@ class GemsPanel(private val host: GemsHost) {
             showControlTokenGuide(activity, saved.isNotBlank())
             return
         }
-        val title = if (action == GemsControl.Action.START) "실거래를 켤까요?" else "실거래를 끌까요?"
+        val titled = if (action == GemsControl.Action.START) "실거래를 지금 켤까요? (즉시 시작)" else "실거래를 끌까요?"
         val message = if (action == GemsControl.Action.START) {
-            "실거래를 켤까요? 실제 주문이 실행될 수 있습니다.\n\n오라클 중계(" + GemsRelay.base(ctx) + ")를 거쳐 집 PC 에 요청합니다.\n계좌 대조와 운영 승인 상태를 먼저 확인하세요."
+            "실거래를 즉시 시작할까요? 실제 주문이 실행될 수 있습니다.\n\n오라클 중계(" + GemsRelay.base(ctx) + ")를 거쳐 집 PC 에 요청합니다.\n계좌 대조와 운영 승인 상태를 먼저 확인하세요.\n\n예약된 자동 시작과 별개로 지금 바로 켜기를 요청하며, 운영 승인 기간 전이면 PC 가 거절합니다."
         } else {
             "실거래를 끌까요?\n\n자동매매 실행기가 중지됩니다. 보유 종목과 미체결 주문은 그대로 남습니다."
         }
         AlertDialog.Builder(activity)
-            .setTitle(title)
+            .setTitle(titled)
             .setMessage(message)
             .setNegativeButton("취소", null)
             .setPositiveButton(if (action == GemsControl.Action.START) "실거래 켜기" else "실거래 끄기") { _, _ ->
@@ -2530,8 +2590,13 @@ class GemsPanel(private val host: GemsHost) {
 
     /** 확인 다이얼로그 뒤 실제 POST — 응답을 사람 말로 보여 주고 성공하면 스냅샷을 다시 읽는다. */
     private fun sendLiveControl(activity: Activity, action: GemsControl.Action, token: String) {
-        if (controlBusy || liveAction(snapshot, runState(snapshot)) != action) return
-        controlBusy = true
+        val busy = controlAction
+        // 시작 요청 중에도 끄기는 나갈 수 있다(같은 끄기 요청이 겹치는 것만 막는다).
+        if (action == GemsControl.Action.START && busy != null) return
+        if (action == GemsControl.Action.STOP && busy == GemsControl.Action.STOP) return
+        if (liveAction(snapshot, runState(snapshot)) != action) return
+        controlAction = action
+        val seq = ++controlSeq
         if (action == GemsControl.Action.START) launch.sent(System.currentTimeMillis())
         render(activity)
         val ctx = activity.applicationContext
@@ -2545,23 +2610,29 @@ class GemsPanel(private val host: GemsHost) {
                 } catch (ignored: Throwable) {
                 }
                 onUi(activity, "실거래 제어") {
-                    controlBusy = false
+                    val mine = seq == controlSeq
                     if (action == GemsControl.Action.START) launch.response(outcome)
+                    if (mine) controlAction = null
                     render(activity)
-                    if (outcome.ok || outcome.pending || outcome.uncertain) {
+                    if (mine) {
+                        if (outcome.ok || outcome.pending || outcome.uncertain) {
+                            host.gemsToast(outcome.message)
+                            refreshAfterControl(activity)
+                        } else {
+                            AlertDialog.Builder(activity)
+                                .setTitle(if (action == GemsControl.Action.START) "실거래 켜기 실패" else "실거래 끄기 실패")
+                                .setMessage(outcome.message)
+                                .setPositiveButton("확인", null)
+                                .show()
+                        }
+                    } else if (!(outcome.ok || outcome.pending || outcome.uncertain)) {
+                        // 뒤이어 다른 제어가 시작돼 이 응답은 최신이 아니지만, 거절 사유는 알려 준다.
                         host.gemsToast(outcome.message)
-                        refreshAfterControl(activity)
-                    } else {
-                        AlertDialog.Builder(activity)
-                            .setTitle(if (action == GemsControl.Action.START) "실거래 켜기 실패" else "실거래 끄기 실패")
-                            .setMessage(outcome.message)
-                            .setPositiveButton("확인", null)
-                            .show()
                     }
                 }
             }
         } catch (t: Throwable) {
-            controlBusy = false
+            if (seq == controlSeq) controlAction = null
             if (action == GemsControl.Action.START) launch.failed()
             try {
                 Prefs.setGemsLastControl(ctx, GemsLink.encodeLog(

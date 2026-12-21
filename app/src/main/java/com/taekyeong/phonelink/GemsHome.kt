@@ -10,13 +10,33 @@ import android.view.inputmethod.EditorInfo
 import org.json.JSONObject
 import java.time.*
 
+/** v5.0.5 — 심사 진단 화면의 선택 상태(전체↔본심사, 이력 필터, 압축 해제 결과). 화면을 다시 그려도 남긴다. */
+internal class GemsDiagUiState {
+    var reasonReviewOnly = false
+    var historyExpanded = false
+    var historyLoading = false
+    var historyRows: List<GemsDiagnostics.Row>? = null
+    var historyError: String? = null
+    var historySourceKey: String? = null
+    var historyLimit = 60
+    var filterVenue: String? = null
+    var filterStrategy: String? = null
+    var filterStage: String? = null
+    var filterReason: String? = null
+    var filterSent: String? = null
+    var sortDurationDesc = false
+    var query: String = ""
+}
+
 internal class GemsHome(
     a:Activity,
     val box:LinearLayout,
     val data:GemsDeskData,
     val open:(String)->Unit,
     /** v4.8.4 — 목록 접기/펼치기를 누르면 이 화면을 다시 그린다. */
-    val redraw:()->Unit = {}
+    val redraw:()->Unit = {},
+    /** v5.0.5 — 심사 진단 화면 선택 상태. */
+    val diagUi:GemsDiagUiState = GemsDiagUiState()
 ):GemsDeskUi(a){
     fun search(){
         box.row().apply{
@@ -295,17 +315,22 @@ internal class GemsHome(
             text = "원격 상태"; textSize = 15f; setTextColor(ink); setTypeface(typeface, Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
         })
-        head.addView(pill(GemsStatus.stateLabel(run, link), when (run) {
-            GemsRun.ACTIVE -> GemsD.GREEN_TINT
-            GemsRun.RESERVED -> GemsD.PURPLE_LIGHT
-            GemsRun.HALTED, GemsRun.FAILED -> 0xFFFFE4E8.toInt()
-            GemsRun.UNKNOWN -> GemsD.ORANGE_LIGHT
+        val live = GemsStatus.liveState(run, st)
+        head.addView(pill(GemsStatus.stateLabel(run, st, link, data.alerts), when (live) {
+            GemsStatus.LiveState.ACTIVE -> GemsD.GREEN_TINT
+            GemsStatus.LiveState.RESERVED -> GemsD.PURPLE_LIGHT
+            GemsStatus.LiveState.STARTING, GemsStatus.LiveState.STOPPING,
+            GemsStatus.LiveState.ACTIVE_LIMITED -> GemsD.ORANGE_LIGHT
+            GemsStatus.LiveState.HALTED, GemsStatus.LiveState.START_FAILED -> 0xFFFFE4E8.toInt()
+            GemsStatus.LiveState.UNKNOWN -> GemsD.ORANGE_LIGHT
             else -> GemsD.TRACK
-        }, when (run) {
-            GemsRun.ACTIVE -> GemsD.GREEN
-            GemsRun.RESERVED -> GemsD.PURPLE
-            GemsRun.HALTED, GemsRun.FAILED -> GemsD.UP
-            GemsRun.UNKNOWN -> GemsD.ORANGE_TEXT
+        }, when (live) {
+            GemsStatus.LiveState.ACTIVE -> GemsD.GREEN
+            GemsStatus.LiveState.RESERVED -> GemsD.PURPLE
+            GemsStatus.LiveState.STARTING, GemsStatus.LiveState.STOPPING,
+            GemsStatus.LiveState.ACTIVE_LIMITED -> GemsD.ORANGE_TEXT
+            GemsStatus.LiveState.HALTED, GemsStatus.LiveState.START_FAILED -> GemsD.UP
+            GemsStatus.LiveState.UNKNOWN -> GemsD.UP
             else -> GemsD.MID
         }))
         card.addView(head)
@@ -316,6 +341,7 @@ internal class GemsHome(
             card.txt("다음 자동 시작   " + GemsStatus.nextStartText(st), 12,
                 if (GemsStatus.nextStart(st) == null) sub else ink, true)
         }
+        card.txt("예약(자동 시작)과 켜기 버튼(즉시 시작)은 따로입니다 · 운영 승인 기간 전 즉시 시작은 PC 가 거절합니다", 11, sub)
         val dataLine = when {
             link.oracleDown -> "오라클 연결 끊김" + (link.oracle.cause?.let { " · $it" } ?: "")
             link.data.conn == GemsLink.Conn.DISCONNECTED ->
@@ -326,7 +352,7 @@ internal class GemsHome(
         card.txt("PC 연결 상태   " + dataLine, 12,
             if (link.oracleDown || link.data.conn == GemsLink.Conn.DISCONNECTED) GemsD.ORANGE_TEXT else ink)
         card.txt(
-            "   PC 자료 " + (link.lastPcAt?.clockLabel() ?: "미수신") +
+            "   마지막 정상 PC 수신 " + (link.lastPcAt?.clockLabel() ?: "미수신") +
                 "   ·   오라클 수신 " + (link.lastRelayAt?.clockLabel() ?: "미수신"),
             11, sub
         )
@@ -358,12 +384,13 @@ internal class GemsHome(
         val st = data.status ?: return
         val runner = st.str("runner")
         val stage = st.str("stage")
-        val label = GemsStatus.stateLabel(data.runState, data.link)
-        val tone = when (data.runState) {
-            GemsRun.ACTIVE -> GemsD.GREEN
-            GemsRun.RESERVED -> GemsD.PURPLE
-            GemsRun.HALTED, GemsRun.FAILED -> GemsD.UP
-            GemsRun.OFF -> GemsD.MID
+        val label = GemsStatus.stateLabel(data.runState, st, data.link, data.alerts)
+        val liveState = GemsStatus.liveState(data.runState, st)
+        val tone = when (liveState) {
+            GemsStatus.LiveState.ACTIVE -> GemsD.GREEN
+            GemsStatus.LiveState.RESERVED -> GemsD.PURPLE
+            GemsStatus.LiveState.HALTED, GemsStatus.LiveState.START_FAILED -> GemsD.UP
+            GemsStatus.LiveState.OFF -> GemsD.MID
             else -> GemsD.ORANGE_TEXT
         }
         val card = box.section()
@@ -372,9 +399,11 @@ internal class GemsHome(
             text = "실거래 · 운영"; textSize = 15f; setTextColor(ink); setTypeface(typeface, Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
         })
-        head.addView(pill(label, when {
-            data.runState == GemsRun.ACTIVE -> GemsD.GREEN_TINT
-            data.runState in setOf(GemsRun.HALTED, GemsRun.FAILED) -> 0xFFFFE4E8.toInt()
+        head.addView(pill(label, when (liveState) {
+            GemsStatus.LiveState.ACTIVE -> GemsD.GREEN_TINT
+            GemsStatus.LiveState.RESERVED -> GemsD.PURPLE_LIGHT
+            GemsStatus.LiveState.HALTED, GemsStatus.LiveState.START_FAILED -> 0xFFFFE4E8.toInt()
+            GemsStatus.LiveState.OFF -> GemsD.TRACK
             else -> GemsD.ORANGE_LIGHT
         }, tone))
         card.addView(head)
@@ -495,12 +524,44 @@ internal class GemsHome(
                 (p.qty.referencePrice?.let { "   ·   기준가 " + GemsOps.wonText(it) + " (" + GemsOps.basisText(p.qty.basis) + ")" } ?: ""),
             12, sub
         )
+        // v5.0.5 — 차단 사유(12종 한국어)·심사 소요시간·10단계 진행이 오면 그대로 보여 준다.
+        p.blockLabel?.let { label ->
+            val code = p.blockCode?.takeIf { it != label && it != p.blockReason }
+            line.txt("차단 사유   " + label + (code?.let { "   ·   " + it } ?: ""), 12, red, true)
+        }
+        p.elapsedText?.let { elapsed ->
+            line.txt(
+                "심사 소요   " + elapsed +
+                    (p.lastPassedStage?.let { "   ·   마지막 통과 단계 " + it } ?: "") +
+                    (p.blockedStage?.let { "   ·   차단 단계 " + it } ?: ""),
+                12, ink
+            )
+        } ?: p.lastPassedStage?.let { line.txt("마지막 통과 단계   " + it + (p.blockedStage?.let { b -> "   ·   차단 단계 " + b } ?: ""), 12, ink) }
+        if (p.stages.isNotEmpty()) {
+            val blocked = p.stages.any { it.status == GemsOps.StageStatus.BLOCKED }
+            line.txt("10단계   " + stageSummary(p.stages), 12, if (blocked) GemsD.UP else sub)
+            for (s in p.stages.filter { it.status == GemsOps.StageStatus.BLOCKED || it.status == GemsOps.StageStatus.CURRENT || it.elapsedMs != null || it.detail != null }) {
+                line.txt(
+                    "   " + s.status.mark + " " + (s.index + 1) + ". " + s.label +
+                        (GemsOps.secondsText(s.elapsedMs)?.let { " · " + it } ?: "") +
+                        (s.detail?.let { " · " + it } ?: ""),
+                    11, if (s.status == GemsOps.StageStatus.BLOCKED) GemsD.UP else sub
+                )
+            }
+        } else if (p.elapsedText != null) {
+            line.txt("단계별 진행 정보는 미연동(PC 운용본이 stages·stage 를 보내면 표시)", 11, sub)
+        }
         p.review.symbol?.let { code ->
             line.isClickable = true
             line.setOnClickListener { StockSheet(a, data, code, p.name ?: "").show() }
         }
         card.addView(line)
         card.addView(View(a).apply { setBackgroundColor(GemsD.BORDER) }, LinearLayout.LayoutParams(-1, dp(1)))
+    }
+
+    private fun stageSummary(stages: List<GemsOps.BuyStage>): String {
+        val short = listOf("포착", "조건", "자료", "뉴스", "계좌", "수량", "검증", "전송", "접수", "체결")
+        return stages.joinToString(" ") { (it.index + 1).toString() + it.status.mark + short.getOrElse(it.index) { idx -> stages[idx].label } }
     }
 
     /**
@@ -836,5 +897,691 @@ internal class GemsHome(
             txt("가격 변화는 실현손익과 구분합니다. 미응답은 점수에 포함하지 않아요.",12,sub)
             txt("보여 주는 것은 후보의 사후 가격 변화이고, 실현 수익률은 위 실현손익 칸입니다.",11,sub)
         }
+    }
+    // ------------------------------------------------------------ v5.0.5 운영 구성·심사 진단(rule_diagnostics)
+
+    private fun fmtNum(v: Long): String = GemsJson.group(v)
+
+    private fun nameFor(symbol: String?): String {
+        val code = symbol?.trim() ?: return ""
+        return data.scanNames[code]
+            ?: data.positions.firstOrNull { it.str("symbol") == code }?.str("name")
+            ?: data.orders.firstOrNull { it.str("symbol") == code }?.str("name")
+            ?: ""
+    }
+
+    /** 운영 현황 맨 위 8개 구성 바로가기 — 2줄 4칸으로 한눈에 보여 준다. */
+    fun quickMenu(entries: List<Pair<String, String>>, open: (String) -> Unit) {
+        val card = box.section()
+        card.txt("GEMS 메뉴", 15, ink, true)
+        card.txt("운영 현황 · 매수 진행 · 자료 준비 현황 · 종목 검색 · 보유 종목 · 매매일지 · 수익률 · 뉴스·공시", 11, sub)
+        var row: LinearLayout? = null
+        entries.forEachIndexed { i, (key, label) ->
+            if (i % 4 == 0) {
+                row = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL }
+                card.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+            }
+            val btn = TextView(a).apply {
+                text = label; textSize = 11.5f; gravity = Gravity.CENTER
+                setTypeface(typeface, Typeface.BOLD); setTextColor(ink)
+                background = bg(GemsD.CARD, 14, GemsD.BORDER)
+                setPadding(dp(4), dp(10), dp(4), dp(10))
+                isClickable = true; minHeight = dp(46)
+                setOnClickListener { open(key) }
+            }
+            row?.addView(btn, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(4) })
+        }
+    }
+
+    /** 종목 검색 허브 — 종목 검색 입력칸은 위에 있고, 장중·종가·기록·차트 화면으로 바로 간다. */
+    fun searchHub(open: (String) -> Unit) {
+        val card = box.section()
+        card.txt("종목 검색", 15, ink, true)
+        card.txt("종목명·6자리 코드로 차트와 판단 근거를 열거나, 아래 검색 화면으로 바로 갑니다", 12, sub)
+        val entries = listOf(
+            "장중 검색 (" + data.live.size + "종목)" to GemsPanel.MENU_INTRADAY,
+            "종가 검색 (" + data.close.size + "종목)" to GemsPanel.MENU_CANDIDATES,
+            "검색 기록" to GemsPanel.MENU_HISTORY,
+            "시장 차트" to GemsPanel.MENU_MARKET
+        )
+        var row: LinearLayout? = null
+        entries.forEachIndexed { i, (label, key) ->
+            if (i % 2 == 0) {
+                row = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL }
+                card.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+            }
+            val btn = TextView(a).apply {
+                text = label; textSize = 12.5f; gravity = Gravity.CENTER
+                setTypeface(typeface, Typeface.BOLD); setTextColor(ink)
+                background = bg(GemsD.CARD, 14, GemsD.BORDER)
+                setPadding(dp(6), dp(11), dp(6), dp(11))
+                isClickable = true; minHeight = dp(44)
+                setOnClickListener { open(key) }
+            }
+            row?.addView(btn, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(4) })
+        }
+        data.diagnostics?.all?.let { all ->
+            card.txt(
+                "오늘 심사 전체 " + (all.count?.let { fmtNum(it) + "건" } ?: "미수신") +
+                    " · 사전 확인 " + (data.diagnostics?.precheck?.count?.let { fmtNum(it) + "건" } ?: "--") +
+                    " · 매수 본심사 " + (data.diagnostics?.review?.count?.let { fmtNum(it) + "건" } ?: "--"),
+                11, sub
+            )
+        }
+    }
+
+    /** 운영 현황 상단의 오늘 심사 요약. 진단 블록이 없거나 모르는 버전이면 미연동으로 둔다. */
+    fun diagBrief() {
+        val d = data.diagnostics
+        val card = box.section()
+        card.txt("오늘 심사 현황", 15, ink, true)
+        if (d == null) {
+            val v = data.diagnosticsVersion
+            card.txt(
+                if (v != null) "심사 진단(rule_diagnostics v$v) · 이 앱은 v1만 지원 · 미연동"
+                else "심사 진단(rule_diagnostics) 블록 미연동",
+                12, sub
+            )
+            return
+        }
+        val all = d.all
+        card.txt(
+            "전체 심사 " + (all?.count?.let { fmtNum(it) + "건" } ?: "미수신") +
+                " (중복 제외 종목 " + (all?.symbols?.let { fmtNum(it) + "개" } ?: "--") + ")",
+            13, ink, true
+        )
+        card.txt(
+            "사전 확인 " + (d.precheck?.count?.let { fmtNum(it) + "건" } ?: "--") +
+                "   ·   매수 본심사 " + (d.review?.count?.let { fmtNum(it) + "건" } ?: "--") +
+                "   ·   주문 전송 " + (all?.sent?.let { fmtNum(it) + "건" } ?: "--") +
+                "   ·   실제 체결 기록 " + data.executions.size + "건",
+            12, ink, true
+        )
+        card.txt("평균 " + GemsDiagnostics.secondsText(all?.avgMs) + " · 최장 " + GemsDiagnostics.secondsText(all?.maxMs) + " · 40초 초과 " + (all?.over40s?.let { it.toString() + "건" } ?: "--"), 12, sub)
+        card.action("매수 진행 현황 보기  ›") { open(GemsPanel.MENU_PROGRESS) }
+    }
+
+    /** 매수 진행 화면 — 진행 현황 + 차단 사유 분석 + 종목별 심사 내역 + 전체 이력 검색. */
+    fun progressScreen() {
+        val guide = box.section()
+        guide.txt("매수 심사 10단계", 15, ink, true)
+        guide.txt(GemsOps.BUY_STAGES.joinToString(" → "), 12, sub)
+        guide.txt("PC 가 단계 정보를 보내면 종목별 진행·소요시간·차단 단계가 표시됩니다. 없으면 확인 불가로 둡니다.", 11, sub)
+        opsBuyProgress()
+        val d = data.diagnostics
+        if (d == null) {
+            val miss = box.section()
+            miss.txt("심사 진단 API (rule_diagnostics)", 15, ink, true)
+            val v = data.diagnosticsVersion
+            miss.txt(
+                if (v != null) "지원하지 않는 버전($v)입니다 · 이 앱은 version 1만 읽습니다 · 미연동"
+                else "rule_diagnostics 블록이 아직 오지 않았습니다 · 미연동",
+                12, GemsD.ORANGE_TEXT, true
+            )
+            miss.txt("오면 전체/사전 확인/매수 본심사 집계, 13종 차단 사유, 종목별 심사 내역, 전체 이력 검색이 여기에 표시됩니다.", 11, sub)
+            return
+        }
+        diagSummaryCard(d)
+        diagReasonsCard(d)
+        diagRowsCards(d)
+        diagHistoryCard(d)
+    }
+
+    private fun diagSummaryCard(d: GemsDiagnostics.Diagnostics) {
+        val all = d.all
+        val pre = d.precheck
+        val rev = d.review
+        val card = box.section()
+        val head = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        head.addView(TextView(a).apply {
+            text = "매수 진행 현황"; textSize = 15f; setTextColor(ink); setTypeface(typeface, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        })
+        head.addView(pill(d.day ?: "날짜 미수신", GemsD.PURPLE_LIGHT, blue))
+        card.addView(head)
+        card.txt(
+            "발행 " + (d.publishedAt?.clockLabel() ?: "미수신") +
+                "   ·   authority " + (d.authority ?: "미수신") +
+                "   ·   형식 오류 " + (d.invalidRecords?.let { it.toString() + "건" } ?: "미수신"),
+            11, sub
+        )
+        card.txt(
+            "전체 심사 " + (all?.count?.let { fmtNum(it) + "건" } ?: "미수신") +
+                "   ·   중복 제외 종목 " + (all?.symbols?.let { fmtNum(it) + "개" } ?: "미수신"),
+            14, ink, true
+        )
+        card.txt("사전 확인   " + (pre?.count?.let { fmtNum(it) + "건" } ?: "미수신") + "  (본심사 진행 안 함)", 13, blue, true)
+        card.txt("매수 본심사   " + (rev?.count?.let { fmtNum(it) + "건" } ?: "미수신") + "  (본심사 1회 이상)", 13, teal, true)
+        card.txt(
+            "주문 전송 " + (all?.sent?.let { fmtNum(it) + "건" } ?: "미수신") +
+                "   ·   전송 미확인 " + (all?.unknownSent?.let { it.toString() + "건" } ?: "미수신") +
+                "   ·   실제 체결 기록 " + data.executions.size + "건",
+            13, ink, true
+        )
+        card.txt("자료 부족 종목   " + (all?.missingSymbols?.let { fmtNum(it) + "개" } ?: "미수신"), 12, ink)
+        card.txt(
+            "심사시간 평균 " + GemsDiagnostics.secondsText(all?.avgMs) +
+                "   ·   최장 " + GemsDiagnostics.secondsText(all?.maxMs) +
+                "   ·   P50 " + GemsDiagnostics.secondsText(all?.p50Ms) +
+                "   ·   P95 " + GemsDiagnostics.secondsText(all?.p95Ms),
+            12, ink
+        )
+        card.txt(
+            "40초 초과 " + (all?.over40s?.let { it.toString() + "건" } ?: "미수신") +
+                "   ·   API 호출 " + (all?.apiCount?.let { fmtNum(it) + "회" } ?: "미수신") +
+                "   ·   API 대기 합계 " + GemsDiagnostics.secondsText(all?.apiWaitMs) +
+                "   ·   최장 단일 대기 " + GemsDiagnostics.secondsText(all?.apiMaxWaitMs),
+            12, ink
+        )
+        card.txt(
+            "재조회 " + (all?.refreshCount?.let { it.toString() + "회" } ?: "미수신") +
+                "   ·   과거자료 요청 " + (all?.historyRequests?.let { it.toString() + "회" } ?: "미수신") +
+                "   ·   자료 있음 관측 " + (all?.historyKnown?.let { fmtNum(it) + "건" } ?: "미수신"),
+            12, sub
+        )
+        val krx = d.venues["KRX"]
+        val nxt = d.venues["NXT"]
+        card.txt(
+            "KRX " + (krx?.count?.let { fmtNum(it) + "건" } ?: "미수신") + " (종목 " + (krx?.symbols?.let { fmtNum(it) + "개" } ?: "--") + ")" +
+                "   ·   NXT " + (nxt?.count?.let { fmtNum(it) + "건" } ?: "미수신") + " (종목 " + (nxt?.symbols?.let { fmtNum(it) + "개" } ?: "--") + ")",
+            12, ink
+        )
+        card.txt("사전 확인과 매수 본심사는 따로 셉니다 · API 대기 합계는 병렬 호출 합이라 실제 경과시간과 다를 수 있습니다 · sent=true는 주문 전송 경로 호출이라는 뜻이며 접수·체결은 주문·체결 원장으로 확인합니다.", 11, sub)
+    }
+
+    private fun diagReasonsCard(d: GemsDiagnostics.Diagnostics) {
+        val reviewOnly = diagUi.reasonReviewOnly
+        val summary = if (reviewOnly) d.review else d.all
+        val reasons = summary?.reasons?.toMap().orEmpty()
+        val buckets = GemsDiagnostics.reasonBuckets(reasons)
+        val peak = buckets.maxOfOrNull { it.count } ?: 0L
+        val card = box.section()
+        val head = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        head.addView(TextView(a).apply {
+            text = "매수 차단 사유 분석"; textSize = 15f; setTextColor(ink); setTypeface(typeface, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        })
+        head.addView(pill(if (reviewOnly) "매수 본심사" else "전체", GemsD.PURPLE_LIGHT, blue))
+        card.addView(head)
+        card.txt(
+            (if (reviewOnly) "매수 본심사" else "전체 심사") + " " + (summary?.count?.let { fmtNum(it) + "건" } ?: "미수신") +
+                " 기준 · 13종 차단 사유 (막대 길이는 가장 많은 사유 대비)",
+            12, sub
+        )
+        for (b in buckets) {
+            val frac = if (peak > 0) b.count.toDouble() / peak else 0.0
+            card.comparisonBar(b.label, fmtNum(b.count) + "건", frac, if (b.count > 0) GemsD.PURPLE else GemsD.SUB_LIGHT)
+        }
+        card.action(if (reviewOnly) "전체 통계로 전환" else "매수 본심사 통계로 전환") {
+            diagUi.reasonReviewOnly = !diagUi.reasonReviewOnly
+            redraw()
+        }
+        card.txt("자료 부족을 매수 조건 미충족으로 합치지 않습니다 · 위험 심사 차단을 증권사 주문 거절로 표시하지 않습니다.", 11, sub)
+    }
+
+    private fun diagRowsCards(d: GemsDiagnostics.Diagnostics) {
+        val card = box.section()
+        card.txt("종목별 매수 심사 내역", 15, ink, true)
+        card.txt(
+            "사전 확인 " + (d.precheck?.count?.let { fmtNum(it) + "건" } ?: "--") +
+                " · 매수 본심사 " + (d.review?.count?.let { fmtNum(it) + "건" } ?: "--") +
+                " · 최근 완료 최대 " + GemsDiagnostics.MAX_RECENT + "건과 실제 본심사 최대 " + GemsDiagnostics.MAX_REVIEWS + "건만 표시합니다",
+            12, sub
+        )
+        if (d.reviews.isEmpty()) {
+            card.txt("매수 본심사 기록 0건 (빈 목록은 표시할 본심사가 없다는 뜻)", 12, sub)
+        } else if (card.listToggle("diag-reviews", d.reviews.size, "매수 본심사 " + d.reviews.size + "건", redraw)) {
+            for (r in d.reviews) rowCard(card, r)
+        }
+        val recent = box.section()
+        recent.txt("최근 완료 심사 " + d.recent.size + "건 (최대 " + GemsDiagnostics.MAX_RECENT + "건)", 14, ink, true)
+        if (d.recent.isEmpty()) {
+            recent.txt("최근 완료 기록 0건 (빈 목록)", 12, sub)
+        } else if (recent.listToggle("diag-recent", d.recent.size, "최근 기록", redraw)) {
+            for (r in d.recent) rowCard(recent, r)
+        }
+        recent.txt("종목을 누르면 API별 대기·응답 시간과 단계별 시간 소비 상세가 열립니다.", 11, sub)
+    }
+
+    private fun rowCard(card: LinearLayout, row: GemsDiagnostics.Row) {
+        val line = column()
+        line.setPadding(0, dp(8), 0, dp(8))
+        val head = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val name = row.name?.takeIf { it.isNotBlank() } ?: nameFor(row.symbol)
+        head.addView(TextView(a).apply {
+            text = (name.ifBlank { "이름 미수신" }) + "   " + (row.symbol ?: "코드 미수신")
+            textSize = 14f; setTextColor(ink); setTypeface(typeface, Typeface.BOLD)
+            maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        })
+        head.addView(pill(
+            row.stageText,
+            if (row.stage.equals("REVIEW", true)) GemsD.GREEN_TINT else GemsD.PURPLE_LIGHT,
+            if (row.stage.equals("REVIEW", true)) GemsD.GREEN else blue
+        ).apply { layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) } })
+        line.addView(head)
+        line.txt(
+            (row.at?.clockLabel() ?: "시각 미수신") + "   ·   " + GemsDiagnostics.venueLabel(row.venue) +
+                "   ·   " + row.strategyText + "   ·   총 소요 " + row.totalText,
+            12, sub
+        )
+        val reasonLine = row.reasonText + (row.reason?.takeIf { it.isNotBlank() && it != row.reasonText }?.let { "   (" + it + ")" } ?: "")
+        line.txt("사유   " + reasonLine, 12, if (row.reason == null) sub else red, true)
+        line.txt(
+            "대기열 " + GemsDiagnostics.secondsText(row.queueMs) +
+                "   ·   API " + (row.apiCount?.let { it.toString() + "회" } ?: "--") +
+                " (대기 " + GemsDiagnostics.secondsText(row.apiWaitMs) + " / 응답 " + GemsDiagnostics.secondsText(row.apiResponseMs) + ")" +
+                "   ·   재조회 " + (row.refreshCount?.let { it.toString() + "회" } ?: "--") +
+                "   ·   " + GemsDiagnostics.sentLabel(row.sent),
+            11, sub
+        )
+        line.isClickable = true
+        line.setOnClickListener { openRowDetail(row) }
+        card.addView(line)
+        card.addView(View(a).apply { setBackgroundColor(GemsD.BORDER) }, LinearLayout.LayoutParams(-1, dp(1)))
+    }
+
+    /** 종목별 상세 — API별 대기·응답 시간과 단계별 시간 소비 막대. */
+    private fun openRowDetail(row: GemsDiagnostics.Row) {
+        try {
+            val scroll = ScrollView(a)
+            val col = LinearLayout(a).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(18), dp(10), dp(18), dp(6))
+            }
+            scroll.addView(col)
+            val name = row.name?.takeIf { it.isNotBlank() } ?: nameFor(row.symbol)
+            col.txt((name.ifBlank { "이름 미수신" }) + "   " + (row.symbol ?: "코드 미수신"), 16, ink, true)
+            row.at?.clockLabel()?.let { col.txt("포착 시각   " + it, 12, sub) }
+            col.txt("거래소 " + GemsDiagnostics.venueLabel(row.venue) + "   ·   단계 " + row.stageText + "   ·   전략 " + row.strategyText, 12, ink)
+            col.txt("사유   " + row.reasonText + (row.reason?.takeIf { it.isNotBlank() && it != row.reasonText }?.let { "  (" + it + ")" } ?: ""), 13, red, true)
+            col.txt(
+                "총 소요 " + row.totalText + "   ·   대기열 " + GemsDiagnostics.secondsText(row.queueMs) +
+                    "   ·   본심사 시도 " + (row.attempts?.let { it.toString() + "회" } ?: "--"),
+                12, ink
+            )
+            col.txt(
+                "API 호출 " + (row.apiCount?.let { it.toString() + "회" } ?: "--") +
+                    "   ·   API 대기 합계 " + GemsDiagnostics.secondsText(row.apiWaitMs) +
+                    "   ·   최장 단일 대기 " + GemsDiagnostics.secondsText(row.apiMaxWaitMs) +
+                    "   ·   응답 합계 " + GemsDiagnostics.secondsText(row.apiResponseMs),
+                12, ink
+            )
+            col.txt(
+                "과거자료 요청 " + (row.historyRequests?.let { it.toString() + "회" } ?: "--") +
+                    "   ·   재조회 " + (row.refreshCount?.let { it.toString() + "회" } ?: "--") +
+                    "   ·   전송 " + GemsDiagnostics.sentLabel(row.sent),
+                12, sub
+            )
+            col.txt("sent=true는 주문 전송 경로 호출이라는 뜻입니다 · 증권사 접수·거절·체결은 기존 주문·체결 원장으로 확인합니다.", 11, sub)
+            if (row.missing.isNotEmpty()) {
+                col.txt("부족한 입력   " + row.missing.joinToString(", ") { GemsDiagnostics.missingLabel(it) + " (" + it + ")" }, 12, GemsD.ORANGE_TEXT, true)
+            }
+            val total = row.totalMs
+            if (total != null && total > 0.0) {
+                col.txt("단계별 시간 소비", 13, ink, true)
+                val queue = row.queueMs ?: 0.0
+                val wait = row.apiWaitMs ?: 0.0
+                val resp = row.apiResponseMs ?: 0.0
+                val other = total - queue - wait - resp
+                fun bar(label: String, detail: String, value: Double?, color: Int) {
+                    col.comparisonBar(label, detail, value?.let { (it / total).coerceIn(0.0, 1.0) }, color)
+                }
+                bar("대기열", GemsDiagnostics.secondsText(row.queueMs), row.queueMs, GemsD.ORANGE)
+                bar("API 대기 합계", GemsDiagnostics.secondsText(row.apiWaitMs), row.apiWaitMs, GemsD.PURPLE)
+                bar("API 응답 합계", GemsDiagnostics.secondsText(row.apiResponseMs), row.apiResponseMs, GemsD.BLUE)
+                if (other > 0.0) bar("그 밖(계산)", GemsDiagnostics.secondsText(other), other, GemsD.SUB_LIGHT)
+                col.txt("API 대기 합계는 병렬 호출의 합이라 실제 경과시간과 다를 수 있습니다.", 11, sub)
+            }
+            if (row.api.isNotEmpty()) {
+                col.txt("API별 대기·응답 (" + row.api.size + "건)", 13, ink, true)
+                val peak = row.api.maxOfOrNull { maxOf(it.waitMs ?: 0.0, it.responseMs ?: 0.0) } ?: 0.0
+                for (call in row.api) {
+                    col.txt(
+                        (call.tr ?: "tr 미수신") + "   ·   대기 " + GemsDiagnostics.secondsText(call.waitMs) +
+                            "   ·   응답 " + GemsDiagnostics.secondsText(call.responseMs) +
+                            "   ·   " + (call.status ?: "상태 미수신") +
+                            "   ·   첫 포착 +" + GemsDiagnostics.secondsText(call.atMs),
+                        11, sub
+                    )
+                    if (peak > 0.0 && (call.waitMs ?: 0.0) > 0.0) {
+                        col.comparisonBar((call.tr ?: "") + " 대기", GemsDiagnostics.secondsText(call.waitMs), (call.waitMs ?: 0.0) / peak, GemsD.ORANGE)
+                    }
+                    if (peak > 0.0 && (call.responseMs ?: 0.0) > 0.0) {
+                        col.comparisonBar("", "응답 " + GemsDiagnostics.secondsText(call.responseMs), (call.responseMs ?: 0.0) / peak, GemsD.BLUE)
+                    }
+                }
+            }
+            if (row.refresh.isNotEmpty()) {
+                col.txt("재조회 기록", 13, ink, true)
+                for (r in row.refresh) {
+                    col.txt("   +" + GemsDiagnostics.secondsText(r.atMs) + "   ·   " + (r.reason ?: "사유 미수신"), 11, sub)
+                }
+            }
+            AlertDialog.Builder(a)
+                .setTitle("종목별 매수 심사 상세")
+                .setView(scroll)
+                .setPositiveButton("닫기", null)
+                .show()
+        } catch (t: Throwable) {
+            Toast.makeText(a, "상세를 열지 못했습니다", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /** 압축 이력(history.rows_zlib_base64)을 작업 스레드에서 푼다. 결과는 diagUi 에 남긴다. */
+    private fun ensureHistoryLoaded() {
+        val d = data.diagnostics ?: return
+        val h = d.history ?: return
+        val srcKey = listOf(d.publishedAt ?: "", d.day ?: "", h.total?.toString() ?: "", h.included?.toString() ?: "").joinToString("|")
+        if (diagUi.historyLoading) return
+        if (diagUi.historyRows != null && diagUi.historySourceKey == srcKey) return
+        diagUi.historyLoading = true
+        diagUi.historyError = null
+        val names = data.scanNames
+        try {
+            Bg.start("gems-diag-history") {
+                val decoded = GemsDiagnostics.decodeHistory(h, names)
+                a.runOnUiThread {
+                    diagUi.historyLoading = false
+                    if (a.isFinishing || a.isDestroyed) return@runOnUiThread
+                    if (decoded.ok) {
+                        diagUi.historyRows = decoded.rows
+                        diagUi.historyError = null
+                        diagUi.historySourceKey = srcKey
+                        diagUi.historyLimit = 60
+                    } else {
+                        diagUi.historyError = decoded.error ?: "압축 이력을 풀지 못했습니다"
+                        diagUi.historyRows = null
+                    }
+                    redraw()
+                }
+            }
+        } catch (t: Throwable) {
+            diagUi.historyLoading = false
+            diagUi.historyError = "이력 압축 해제를 시작하지 못했습니다 · " + t.javaClass.simpleName
+        }
+    }
+
+    private fun LinearLayout.filterChips(title: String, options: List<Pair<String?, String>>, selected: String?, onPick: (String?) -> Unit) {
+        txt(title, 12, ink, true)
+        var row: LinearLayout? = null
+        options.forEachIndexed { i, (value, label) ->
+            if (i % 3 == 0) {
+                row = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL }
+                addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(3) })
+            }
+            val on = value == selected
+            val btn = TextView(a).apply {
+                text = label; textSize = 11.5f; gravity = Gravity.CENTER
+                setTextColor(if (on) 0xFFFFFFFF.toInt() else ink)
+                background = bg(if (on) GemsD.NAVY else GemsD.CARD, 14, if (on) GemsD.NAVY else GemsD.BORDER)
+                setPadding(dp(4), dp(8), dp(4), dp(8))
+                minHeight = dp(38); isClickable = true
+                setOnClickListener { onPick(value); redraw() }
+            }
+            row?.addView(btn, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(4) })
+        }
+    }
+
+    /** 전체 심사 이력 검색 — 7종 필터, 압축 해제는 작업 스레드에서만. */
+    private fun diagHistoryCard(d: GemsDiagnostics.Diagnostics) {
+        val h = d.history
+        val card = box.section()
+        val head = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        head.addView(TextView(a).apply {
+            text = "전체 심사 이력 검색"; textSize = 15f; setTextColor(ink); setTypeface(typeface, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        })
+        head.addView(pill(if (h == null) "미연동" else "history", GemsD.PURPLE_LIGHT, blue))
+        card.addView(head)
+        if (h == null) {
+            card.txt("history 블록이 없습니다 · 미연동", 12, sub)
+            return
+        }
+        card.txt(
+            "history total " + (h.total?.let { fmtNum(it) + "건" } ?: "미수신") +
+                "   ·   included " + (h.included?.let { fmtNum(it) + "건" } ?: "미수신") +
+                "   ·   truncated " + (h.truncated?.let { if (it) "예" else "아니오" } ?: "미수신"),
+            12, ink
+        )
+        if (h.truncated == true || (h.included != null && h.total != null && h.included!! < h.total!!)) {
+            card.txt("일부 이력만 제공됩니다 · 전체 " + fmtNum(h.total!!) + "건 중 " + fmtNum(h.included!!) + "건", 12, GemsD.ORANGE_TEXT, true)
+        }
+        if (h.rowsZlibBase64.isNullOrBlank()) {
+            card.txt("압축 이력이 없습니다 · 빈 목록은 표시할 기록이 없다는 뜻입니다", 12, sub)
+            return
+        }
+        if (!diagUi.historyExpanded) {
+            card.action("전체 심사 이력 펼치기 (압축 해제)") {
+                diagUi.historyExpanded = true
+                ensureHistoryLoaded()
+                redraw()
+            }
+            card.txt("과거 종목 조회에서만 작업 스레드로 Base64 → zlib → UTF-8 JSON 을 풀며, 해제 크기 상한은 8,000,000바이트입니다.", 11, sub)
+            return
+        }
+        ensureHistoryLoaded()
+        card.action("이력 접기") { diagUi.historyExpanded = false; redraw() }
+        if (diagUi.historyLoading) {
+            card.txt("압축 이력을 푸는 중… (작업 스레드)", 12, GemsD.ORANGE_TEXT, true)
+            return
+        }
+        diagUi.historyError?.let { err ->
+            card.txt("이력 압축 해제 실패 · " + err, 12, red, true)
+            card.action("다시 시도") {
+                diagUi.historyRows = null
+                diagUi.historyError = null
+                diagUi.historySourceKey = null
+                ensureHistoryLoaded()
+                redraw()
+            }
+            return
+        }
+        val rows = diagUi.historyRows ?: return
+        if (rows.isEmpty()) {
+            card.txt("압축 이력 0건 · 표시할 기록이 없습니다", 12, sub)
+            return
+        }
+        card.txt("압축 해제 완료 " + fmtNum(rows.size.toLong()) + "건", 12, sub)
+
+        val input = EditText(a).apply {
+            setText(diagUi.query)
+            hint = "종목명 또는 6자리 코드"
+            setHintTextColor(sub); setTextColor(ink); textSize = 13f
+            setSingleLine(true)
+            setImeOptions(EditorInfo.IME_ACTION_SEARCH)
+            background = bg(GemsD.CARD, 14, GemsD.BORDER)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+        }
+        card.addView(input, LinearLayout.LayoutParams(-1, dp(42)).apply { topMargin = dp(6) })
+        card.action("검색 적용") {
+            diagUi.query = input.text.toString().trim()
+            diagUi.historyLimit = 60
+            redraw()
+        }
+        card.filterChips("거래소", listOf(null to "전체", "KRX" to "KRX", "NXT" to "NXT"), diagUi.filterVenue) {
+            diagUi.filterVenue = it; diagUi.historyLimit = 60
+        }
+        card.filterChips("전략", listOf(null to "전체", "SWING" to "종가 스윙", "OPEN" to "장초 돌파", "BAND" to "볼린저 하단 복귀"), diagUi.filterStrategy) {
+            diagUi.filterStrategy = it; diagUi.historyLimit = 60
+        }
+        card.filterChips("단계", listOf(null to "전체", "PRECHECK" to "사전 확인", "REVIEW" to "매수 본심사"), diagUi.filterStage) {
+            diagUi.filterStage = it; diagUi.historyLimit = 60
+        }
+        card.filterChips("전송", listOf(null to "전체", "SENT" to "전송", "NOT_SENT" to "미전송", "UNKNOWN" to "미확인"), diagUi.filterSent) {
+            diagUi.filterSent = it; diagUi.historyLimit = 60
+        }
+        card.filterChips("정렬", listOf("NEW" to "최신순", "LONG" to "심사시간 긴 순"), if (diagUi.sortDurationDesc) "LONG" else "NEW") {
+            diagUi.sortDurationDesc = it == "LONG"; diagUi.historyLimit = 60
+        }
+        val reasonCounts = rows.groupingBy { it.reasonGroup }.eachCount().entries
+            .sortedByDescending { it.value }.map { it.key to it.value }
+        val reasonOptions = ArrayList<Pair<String?, String>>()
+        reasonOptions.add(null to "전체")
+        for ((label, n) in reasonCounts) reasonOptions.add((label as String?) to (label + " " + fmtNum(n.toLong())))
+        card.filterChips("차단 사유", reasonOptions, diagUi.filterReason) {
+            diagUi.filterReason = it; diagUi.historyLimit = 60
+        }
+        val filtered = GemsDiagnostics.filterHistory(
+            rows,
+            GemsDiagnostics.HistoryFilter(
+                venue = diagUi.filterVenue,
+                strategy = diagUi.filterStrategy,
+                stage = diagUi.filterStage,
+                query = diagUi.query,
+                reason = diagUi.filterReason,
+                sent = diagUi.filterSent,
+                sortByDurationDesc = diagUi.sortDurationDesc,
+                names = data.scanNames
+            )
+        )
+        val stats = GemsDiagnostics.rowStats(filtered)
+        card.txt(
+            "조건에 맞는 기록 " + fmtNum(filtered.size.toLong()) + "건 / 전체 " + fmtNum(rows.size.toLong()) + "건" +
+                "   ·   평균 " + GemsDiagnostics.secondsText(stats.first) + " / 최장 " + GemsDiagnostics.secondsText(stats.second),
+            12, ink, true
+        )
+        if (filtered.isEmpty()) {
+            card.txt("조건에 맞는 심사 이력이 없습니다", 12, sub)
+            return
+        }
+        val shown = filtered.take(diagUi.historyLimit)
+        for (r in shown) rowCard(card, r)
+        if (filtered.size > shown.size) {
+            card.action("더 보기 (" + fmtNum((filtered.size - shown.size).toLong()) + "건 남음)") {
+                diagUi.historyLimit += 60
+                redraw()
+            }
+        }
+        card.txt("history.columns 순서로 매핑한 압축 이력입니다 · api·refresh 상세 배열은 history에 없습니다 · 오래된 이력부터 줄여 보낸 자료입니다.", 11, sub)
+    }
+
+    /**
+     * 자료 준비 현황 — rule_diagnostics.readiness 9종 진행률 막대와 작업기·우선순위·대기 현황.
+     * 블록이 없거나 모르는 버전이면 미연동으로 두고, 오라클 funnel·계좌에서 받는 값만 따로 보여 준다.
+     */
+    fun readiness() {
+        val d = data.diagnostics
+        val r = d?.readiness
+        val card = box.section()
+        val head = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        head.addView(TextView(a).apply {
+            text = "자료 준비 현황"; textSize = 15f; setTextColor(ink); setTypeface(typeface, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        })
+        if (r == null) {
+            head.addView(pill("미연동", GemsD.ORANGE_LIGHT, GemsD.ORANGE_TEXT))
+            card.addView(head)
+            val v = data.diagnosticsVersion
+            card.txt(
+                if (data.diagnostics == null && v != null) "rule_diagnostics 버전 $v · 이 앱은 버전 1만 지원 · 미연동"
+                else "rule_diagnostics.readiness 블록 미연동",
+                12, GemsD.ORANGE_TEXT, true
+            )
+            legacyReadiness(card)
+            return
+        }
+        val runner = data.status.str("runner")
+        val pcFresh = data.fresh
+        val fr = GemsDiagnostics.freshness(r, runner, pcFresh, LocalDateTime.now(seoul))
+        head.addView(pill(if (fr.isCurrent) "현재" else fr.tags.joinToString(" · ").ifBlank { "과거 기록" },
+            if (fr.isCurrent) GemsD.GREEN_TINT else GemsD.ORANGE_LIGHT,
+            if (fr.isCurrent) GemsD.GREEN else GemsD.ORANGE_TEXT, 10f))
+        card.addView(head)
+        card.txt(
+            "시장 " + (r.market ?: "미수신") + "   ·   검색 대상 " + (r.total?.let { fmtNum(it) + "개" } ?: "미수신") +
+                "   ·   관측 " + (r.at?.clockLabel() ?: "시각 미수신"),
+            12, sub
+        )
+        if (fr.isCurrent) {
+            card.txt("현재 자료 · 실거래 ACTIVE · 최신 PC 상태 · readiness.current=true · 40초 미만", 12, GemsD.GREEN, true)
+        } else {
+            card.txt(
+                "표시 " + fr.tags.joinToString(" · ") +
+                    " (현재로 보려면 실거래 ACTIVE·최신 PC 상태·readiness.current=true·40초 미만이 모두 필요)",
+                12, GemsD.ORANGE_TEXT, true
+            )
+        }
+        card.txt("자료 준비율 9종 (pct는 0~100 백분율 그대로)", 13, ink, true)
+        for (item in r.items()) {
+            val pct = item.pct
+            card.txt(
+                item.label + "  (" + item.key + ")   " +
+                    (item.count?.let { fmtNum(it) + "개" } ?: "미수신") +
+                    "   ·   " + (pct?.let { it.fmt(2) + "%" } ?: "--%"),
+                12, ink, true
+            )
+            val track = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; background = bg(GemsD.TRACK, 99) }
+            val frac = ((pct ?: 0.0).coerceIn(0.0, 100.0) / 100.0).toFloat()
+            if (frac > 0f) {
+                track.addView(View(a).apply { background = bg(if (item.key == "QUOTE_READY") GemsD.ORANGE else GemsD.PURPLE, 99) }, LinearLayout.LayoutParams(0, dp(7), frac))
+                if (frac < 1f) track.addView(View(a), LinearLayout.LayoutParams(0, dp(7), 1f - frac))
+            } else {
+                track.addView(View(a), LinearLayout.LayoutParams(-1, dp(7)))
+            }
+            card.addView(track, LinearLayout.LayoutParams(-1, dp(7)).apply { topMargin = dp(2); bottomMargin = dp(5) })
+        }
+        card.txt("QUOTE_READY 0은 주문 직전 심사용 호가가 확인된 종목 수가 0이라는 뜻이며 시세 연결 장애로 단정하지 않습니다 · null(미수신)과 실제 0을 구분합니다.", 11, sub)
+        card.txt("작업기 · 대기 현황", 13, ink, true)
+        card.txt(
+            "당일 첫 봉 확인(opening) " + (r.opening?.let { fmtNum(it) + "개" } ?: "미수신") +
+                "   ·   부분/누락 " + (r.partialOrMissing?.let { fmtNum(it) } ?: "미수신") +
+                "   ·   전체 누락 " + (r.missingAll?.let { fmtNum(it) } ?: "미수신"),
+            12, ink
+        )
+        card.txt(
+            "복구 대기(recovering) " + (r.recovering?.let { fmtNum(it) } ?: "미수신") +
+                "   ·   완료 " + (r.finished?.let { fmtNum(it) } ?: "미수신") +
+                "   ·   심사 중 " + (r.reviewing?.let { fmtNum(it) } ?: "미수신") +
+                "   ·   계좌 확인 " + when (r.account) { true -> "확인됨"; false -> "미확인"; null -> "미수신" },
+            12, ink
+        )
+        card.txt(
+            "API 대기 요청 " + (r.requests?.let { it.toString() + "건" } ?: "미수신") +
+                "   ·   현재 최장 대기 " + GemsDiagnostics.secondsText(r.currentWaitMs) +
+                "   ·   가동 중 최장 대기 " + GemsDiagnostics.secondsText(r.maxWaitMs) +
+                "   ·   과거자료 요청 " + (r.historyRequests?.let { it.toString() + "회" } ?: "미수신"),
+            12, ink
+        )
+        if (r.priorities.isNotEmpty()) {
+            card.txt("우선순위별 대기   " + r.priorities.joinToString("   ·   ") { it.first + " " + fmtNum(it.second) }, 12, sub)
+        }
+        card.txt(
+            "전략별 자료 준비   SWING " + (r.readySwing?.let { fmtNum(it) + "개" } ?: "미수신") +
+                "   ·   OPEN " + (r.readyOpen?.let { fmtNum(it) + "개" } ?: "미수신") +
+                "   ·   BAND " + (r.readyBand?.let { fmtNum(it) + "개" } ?: "미수신") +
+                "   (이 값만으로 매수 조건이 충족됐다고 표시하지 않습니다)",
+            12, ink
+        )
+        card.txt(
+            "작업기 유휴 " + (r.workerIdleSec?.let { GemsDiagnostics.secondsText(it * 1000.0) } ?: "미수신") +
+                "   ·   작업기 오류 " + (r.workerError ?: "없음"),
+            12, if (r.workerError != null) GemsD.ORANGE_TEXT else sub
+        )
+        if (r.tradeSec.isNotEmpty()) card.txt("체결 시세 경과 [최소·중앙·최대]   " + r.tradeSec.joinToString(" / ") { it.fmt(1) + "초" }, 12, sub)
+        if (r.quoteSec.isNotEmpty()) card.txt("호가 경과 [최소·중앙·최대]   " + r.quoteSec.joinToString(" / ") { it.fmt(1) + "초" }, 12, sub)
+        if (r.reasons.isNotEmpty()) {
+            card.txt("준비 사유 코드   " + r.reasons.joinToString("   ·   ") { it.first + " " + it.second + "건" }, 12, sub)
+        }
+        d?.publishedAt?.let { card.txt("rule_diagnostics 발행 " + (it.clockLabel() ?: it) + " · 이 블록의 갱신 시각으로 실거래 가동 여부를 판단하지 않습니다.", 11, sub) }
+    }
+
+    /** 예전 스냅샷(rule_diagnostics 없음)에서 오라클 값으로 알 수 있는 것만 보여 준다. 없는 칸은 미연동. */
+    private fun legacyReadiness(card: LinearLayout) {
+        val r = data.readiness
+        card.txt("오라클 스냅샷에서 바로 받는 값", 13, ink, true)
+        card.txt("전체 검색 종목 수   " + (r.totalSymbols?.let { fmtNum(it) + "종목" } ?: "미연동"), 12, ink)
+        card.txt("계좌 확인 상태   " + when (r.accountReady) { true -> "확인됨"; false -> "확인 안 됨"; null -> "확인 불가 · 계좌 대조 미확인" }, 12, ink)
+        card.txt("실제 주문 전송   " + (r.ordersSent?.let { it.toString() + "건" } ?: "미연동") + "   ·   실제 체결   " + (r.fills?.let { it.toString() + "건" } ?: "미연동"), 12, ink)
+        card.txt("전일 일봉 준비(DAILY_READY)   " + (r.dailyReady?.let { fmtNum(it) + "개" } ?: "미연동"), 12, sub)
+        card.txt("주봉 격자 준비(WEEKLY_READY·GRID_READY)   " + (r.weeklyGridReady?.let { fmtNum(it) + "개" } ?: "미연동"), 12, sub)
+        card.txt("장초 거래량 준비(OPEN_VOLUME_READY)   " + (r.openVolumeReady?.let { fmtNum(it) + "개" } ?: "미연동"), 12, sub)
+        card.txt("볼린저 5분봉 준비(INTRADAY_BAR_READY·BOLLINGER_READY)   " + (r.bollinger5mReady?.let { fmtNum(it) + "개" } ?: "미연동"), 12, sub)
+        card.txt("실시간 체결 준비(TRADE_READY)   " + (r.tradeReady?.let { if (it) "준비됨" else "준비 안 됨" } ?: "미연동"), 12, sub)
+        card.txt("실시간 호가 준비(QUOTE_READY)   " + (r.quoteReady?.let { if (it) "준비됨" else "준비 안 됨" } ?: "미연동"), 12, sub)
+        card.txt("자료 복구 대기 수   " + (r.recoverPending?.let { it.toString() + "건" } ?: "미연동"), 12, sub)
+        card.txt("API 호출 대기시간   " + (r.apiWaitMs?.let { GemsDiagnostics.secondsText(it) } ?: "미연동"), 12, sub)
+        card.txt("매수 심사 평균·최대·40초 초과   " + (r.reviewAvgMs?.let { GemsDiagnostics.secondsText(it) } ?: "미연동") + " / " + (r.reviewMaxMs?.let { GemsDiagnostics.secondsText(it) } ?: "미연동") + " / " + (r.reviewOver40s?.let { it.toString() + "건" } ?: "미연동"), 12, sub)
+        card.txt("PC 내부 상태 키 9종(DAILY_READY 등)과 readiness.counts·pct 는 rule_diagnostics 블록이 와야 채워집니다.", 11, sub)
     }
 }

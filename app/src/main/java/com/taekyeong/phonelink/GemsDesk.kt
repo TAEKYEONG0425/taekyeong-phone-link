@@ -66,6 +66,8 @@ internal class GemsDeskData(private val relay:GemsJson.Relay?, val link:GemsLink
     /** v4.9.0 — 운용본(`pc/ops-20261217`) 자금·단계·사용료·알림 해석. 없으면 null(`--`). */
     val opsCapital by lazy{ GemsOps.capital(capital,sec("account"),perf) }
     val opsFunnel by lazy{ GemsOps.funnel(status) }
+    /** v5.0.5 — 자료 준비 현황(`system.system.readiness`·PC 내부 상태 9종·오라클 funnel 의 현재 값). */
+    val readiness by lazy{ GemsOps.readiness(root,status,sec("account"),opsFunnel) }
     val usage by lazy{ GemsOps.usage(status,LocalDate.now(seoul).lengthOfMonth()) }
     val alerts by lazy{ GemsOps.alerts(status) }
     val stages by lazy{ GemsOps.stageRows(picks,orders) }
@@ -76,7 +78,10 @@ internal class GemsDeskData(private val relay:GemsJson.Relay?, val link:GemsLink
      * v4.9.2 — PC 진입 목록(`system.buy_progress`)과 예상 수량, 판단별 가격 기록
      * (`performance.price_watch`·`price_followup`). `null` 은 미수신(0건과 다름)이다.
      */
-    val progress by lazy{ GemsOps.progress(status) }
+    val progress by lazy{ GemsOps.progress(root,status) }
+    /** v5.0.5 — 신규 심사 진단(`sections.system.rule_diagnostics`, version 1). 없거나 모르는 버전이면 null. */
+    val diagnostics by lazy{ GemsDiagnostics.parse(root, scanNames) }
+    val diagnosticsVersion by lazy{ GemsDiagnostics.versionOf(root) }
     val priceWatch by lazy{ GemsOps.watch(perf) }
     val priceFollowup by lazy{ GemsOps.followup(perf) }
     /** 이 칸이 지난 응답 값인가 — 화면에 '이전 수신'을 적는다. */
