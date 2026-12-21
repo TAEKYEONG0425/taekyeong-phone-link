@@ -151,28 +151,31 @@
             android:textSize="9sp" />
     </LinearLayout>
 
-    <!-- 대화창: 최근 12~15줄, 그 안에서 스크롤 -->
-    <androidx.core.widget.NestedScrollView
-        android:id="@+id/roomScroll"
+    <!--
+        AI 오피스 미리보기 (v5.0.6) — 기존 대화 미리보기 상자(roomScroll, 208dp)를
+        그대로 이어받아 WebView 로 채운다. WebView 는 홈허브처럼 코드가 만든다
+        (화면을 만들다 죽어도 앱 전체가 같이 죽지 않게).
+        주소: https://<host>/office?room=<roomId>&embed=1&k=<ownerKey>
+        불러오는 중·실패 때는 이 안내 문구(tvOfficeFallback)만 보이고, 누르면 방으로 들어간다.
+    -->
+    <FrameLayout
+        android:id="@+id/roomOfficeHost"
         android:layout_width="match_parent"
         android:layout_height="208dp"
         android:layout_marginTop="4dp"
-        android:background="@drawable/bg_chat_area"
-        android:clickable="true"
-        android:focusable="true"
-        android:fillViewport="true"
-        android:scrollbars="vertical">
+        android:background="@drawable/bg_chat_area">
 
-        <LinearLayout
-            android:id="@+id/roomChat"
+        <TextView
+            android:id="@+id/tvOfficeFallback"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:paddingStart="6dp"
-            android:paddingTop="6dp"
-            android:paddingEnd="6dp"
-            android:paddingBottom="6dp" />
-    </androidx.core.widget.NestedScrollView>
+            android:layout_height="match_parent"
+            android:gravity="center"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
+            android:text="AI 오피스를 불러오는 중…"
+            android:textColor="#64748B"
+            android:textSize="10.5sp" />
+    </FrameLayout>
 
     <!-- 하단 입력창 -->
     <LinearLayout

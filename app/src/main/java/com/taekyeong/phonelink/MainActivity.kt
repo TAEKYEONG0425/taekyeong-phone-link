@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.net.Uri
+import android.net.http.SslError
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -19,15 +20,19 @@ import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.HttpAuthHandler
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
+import android.webkit.SslErrorHandler
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -485,13 +490,21 @@ class MainActivity : AppCompatActivity() {
         val tvRoomState: TextView,
         val tvRoomTask: TextView,
         val roomBadges: LinearLayout,
-        val roomChat: LinearLayout,
-        val roomScroll: androidx.core.widget.NestedScrollView,
+        /** 카드 가운데 208dp AI 오피스 미리보기 상자 — WebView 는 코드가 만든다 (v5.0.6). */
+        val officeHost: FrameLayout,
+        val officeFallback: TextView,
         val etRoomDraft: EditText,
         val btnRoomSend: Button,
         val btnRoomOpen: TextView,
         val btnRoomRefresh: TextView
-    )
+    ) {
+        /** 이 카드에 붙인 AI 오피스 WebView. null이면 아직 안 만들었거나 안전 모드다. */
+        var officeWeb: WebView? = null
+        /** 마지막으로 loadUrl 한 주소 — 같으면 다시 불러오지 않는다. */
+        var officeUrl: String = ""
+        /** SSL·HTTP 오류로 안내 문구를 보여 주는 중인가. */
+        var officeFailed: Boolean = false
+    }
 
     private lateinit var modelAdapter: ArrayAdapter<String>
 
@@ -760,6 +773,8 @@ class MainActivity : AppCompatActivity() {
             styleTab(tabSettings, t == Tab.SETTINGS)
             tvTitle.text = titleFor(t)
             if (t == Tab.GEMS) applyGemsHeader()
+            // 카드 AI 오피스 WebView 는 워크스페이스 목록이 보일 때만 깨운다(v5.0.6).
+            setCardOfficeActive(t == Tab.WORKSPACE && activeRoomId == null)
         } catch (th: Throwable) {
             CrashCatcher.note(this, "탭 바꾸기", th)
             return
@@ -1958,6 +1973,8 @@ class MainActivity : AppCompatActivity() {
      */
     private fun saveOffice() {
         if (!saveOfficeInputs()) return
+        // 카드가 이미 있으면 새 주소·열쇠로 다시 연다(같은 주소면 그대로 — v5.0.6).
+        reloadCardOfficeUrls()
         refresh()
         Toast.makeText(
             this,
@@ -2825,6 +2842,8 @@ class MainActivity : AppCompatActivity() {
             val gone = roomCards.keys.filter { it !in alive }
             for (id in gone) {
                 val card = roomCards.remove(id) ?: continue
+                // 사라진 방의 AI 오피스 WebView 는 화면·메모리에서 함께 정리한다(v5.0.6).
+                releaseCardWeb(card)
                 (card.root.parent as? ViewGroup)?.removeView(card.root)
                 OfficeClient.forgetRoom(id)
                 roomReads.remove(id)
@@ -2869,6 +2888,8 @@ class MainActivity : AppCompatActivity() {
                 tvDetailName.text = info.label
                 renderBadges(roomDetailBadges, info)
             }
+            // 주소·열쇠가 바뀐 폰은 새 주소로 — 같으면 ensureCardOffice 가 건너뛴다.
+            ensureCardOffice(existing)
             return
         }
         val inflater = LayoutInflater.from(this)
@@ -2882,8 +2903,8 @@ class MainActivity : AppCompatActivity() {
             tvRoomState = root.findViewById(R.id.tvRoomState),
             tvRoomTask = root.findViewById(R.id.tvRoomTask),
             roomBadges = root.findViewById(R.id.roomBadges),
-            roomChat = root.findViewById(R.id.roomChat),
-            roomScroll = root.findViewById(R.id.roomScroll),
+            officeHost = root.findViewById(R.id.roomOfficeHost),
+            officeFallback = root.findViewById(R.id.tvOfficeFallback),
             etRoomDraft = root.findViewById(R.id.etRoomDraft),
             btnRoomSend = root.findViewById(R.id.btnRoomSend),
             btnRoomOpen = root.findViewById(R.id.btnRoomOpen),
@@ -2900,7 +2921,8 @@ class MainActivity : AppCompatActivity() {
         // 헤더·대화창 어디를 눌러도 그 방 안으로 들어간다(v4.4.2).
         root.findViewById<View>(R.id.roomHeader).setOnClickListener { enterRoom(card.roomId) }
         card.tvRoomName.setOnClickListener { enterRoom(card.roomId) }
-        card.roomScroll.setOnClickListener { enterRoom(card.roomId) }
+        // 미리보기 상자는 WebView 가 채운다(v5.0.6). 안내 문구일 때만 눌러서 방으로 들어간다.
+        card.officeFallback.setOnClickListener { enterRoom(card.roomId) }
         card.btnRoomOpen.setOnClickListener { enterRoom(card.roomId) }
         card.btnRoomRefresh.setOnClickListener { refreshOneRoom(card.roomId) }
         card.tvRoomTask.setOnClickListener {
@@ -3335,56 +3357,24 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 if (r == null) toastLong("방을 다시 읽지 못했습니다 · 잠시 뒤 ↻")
                 else renderMessages(roomId, r)
+                // 카드 ↻ — AI 오피스 미리보기도 다시 불러온다(v5.0.6).
+                refreshCardOffice(roomId, forceReload = true)
             }
         }
     }
 
-    /** 카드 대화창을 이 폰이 마지막으로 읽은 줄로 먼저 채운다(빈 화면 없이). */
+    /** 카드의 상태 배지·한도 표시를 이 폰이 마지막으로 읽은 줄로 먼저 맞춘다(빈 화면 없이). */
     private fun renderCachedMessages(card: RoomCard) {
         try {
             val cached = OfficeClient.cachedRoomLines(this, card.roomId, DeskChat.CARD_LINES)
             val read = roomReads[card.roomId]
             roomQuota[card.roomId] = DeskAgent.reportsQuota(cached.map { it.text })
             paintAgentBadge(card, read?.error, if (cached.isNotEmpty()) cached.size else 0)
-            if (cached.isEmpty()) {
-                showChatNote(
-                    card.roomChat,
-                    read?.error ?: "최근 대화를 불러오는 중…",
-                    if (read?.error != null) ContextCompat.getColor(this, R.color.danger)
-                    else ContextCompat.getColor(this, R.color.text_dim)
-                )
-            } else {
-                DeskUi.renderChat(
-                    card.roomChat,
-                    cached,
-                    DeskChat.CARD_LINES,
-                    fontSp,
-                    Prefs.officeBase(this)
-                )
-                pinToBottom(card.roomScroll)
-            }
+            // 카드 가운데 대화 미리보기 자리는 AI 오피스 WebView 가 대신한다(v5.0.6).
+            ensureCardOffice(card)
         } catch (t: Throwable) {
             CrashCatcher.note(this, "방 미리보기", t)
         }
-    }
-
-    /** 대화창이 비었을 때의 안내 한 줄. */
-    private fun showChatNote(container: LinearLayout, text: String, color: Int) {
-        container.removeAllViews()
-        val tv = TextView(this).apply {
-            this.text = text
-            textSize = DeskFont.clamp(fontSp - 2).toFloat()
-            setTextColor(color)
-            setLineSpacing(dp(2).toFloat(), 1f)
-            setPadding(dp(6), dp(8), dp(6), dp(8))
-        }
-        container.addView(
-            tv,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        )
     }
 
     private fun renderMessages(roomId: String, r: OfficeClient.RoomChat) {
@@ -3406,23 +3396,7 @@ class MainActivity : AppCompatActivity() {
                 notify = true
             )
             paintAgentBadge(card, r.error, r.lines.size)
-            if (r.lines.isEmpty()) {
-                showChatNote(
-                    card.roomChat,
-                    r.error ?: "아직 글이 없습니다",
-                    if (r.error != null) ContextCompat.getColor(this, R.color.danger)
-                    else ContextCompat.getColor(this, R.color.text_dim)
-                )
-            } else {
-                DeskUi.renderChat(
-                    card.roomChat,
-                    r.lines,
-                    DeskChat.CARD_LINES,
-                    fontSp,
-                    Prefs.officeBase(this)
-                )
-                pinToBottom(card.roomScroll)
-            }
+            ensureCardOffice(card)
             card.tvRoomState.text = when {
                 isSending(roomId) -> "보내는 중"
                 r.error != null -> "못 읽음 · ↻"
@@ -3438,6 +3412,248 @@ class MainActivity : AppCompatActivity() {
         } catch (t: Throwable) {
             CrashCatcher.note(this, "방 글 그리기", t)
         }
+    }
+
+    // ------------------------------------- 방 카드 AI 오피스 WebView (v5.0.6)
+
+    /**
+     * 방 카드 가운데 208dp 미리보기 상자에 aigit PR #32 의
+     * `https://<host>/office?room=<roomId>&embed=1&k=<ownerKey>` 를 띄운다.
+     *
+     * - 주소가 같으면 다시 불러오지 않는다([OfficeWeb.shouldLoad]) — 열 재배치·
+     *   방 목록 갱신마다 같은 화면을 새로 로드해 깜빡이지 않게.
+     * - 비서실 주소·열쇠가 없으면 WebView 를 만들지 않고 안내 문구만 보여 준다.
+     */
+    private fun ensureCardOffice(card: RoomCard) {
+        if (!viewsReady) return
+        try {
+            val url = OfficeWeb.embedUrl(Prefs.officeBase(this), card.roomId, Prefs.officeKey(this))
+            if (url == null) {
+                releaseCardWeb(card)
+                showCardOfficeFallback(card, "NORR 주소·방 주인 열쇠를 넣으면 AI 오피스가 여기 보입니다")
+                return
+            }
+            if (card.officeWeb != null && !OfficeWeb.shouldLoad(card.officeUrl, url)) return
+            val w = card.officeWeb ?: createCardOfficeWeb(card) ?: return
+            card.officeUrl = url
+            card.officeFailed = false
+            card.officeFallback.visibility = View.GONE
+            w.visibility = View.VISIBLE
+            w.loadUrl(url)
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "방 카드 AI 오피스", t)
+            showCardOfficeFallback(card, "AI 오피스를 열지 못했습니다 · ↻로 다시 시도해 주세요")
+        }
+    }
+
+    /** 카드 하나의 AI 오피스 WebView — 홈허브처럼 코드가 만든다(생성 실패도 앱을 죽이지 않는다). */
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun createCardOfficeWeb(card: RoomCard): WebView? {
+        if (CrashCatcher.safeMode(this)) {
+            showCardOfficeFallback(card, "안전 모드 — AI 오피스 화면을 건너뜁니다")
+            return null
+        }
+        val w = try {
+            WebView(this)
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "AI 오피스 WebView 만들기", t)
+            showCardOfficeFallback(card, "AI 오피스 화면을 열 수 없습니다")
+            return null
+        }
+        try {
+            val s = w.settings
+            s.javaScriptEnabled = true
+            s.domStorageEnabled = true
+            s.databaseEnabled = true
+            s.loadWithOverviewMode = true
+            s.useWideViewPort = true
+            s.builtInZoomControls = false
+            s.displayZoomControls = false
+            s.mediaPlaybackRequiresUserGesture = true
+            s.cacheMode = WebSettings.LOAD_DEFAULT
+            s.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            s.allowFileAccess = false
+            s.allowContentAccess = false
+            s.javaScriptCanOpenWindowsAutomatically = false
+            s.setSupportMultipleWindows(false)
+            try {
+                s.userAgentString = s.userAgentString + " " + LinkongVersion.UA
+            } catch (ignored: Throwable) {
+                // User-Agent 를 못 붙여도 화면은 연다
+            }
+            // 공개 호스트는 `?k=`를 세션 쿠키로 바꿔 303 → `/office?room=…&embed=1`로 보낸다.
+            // 쿠키를 받고 다음 요청에 실어 보내야 방 API 인증이 이어진다.
+            try {
+                CookieManager.getInstance().setAcceptCookie(true)
+                CookieManager.getInstance().setAcceptThirdPartyCookies(w, true)
+            } catch (t: Throwable) {
+                CrashCatcher.note(this, "AI 오피스 쿠키 설정", t)
+            }
+            w.setBackgroundColor(0xFF0B1222.toInt())
+            w.isVerticalScrollBarEnabled = false
+            // 카드 목록(workspaceScroll) 안에 들어 있는 상자라, 내용이 208dp 안에
+            // 맞으면 부모 목록이 스크롤하게 두고 넘칠 때만 WebView 가 잡는다.
+            w.setOnTouchListener { v, event ->
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                    val canScroll = v.canScrollVertically(1) || v.canScrollVertically(-1)
+                    try {
+                        v.parent?.requestDisallowInterceptTouchEvent(canScroll)
+                    } catch (ignored: Throwable) {
+                        // nothing to change
+                    }
+                }
+                false
+            }
+            w.webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                    val u = request.url.toString()
+                    if (OfficeWeb.blockedScheme(u)) return true
+                    // 비서실과 같은 origin 밖으로는 이 WebView 가 나가지 않는다(열쇠·쿠키 보호).
+                    return !OfficeWeb.sameSite(u, Prefs.officeBase(this@MainActivity))
+                }
+
+                override fun onReceivedError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    error: WebResourceError?
+                ) {
+                    if (request?.isForMainFrame == true) {
+                        card.officeFailed = true
+                        showCardOfficeFallback(card, "AI 오피스를 불러오지 못했습니다 · ↻")
+                    }
+                }
+
+                override fun onReceivedHttpError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    errorResponse: WebResourceResponse?
+                ) {
+                    // 페이지 안의 API 요청 실패는 화면이 스스로 안내한다 — 본문(main frame)만 본다.
+                    if (request?.isForMainFrame == true) {
+                        card.officeFailed = true
+                        val code = errorResponse?.statusCode ?: 0
+                        showCardOfficeFallback(card, "AI 오피스 연결 안 됨 ($code) · ↻")
+                    }
+                }
+
+                override fun onReceivedSslError(
+                    view: WebView?,
+                    handler: SslErrorHandler?,
+                    error: SslError?
+                ) {
+                    try {
+                        handler?.cancel()
+                    } catch (ignored: Throwable) {
+                        // already gone
+                    }
+                    card.officeFailed = true
+                    showCardOfficeFallback(card, "보안 연결(https)을 맺지 못했습니다 · ↻")
+                }
+            }
+            w.webChromeClient = WebChromeClient()
+            card.officeHost.addView(
+                w,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+            card.officeWeb = w
+            return w
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "AI 오피스 WebView 설정", t)
+            try {
+                (w.parent as? ViewGroup)?.removeView(w)
+                w.destroy()
+            } catch (ignored: Throwable) {
+                // already gone
+            }
+            showCardOfficeFallback(card, "AI 오피스 화면을 열 수 없습니다")
+            return null
+        }
+    }
+
+    /** 미리보기 상자에 안내 문구를 보여 준다 — WebView 가 있으면 숨긴다. */
+    private fun showCardOfficeFallback(card: RoomCard, message: String) {
+        try {
+            card.officeWeb?.visibility = View.GONE
+            card.officeFallback.visibility = View.VISIBLE
+            card.officeFallback.text = message
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "AI 오피스 안내", t)
+        }
+    }
+
+    /** 카드 하나의 WebView 를 화면·메모리에서 정리한다(사라진 방·화면 종료). */
+    private fun releaseCardWeb(card: RoomCard) {
+        val w = card.officeWeb ?: return
+        card.officeWeb = null
+        card.officeUrl = ""
+        card.officeFailed = false
+        try {
+            (w.parent as? ViewGroup)?.removeView(w)
+        } catch (ignored: Throwable) {
+            // already detached
+        }
+        try {
+            w.stopLoading()
+            w.loadUrl("about:blank")
+            w.destroy()
+        } catch (ignored: Throwable) {
+            // the renderer is already gone
+        }
+    }
+
+    /**
+     * 그 방 카드의 오피스 화면을 바로 새로 그린다 — 보내기 성공(`/office/command` 2xx) 뒤
+     * 폴링(2.5초)을 기다리지 않고 `ui-office.html`의 전역 `refresh(true)`를 부른다.
+     * [forceReload]는 카드 ↻ — 실패했던 화면도 다시 불러온다.
+     */
+    private fun refreshCardOffice(roomId: String, forceReload: Boolean = false) {
+        val card = roomCards[roomId] ?: return
+        try {
+            val w = card.officeWeb
+            if (w != null && card.officeUrl.isNotEmpty()) {
+                if (forceReload) {
+                    card.officeFailed = false
+                    card.officeFallback.visibility = View.GONE
+                    w.visibility = View.VISIBLE
+                    w.reload()
+                } else if (!card.officeFailed) {
+                    w.evaluateJavascript("try{window.refresh&&window.refresh(true)}catch(e){}", null)
+                }
+                return
+            }
+            card.officeUrl = ""
+            ensureCardOffice(card)
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "AI 오피스 새로고침", t)
+        }
+    }
+
+    /**
+     * 워크스페이스 카드가 화면에 보일 때만(true) 오피스 WebView 를 깨운다 —
+     * 다른 탭·방 상세로 가면 `onPause()`로 쉬게 한다(생명주기 누수·백그라운드 폴링 방지).
+     */
+    private fun setCardOfficeActive(active: Boolean) {
+        for (card in roomCards.values) {
+            val w = card.officeWeb ?: continue
+            try {
+                if (active) w.onResume() else w.onPause()
+            } catch (ignored: Throwable) {
+                // already gone
+            }
+        }
+        try {
+            if (!active) CookieManager.getInstance().flush()
+        } catch (ignored: Throwable) {
+            // nothing to flush
+        }
+    }
+
+    /** 설정에서 주소·열쇠를 바꾼 뒤 — 카드마다 새 주소면 다시 열고, 틀리면 안내로 바꾼다. */
+    private fun reloadCardOfficeUrls() {
+        for (card in roomCards.values) ensureCardOffice(card)
     }
 
     /** 한도 소진 보고가 있는 방 수 — 워크스페이스 홈 요약 줄에만 쓴다. */
@@ -3677,6 +3893,8 @@ class MainActivity : AppCompatActivity() {
             activeRoomId = id
             workspaceList.visibility = View.GONE
             roomDetail.visibility = View.VISIBLE
+            // 목록 카드의 AI 오피스 WebView 는 상세를 보는 동안 쉽니다(v5.0.6).
+            setCardOfficeActive(false)
             val info = roomInfos[id]
             tvDetailName.text = info?.label ?: Prefs.roomName(this, id).ifEmpty { id }
             renderBadges(roomDetailBadges, info)
@@ -3714,6 +3932,7 @@ class MainActivity : AppCompatActivity() {
         try {
             roomDetail.visibility = View.GONE
             workspaceList.visibility = View.VISIBLE
+            setCardOfficeActive(tab == Tab.WORKSPACE)
             // 상세에서 쓴/지운 글을 카드 입력창에도 맟춘다(같은 초안 자리).
             syncCardDraft(id)
             applyColumns()
@@ -4103,6 +4322,17 @@ class MainActivity : AppCompatActivity() {
                 CrashCatcher.note(applicationContext, "방 보내기", t)
                 OfficeClient.Sent(false, 0L, "보내지 못했습니다: " + t.javaClass.simpleName)
             }
+            // AI 오피스 지시(PR #32) — 보내기가 성공했을 때만 같이 보낸다. 서버에 아직
+            // /office/command 가 없어 404 등이 와도 조용히 무시하고, 메시지 전송 결과는
+            // 건드리지 않는다(v5.0.6, best-effort).
+            val command = if (sent.ok) {
+                try {
+                    OfficeClient.officeCommand(applicationContext, card.roomId, text)
+                } catch (t: Throwable) {
+                    CrashCatcher.note(applicationContext, "AI 오피스 지시", t)
+                    null
+                }
+            } else null
             runOnUiThread {
                 synchronized(sending) { sending.remove(card.roomId) }
                 card.btnRoomSend.isEnabled = true
@@ -4112,6 +4342,8 @@ class MainActivity : AppCompatActivity() {
                     // 보내는 동안 주인이 새로 적은 글은 지우지 않는다.
                     if (card.etRoomDraft.text?.toString() == text) card.etRoomDraft.setText("")
                     refreshRoomMessages(force = true, immediateRoom = card.roomId)
+                    // 새 프로젝트·파이프라인이 바로 보이게 — 폴링(2.5초)을 기다리지 않는다.
+                    if (command?.ok == true) refreshCardOffice(card.roomId)
                     toastLong("보냈습니다 · " + card.tvRoomName.text)
                 } else {
                     toastLong(sent.error ?: "보내지 못했습니다")
@@ -4451,6 +4683,7 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         CrashCatcher.noteHealthy(this)
         refresh()
+        setCardOfficeActive(viewsReady && tab == Tab.WORKSPACE && activeRoomId == null)
         try {
             budgetTab?.onResume()
         } catch (t: Throwable) {
@@ -4463,6 +4696,12 @@ class MainActivity : AppCompatActivity() {
     override fun onPause() {
         super.onPause()
         ticker.removeCallbacks(tick)
+        // 카드 AI 오피스 WebView 를 쉬게 하고 쿠키를 저장한다(v5.0.6).
+        try {
+            setCardOfficeActive(false)
+        } catch (ignored: Throwable) {
+            // nothing to pause
+        }
         // 가계부 웹 화면의 PIN 로그인 쿠키를 확실히 저장한다.
         try {
             budgetTab?.onPause()
@@ -4516,6 +4755,13 @@ class MainActivity : AppCompatActivity() {
         try {
             budgetTab?.destroy()
             budgetTab = null
+        } catch (ignored: Throwable) {
+            // already gone
+        }
+        // 방 카드마다 만든 AI 오피스 WebView 도 화면과 함께 정리한다(v5.0.6).
+        try {
+            for (card in roomCards.values) releaseCardWeb(card)
+            roomCards.clear()
         } catch (ignored: Throwable) {
             // already gone
         }
