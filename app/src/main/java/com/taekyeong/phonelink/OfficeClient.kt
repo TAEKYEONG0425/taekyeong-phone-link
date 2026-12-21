@@ -589,40 +589,63 @@ object OfficeClient {
     }
 
     /**
-     * 카드 「보내기」가 기존 메시지 전송과 **함께** 부르는 AI 오피스 지시 한 번의 결과
-     * (v5.0.6). [ignored]는 서버에 `/office/command`가 아직 없거나(404 등) 실패한
-     * 경우로, 기존 메시지 전송 결과와는 상관없다(best-effort).
+     * 카드 「보내기」 한 번의 결과 (v5.0.7). [refreshOffice]가 참이면
+     * `/office/command` 2xx로 끝났다는 뜻이라 그 카드 오피스 WebView를 바로
+     * 새로 그린다(`window.refresh(true)`).
      */
-    class OfficeCommand(
+    class CardSent(
         val ok: Boolean,
+        val refreshOffice: Boolean,
         val created: Boolean,
         val projectId: String,
-        val ignored: Boolean,
         val error: String?
     )
 
     /**
-     * `POST /api/rooms/{room}/office/command` `{"text": "…"}` — aigit PR #32.
+     * 워크스페이스 방 카드의 「보내기」 (v5.0.7 검수 반영, 중복 방 글 방지).
      *
-     * 방 주인만 할 수 있고 `X-Mailbox-Key: <방 주인 열쇠>` 헤더는 기존 방 API와
-     * 같다. 아직 PR #32가 배포되지 않은 서버는 404를 주므로, 실패해도 예외를
-     * 던지지 않고 [OfficeCommand.ignored]로 조용히 넘긴다 — 기존 메시지 전송을
-     * 실패로 만들지 않는다.
+     * 1. `POST /api/rooms/{room}/office/command` `{"text": "…"}` (aigit PR #32)를
+     *    **먼저** 부른다 — 방 주인 열쇠, `X-Mailbox-Key` 헤더는 기존 방 API와 같다.
+     * 2. 2xx면 성공으로 끝낸다. 서버가 방에 `@금콩 …` 글까지 직접 남기므로
+     *    `POST /api/rooms/{room}/messages`는 더 부르지 않는다 — 예전처럼 둘 다 부르면
+     *    실서버 방에 글이 두 번 남는다.
+     * 3. 404·405(아직 `/office/command`가 없는 구형 서버)일 때만 기존 방 글 전송
+     *    ([sendRoom])으로 폴백한다.
+     * 4. 그 밖의 오류(400·401·403·429·5xx·연결 실패)는 기존 메시지 전송 실패와
+     *    같은 안내 문구로 실패를 돌려준다.
      */
-    fun officeCommand(ctx: Context, roomId: String, text: String): OfficeCommand {
+    fun sendCard(ctx: Context, roomId: String, text: String): CardSent {
+        val room = roomId.trim()
         val clean = text.trim()
+        if (room.isEmpty()) return CardSent(false, false, false, "", "방 코드가 비어 있습니다.")
+        if (clean.isEmpty()) return CardSent(false, false, false, "", "보낼 내용이 없습니다.")
+        if (clean.length > SEND_LIMIT) {
+            return CardSent(false, false, false, "", "글이 너무 깁니다 (${SEND_LIMIT}자까지).")
+        }
         val base = baseUrl(ctx)
         val key = Prefs.officeKey(ctx).trim()
-        val url = OfficeWeb.commandUrl(base, roomId)
-            ?: return OfficeCommand(false, false, "", true, "주소·방 코드 없음")
-        if (clean.isEmpty() || OfficeKey.problem(key) != null) {
-            return OfficeCommand(false, false, "", true, null)
-        }
+        baseProblem(base)?.let { return CardSent(false, false, false, "", it) }
+        OfficeKey.problem(key)?.let { return CardSent(false, false, false, "", it) }
+
+        val url = OfficeWeb.commandUrl(base, room)
+            ?: return CardSent(false, false, false, "", "방 코드가 올바르지 않습니다.")
         val body = OfficeWeb.commandBody(clean)
-        // call()은 연결 실패도 예외 없이 Reply(code=0)로 돌려준다.
+        // call()은 연결 실패도 예외 없이 Reply(code=0, failure=…)로 돌려준다.
         val reply = call("POST", url, key, body, READ_TIMEOUT_MS)
+        reply.failure?.let { return CardSent(false, false, false, "", it) }
+
+        val plan = OfficeWeb.cardSendPlan(reply.code)
+        if (plan.callMessages) {
+            // 구형 서버(404·405)만 여기로 온다 — 기존 방 글 전송이 글을 한 번 남긴다.
+            val sent = sendRoom(ctx, room, text)
+            return CardSent(sent.ok, false, false, "", sent.error)
+        }
+        if (plan.failed) {
+            return CardSent(false, false, false, "", RoomJson.codeError(reply.code, reply.body))
+        }
+        // 2xx: /office/command가 방 글까지 남겼으므로 /messages를 부르지 않는다.
         val outcome = OfficeWeb.commandOutcome(reply.code, reply.body)
-        return OfficeCommand(outcome.ok, outcome.created, outcome.projectId, outcome.ignored, outcome.error)
+        return CardSent(true, plan.refreshOffice, outcome.created, outcome.projectId, null)
     }
 
     /** 「+ 새 방」이 고를 수 있는 세션 목록. 방 주인 열쇠가 필요하다. */
