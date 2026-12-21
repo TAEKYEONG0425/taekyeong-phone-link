@@ -1853,18 +1853,24 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="14dp"
-                        android:text="v5.0.0 · taekyeong-phone-link"
+                        android:text="v5.0.1 · taekyeong-phone-link"
                         android:textColor="#94A3B8"
                         android:textSize="10.5sp" />
                 </LinearLayout>
             </ScrollView>
-        </FrameLayout>
 
             <!--
-                가계부 탭 (v5.0.0) — 「태리 가계부」 서버의 웹앱을 WebView 로 띄우고,
-                위의 얇은 줄에서 결제 알림 수집 상태 · 새로고침 · 가계부 설정을 연다.
-                WebView 자체는 홈허브처럼 코드가 만든다(BudgetTab) — 화면이 죽어도
-                앱 전체가 같이 죽지 않게.
+                가계부 탭 (v5.0.0, v5.0.1에서 자리 고침) — 「태리 가계부」 서버의 웹앱을
+                WebView 로 띄우고, 위의 얇은 줄에서 결제 알림 수집 상태 · 새로고침 ·
+                가계부 설정을 연다. WebView 자체는 홈허브처럼 코드가 만든다(BudgetTab) —
+                화면이 죽어도 앱 전체가 같이 죽지 않게.
+
+                v5.0.1: 다른 탭들처럼 contentHost 안에 둔다. 예전에는 이 패널이
+                contentHost 바깥(mainRoot 의 세로 LinearLayout)에 match_parent 로 있어
+                헤더 아래부터 창 끝까지 높이를 다 차지했고, 그 뒤에 놓인 tabBar(58dp)가
+                화면 밖으로 밀려 가계부 탭에서만 하단 탭 다섯이 사라졌다. WebView 도 창
+                끝을 넘어가서 웹의 하단 탭바(요약·내역·고정비·목표·메뉴)가 시스템 제스처
+                바에 걸려 잘렸다.
             -->
             <LinearLayout
                 android:id="@+id/budgetPanel"
@@ -1926,6 +1932,7 @@
                     android:layout_weight="1"
                     android:background="#FFFFFF" />
             </LinearLayout>
+        </FrameLayout>
 
         <View
             android:layout_width="match_parent"
