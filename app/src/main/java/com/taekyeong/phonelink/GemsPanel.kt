@@ -165,6 +165,14 @@ class GemsPanel(private val host: GemsHost) {
             val pkg = value ushr 24
             return pkg == 0x7F || pkg == 0x01
         }
+
+        /**
+         * v5.0.4 — ↻ 수동 새로고침 결과 한 줄. 성공은 최신 상태를 불러왔다는 뜻, 실패는 사유를
+         * 그대로 보여 준다(기존 값을 지우지 않는다는 점은 화면 상태 카드가 따로 적는다).
+         */
+        fun refreshFeedback(ok: Boolean, error: String?): String =
+            if (ok) "GEMS 최신 상태를 불러왔습니다"
+            else "GEMS 새로고침 실패 · " + (error?.trim()?.takeIf { it.isNotEmpty() } ?: "사유 미수신")
     }
 
     private var statusView: TextView? = null
@@ -173,7 +181,12 @@ class GemsPanel(private val host: GemsHost) {
     private var navRow: LinearLayout? = null
     private var groupRow: LinearLayout? = null
     private var snapshot: Snapshot? = null
+    /** v5.0.4 — 백그라운드에서 읽는 중인지. 새로고침은 여러 스레드에서 확인하므로 volatile. */
+    @Volatile
     private var loading = false
+    /** v5.0.4 — 진행 중에 ↻ 를 다시 눌렀을 때 끝나자마자 한 번 더 읽으라는 표시. */
+    @Volatile
+    private var pendingForceRefresh = false
     private var menu: String = MENU_SYSTEM
     private val markets = GemsMarkets()
     private var showFills = false
@@ -233,13 +246,19 @@ class GemsPanel(private val host: GemsHost) {
         }
         if (snapshot == null && !loading) render(activity)
         if (force && menu == MENU_SYSTEM && snapshot != null) markets.refresh()
-        if (loading) return
+        if (loading) {
+            // v5.0.4 — 읽는 중에 ↻ 를 눌러도 무시하지 않는다. 지금 요청이 끝나면 곧바로 한 번 더 읽는다.
+            if (force) pendingForceRefresh = true
+            return
+        }
         val last = snapshot
         if (!force && last != null && System.currentTimeMillis() - last.atMillis < 5_000L) {
             render(activity)
             return
         }
         loading = true
+        val manual = force
+        if (manual) setRefreshBusy(activity, true)
         val ctx = activity.applicationContext
         try {
             Bg.start("gems-refresh") {
@@ -257,6 +276,9 @@ class GemsPanel(private val host: GemsHost) {
                     null
                 }
                 loading = false
+                // v5.0.4 — 진행 중에 눌러 둔 ↻ 가 있으면 이번 요청 뒤에 한 번 더 읽는다.
+                val again = pendingForceRefresh
+                pendingForceRefresh = false
                 try {
                     Prefs.setGemsSyncAt(ctx, next.atMillis)
                 } catch (t: Throwable) {
@@ -267,12 +289,45 @@ class GemsPanel(private val host: GemsHost) {
                     snapshot = next
                     deskData = deskNext
                     if (menu != MENU_MARKET) render(activity)
+                    if (manual && !again) {
+                        setRefreshBusy(activity, false)
+                        host.gemsToast(refreshFeedback(next.fetchOk, next.fetchError ?: next.errors.firstOrNull()))
+                    }
+                    if (again) {
+                        // 켜 둔 진행 표시를 그대로 두고 바로 이어서 다시 읽는다.
+                        refresh(activity, force = true)
+                    } else if (!manual) {
+                        setRefreshBusy(activity, false)
+                    }
                 }
             }
         } catch (t: Throwable) {
             loading = false
+            pendingForceRefresh = false
+            if (manual) setRefreshBusy(activity, false)
             CrashCatcher.note(ctx, "GEMS 새로 고침 시작", t)
             failureCard(activity, "GEMS 새로 고침", t)
+        }
+    }
+
+    /**
+     * v5.0.4 — ↻ 새로고침 진행 표시. 버튼 글자를 바꾸고 상태줄에 `GEMS 새로고침 중…` 을 띄운다.
+     * 화면이 없거나 버튼을 찾지 못해도 앱은 계속 동작한다.
+     */
+    private fun setRefreshBusy(activity: Activity, busy: Boolean) {
+        try {
+            val btn = activity.findViewById<TextView>(R.id.btnGemsRefresh)
+            if (btn != null) {
+                btn.text = if (busy) "…" else "↻"
+                btn.isEnabled = !busy
+                btn.alpha = if (busy) 0.5f else 1f
+            }
+            if (busy) {
+                statusView?.text = "GEMS 새로고침 중…"
+                statusView?.setTextColor(color(activity, R.color.text_dim))
+            }
+        } catch (t: Throwable) {
+            CrashCatcher.note(activity, "GEMS 새로고침 표시", t)
         }
     }
 

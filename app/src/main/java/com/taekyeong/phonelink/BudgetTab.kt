@@ -135,6 +135,41 @@ class BudgetTab(
         }
     }
 
+    /**
+     * v5.0.4 — ↻ 버튼. WebView HTTP 캐시에 묶이지 않게 `clearCache(false)` 뒤 지금 보고 있는
+     * 주소를 다시 불러온다(`reload()`). 주소가 아직 없으면 서버 기본 주소로 연다.
+     * 짧은 토스트로 새로고침 여부를 바로 알려 준다.
+     */
+    fun refreshFromButton() {
+        try {
+            val w = ensureWeb()
+            if (w == null) {
+                toast("가계부 화면을 열 수 없습니다")
+                return
+            }
+            val settings = BudgetSettings.load(store)
+            val base = settings.baseUrl
+            if (BudgetWeb.originOf(base) == null) {
+                toast("가계부 주소가 올바르지 않습니다 · ⚙ 가계부 설정에서 확인해 주세요")
+                return
+            }
+            applyTokenScript(w, base, settings.token)
+            loadedUrl = base
+            lastError = ""
+            try {
+                w.clearCache(false)
+            } catch (t: Throwable) {
+                CrashCatcher.note(activity, "가계부 캐시 지우기", t)
+            }
+            val current = w.url?.takeIf { it.startsWith("http") && BudgetWeb.sameSite(it, base) }
+            if (current != null) w.reload() else w.loadUrl(base)
+            toast("가계부를 새로고침합니다")
+        } catch (t: Throwable) {
+            CrashCatcher.note(activity, "가계부 새로 고침", t)
+            toast("가계부를 새로고침하지 못했습니다")
+        }
+    }
+
     fun openSettings() {
         try {
             BudgetSettingsDialog(activity) { reloadFromSettings() }.show()
