@@ -12,7 +12,7 @@ import org.junit.Test
  *
  * 홈허브(`Taekyeong_Homehub`)의 `docs/API.md` 8절 B 계약과 실제 `lib/relay.mjs`의
  * 응답 모양을 그대로 옮겨 왔다 — 주소 다듬기, `GET /api/relay/pending` 파싱,
- * `POST /api/relay/result` 본문, 기기 상태 추정, 그리고 홈허브의 명령을 링콩의
+ * `POST /api/relay/result` 본문, 기기 상태 추정, 그리고 홈허브의 명령을 금콩의
  * 말로 옮기는 지시문. 기기·네트워크 없이 `gradle test`로 돈다.
  */
 class HomeHubRelayTest {

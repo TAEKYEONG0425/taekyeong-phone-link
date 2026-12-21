@@ -309,7 +309,7 @@ object WorkspaceText {
         roomId.trim().filter { it.isLetterOrDigit() || it == '-' || it == '_' }.take(40)
 
     /**
-     * 워크스페이스 오른쪽 위 — **링콩이 실제로 센 Gemini 사용량만**.
+     * 워크스페이스 오른쪽 위 — **금콩이 실제로 센 Gemini 사용량만**.
      * 피클·부이·닷 같은 바깥 계정의 사용률은 이 폰이 알 수 없으므로 표시하지 않는다.
      */
     fun usageLine(inTokens: Long, outTokens: Long, microUsd: Long): String {

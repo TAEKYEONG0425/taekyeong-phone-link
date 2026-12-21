@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    링콩 v4.4.0 — 하단 탭 셋: 홈허브 · 워크스페이스 · 설정.
+    금콩 v4.4.0 — 하단 탭 셋: 홈허브 · 워크스페이스 · 설정.
 
     The home hub WebView is deliberately NOT in this file: it is built in code,
     after the black box is read, so a launch that died twice in a row opens with
@@ -46,7 +46,7 @@
                 android:layout_weight="1"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:text="링콩 · 홈허브"
+                android:text="금콩 · 홈허브"
                 android:textColor="#0F172A"
                 android:textSize="15sp"
                 android:textStyle="bold" />
@@ -213,7 +213,7 @@
                             android:paddingStart="3dp"
                             android:paddingTop="6dp"
                             android:letterSpacing="0.02"
-                            android:text="링콩 워크스페이스"
+                            android:text="금콩 워크스페이스"
                             android:textColor="#F8FAFC"
                             android:textSize="13.5sp"
                             android:textStyle="bold" />
@@ -224,7 +224,7 @@
                             android:paddingStart="3dp"
                             android:paddingTop="1dp"
                             android:letterSpacing="0.14"
-                            android:text="LINKONG AI WORKSPACE"
+                            android:text="GEUMKONG AI WORKSPACE"
                             android:textColor="#475569"
                             android:textSize="7.5sp" />
 
@@ -1035,7 +1035,7 @@
                         android:layout_height="wrap_content"
                         android:layout_marginStart="8dp"
                         android:layout_weight="1"
-                        android:text="링콩 · GEMS"
+                        android:text="금콩 · GEMS"
                         android:textColor="#1D2438"
                         android:textSize="19sp"
                         android:textStyle="bold" />
@@ -1698,7 +1698,7 @@
                         android:layout_marginTop="2dp"
                         android:paddingStart="12dp"
                         android:paddingEnd="12dp"
-                        android:text="켜면 「링콩아」라고 부를 때마다 바로 명령을 받습니다. 마이크는 이 스위치가 켜져 있는 동안만 열리고, 상시 알림의 「끄기」로 언제든 닫을 수 있습니다."
+                        android:text="켜면 「금콩아」라고 부를 때마다 바로 명령을 받습니다. 마이크는 이 스위치가 켜져 있는 동안만 열리고, 상시 알림의 「끄기」로 언제든 닫을 수 있습니다."
                         android:textColor="#64748B"
                         android:textSize="11sp" />
 
@@ -1787,7 +1787,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="18dp"
-                        android:text="링콩은 접근성이 켜져 있는 동안 항상 활성 상태입니다. 시간 제한과 지문 잠금은 없어졌고, 쉬게 하려면 헤더의 ⏸를 누르면 됩니다. 화면이 꺼지면 배터리를 아끼려고 루미의 움직임과 방 확인만 멈춥니다. 은행·증권·카드·페이 앱은 계속 차단합니다."
+                        android:text="금콩은 접근성이 켜져 있는 동안 항상 활성 상태입니다. 시간 제한과 지문 잠금은 없어졌고, 쉬게 하려면 헤더의 ⏸를 누르면 됩니다. 화면이 꺼지면 배터리를 아끼려고 루미의 움직임과 방 확인만 멈춥니다. 은행·증권·카드·페이 앱은 계속 차단합니다."
                         android:textColor="#64748B"
                         android:textSize="11sp" />
 
@@ -1853,19 +1853,86 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="14dp"
-                        android:text="v4.6.0 · taekyeong-phone-link"
+                        android:text="v5.0.0 · taekyeong-phone-link"
                         android:textColor="#94A3B8"
                         android:textSize="10.5sp" />
                 </LinearLayout>
             </ScrollView>
         </FrameLayout>
 
+            <!--
+                가계부 탭 (v5.0.0) — 「태리 가계부」 서버의 웹앱을 WebView 로 띄우고,
+                위의 얇은 줄에서 결제 알림 수집 상태 · 새로고침 · 가계부 설정을 연다.
+                WebView 자체는 홈허브처럼 코드가 만든다(BudgetTab) — 화면이 죽어도
+                앱 전체가 같이 죽지 않게.
+            -->
+            <LinearLayout
+                android:id="@+id/budgetPanel"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:background="#FFFFFF"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="40dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingStart="12dp"
+                    android:paddingEnd="8dp">
+
+                    <TextView
+                        android:id="@+id/tvBudgetStatus"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:text="@string/budget_status_default"
+                        android:textColor="#334155"
+                        android:textSize="11.5sp" />
+
+                    <TextView
+                        android:id="@+id/btnBudgetRefresh"
+                        android:layout_width="wrap_content"
+                        android:layout_height="30dp"
+                        android:background="@drawable/bg_pill_soft"
+                        android:gravity="center"
+                        android:paddingStart="10dp"
+                        android:paddingEnd="10dp"
+                        android:text="↻"
+                        android:textColor="#0F172A"
+                        android:textSize="13sp" />
+
+                    <TextView
+                        android:id="@+id/btnBudgetSettings"
+                        android:layout_width="wrap_content"
+                        android:layout_height="30dp"
+                        android:layout_marginStart="4dp"
+                        android:background="@drawable/bg_pill_soft"
+                        android:gravity="center"
+                        android:paddingStart="10dp"
+                        android:paddingEnd="10dp"
+                        android:text="@string/budget_settings_button"
+                        android:textColor="#0F172A"
+                        android:textSize="11sp" />
+                </LinearLayout>
+
+                <FrameLayout
+                    android:id="@+id/budgetWebHost"
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:layout_weight="1"
+                    android:background="#FFFFFF" />
+            </LinearLayout>
+
         <View
             android:layout_width="match_parent"
             android:layout_height="1dp"
             android:background="#E2E8F0" />
 
-        <!-- 하단 탭: 홈허브 · 워크스페이스 · GEMS · 설정 (v4.6.0) -->
+        <!-- 하단 탭: 홈허브 · 업무판 · GEMS · 가계부 · 설정 (v5.0.0) -->
         <LinearLayout
             android:id="@+id/tabBar"
             android:layout_width="match_parent"
@@ -1890,7 +1957,7 @@
                 android:maxLines="1"
                 android:text="🏠 홈허브"
                 android:textColor="#3B82F6"
-                android:textSize="11.5sp"
+                android:textSize="10.5sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -1905,7 +1972,7 @@
                 android:maxLines="1"
                 android:text="🗂 업무판"
                 android:textColor="#64748B"
-                android:textSize="11.5sp" />
+                android:textSize="10.5sp" />
 
             <TextView
                 android:id="@+id/tabGems"
@@ -1919,7 +1986,21 @@
                 android:maxLines="1"
                 android:text="📈 GEMS"
                 android:textColor="#64748B"
-                android:textSize="11.5sp" />
+                android:textSize="10.5sp" />
+
+            <TextView
+                android:id="@+id/tabBudget"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_marginStart="2dp"
+                android:layout_marginEnd="2dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_pill_soft"
+                android:gravity="center"
+                android:maxLines="1"
+                android:text="@string/budget_tab_label"
+                android:textColor="#64748B"
+                android:textSize="10.5sp" />
 
             <TextView
                 android:id="@+id/tabSettings"
@@ -1933,7 +2014,7 @@
                 android:maxLines="1"
                 android:text="⚙️ 설정"
                 android:textColor="#64748B"
-                android:textSize="11.5sp" />
+                android:textSize="10.5sp" />
         </LinearLayout>
     </LinearLayout>
 </FrameLayout>

@@ -108,7 +108,7 @@ class MentionNotifier(private val ctx: Context) {
             if (mgr.getNotificationChannel(MentionNotice.CHANNEL) != null) return
             val ch = NotificationChannel(
                 MentionNotice.CHANNEL,
-                "링콩 · 나를 부름",
+                "금콩 · 나를 부름",
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
                 description = "업무방에서 「@${MentionNotice.OWNER_ALIAS}님」이라고 부르면 알립니다. 눌러서 그 방을 엽니다."

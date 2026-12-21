@@ -48,7 +48,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 
 /**
- * 링콩 v4.4.2 — 워크스페이스 **방 들어가기**.
+ * 금콩 v4.4.2 — 워크스페이스 **방 들어가기**.
  *
  * 카드에 세 줄만 잘려 보이던 방을 **진짜 그 방 안으로 들어가** 워크스페이스 영역
  * 전체(가로 꽉 참 + 세로 전체 높이)를 대화방으로 쓰는 빌드다. 목록↔대화방은
@@ -78,7 +78,7 @@ import androidx.core.content.ContextCompat
  * **설정**: 접근성·Gemini 키·모델·비서실 주소·열쇠, 홈허브(웹 주소·릴레이),
  * 루미·호출어, 사용량 카드, 마지막 크래시 — v4.3.0의 설정 그대로다.
  *
- * v4.3.0의 펫 오버레이·짧은 클릭/꾹 눌러 이동·「링콩아」 호출어·홈 위젯·홈허브
+ * v4.3.0의 펫 오버레이·짧은 클릭/꾹 눌러 이동·「금콩아」 호출어·홈 위젯·홈허브
  * 릴레이는 그대로 동작한다. 오버레이 루트의 `layoutParams`는 여전히 건드리지
  * 않는다([OverlayController]의 `WindowManager.LayoutParams` 크래시 방지).
  *
@@ -118,8 +118,8 @@ class MainActivity : AppCompatActivity() {
         private const val WEB_UTTERANCE = "linkong-web-speech"
     }
 
-    /** 하단 탭. 네 화면은 같은 자리(contentHost)를 나눠 쓴다 (GEMS 는 v4.6.0). */
-    private enum class Tab { HOMEHUB, WORKSPACE, GEMS, SETTINGS }
+    /** 하단 탭 다섯. 모든 화면은 같은 자리(contentHost)를 나눠 쓴다 (가계부는 v5.0.0). */
+    private enum class Tab { HOMEHUB, WORKSPACE, GEMS, BUDGET, SETTINGS }
 
     private val models: MutableList<String> = ArrayList(Prefs.MODEL_CHOICES)
 
@@ -295,13 +295,22 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tabHomehub: TextView
     private lateinit var tabWorkspace: TextView
     private lateinit var tabGems: TextView
+    private lateinit var tabBudget: TextView
     private lateinit var tabSettings: TextView
-    /** 하단 탭 넷을 담은 58dp 줄 — 키보드가 올라오면 숨긴다(v4.5.0). */
+    /** 하단 탭 다섯을 담은 58dp 줄 — 키보드가 올라오면 숨긴다(v4.5.0). */
     private lateinit var tabBar: LinearLayout
+
+    /** 가계부 탭 (v5.0.0) — 「태리 가계부」 웹 화면 · 결제 알림 수집 상태. */
+    private lateinit var budgetPanel: View
+    private lateinit var budgetWebHost: FrameLayout
+    private lateinit var tvBudgetStatus: TextView
+    private lateinit var btnBudgetRefresh: TextView
+    private lateinit var btnBudgetSettings: TextView
+    private var budgetTab: BudgetTab? = null
 
     /**
      * GEMS 탭 (v4.7.0). 오라클 중계 또는 PC 게이트웨이를 **읽기만** 하고,
-     * 종목·근거를 링콩 워크스페이스 방으로 넘기는 다리까지 맡는다([GemsPanel]).
+     * 종목·근거를 금콩 워크스페이스 방으로 넘기는 다리까지 맡는다([GemsPanel]).
      */
     private lateinit var gemsPanel: LinearLayout
     private lateinit var tvGemsHeader: TextView
@@ -527,6 +536,11 @@ class MainActivity : AppCompatActivity() {
         step("설정 이전") { Prefs.migrate(this) }
         step("워크스페이스 저장값") { restoreWorkspaceState() }
 
+        step("가계부 화면") {
+            budgetTab = BudgetTab(this, budgetWebHost, tvBudgetStatus) { title ->
+                if (viewsReady && tab == Tab.BUDGET) tvTitle.text = title
+            }
+        }
         step("웹 화면") { ensureWeb() }
         step("설정 화면") { setupSettings() }
         step("워크스페이스 화면") { setupWorkspace() }
@@ -565,8 +579,14 @@ class MainActivity : AppCompatActivity() {
         tabHomehub = findViewById(R.id.tabHomehub)
         tabWorkspace = findViewById(R.id.tabWorkspace)
         tabGems = findViewById(R.id.tabGems)
+        tabBudget = findViewById(R.id.tabBudget)
         tabSettings = findViewById(R.id.tabSettings)
         tabBar = findViewById(R.id.tabBar)
+        budgetPanel = findViewById(R.id.budgetPanel)
+        budgetWebHost = findViewById(R.id.budgetWebHost)
+        tvBudgetStatus = findViewById(R.id.tvBudgetStatus)
+        btnBudgetRefresh = findViewById(R.id.btnBudgetRefresh)
+        btnBudgetSettings = findViewById(R.id.btnBudgetSettings)
         gemsPanel = findViewById(R.id.gemsPanel)
         tvGemsHeader = findViewById(R.id.tvGemsHeader)
         gems.bind(
@@ -678,7 +698,16 @@ class MainActivity : AppCompatActivity() {
         tabHomehub.setOnClickListener { selectTab(Tab.HOMEHUB) }
         tabWorkspace.setOnClickListener { selectTab(Tab.WORKSPACE) }
         tabGems.setOnClickListener { selectTab(Tab.GEMS) }
+        tabBudget.setOnClickListener { selectTab(Tab.BUDGET) }
         tabSettings.setOnClickListener { selectTab(Tab.SETTINGS) }
+        btnBudgetRefresh.setOnClickListener {
+            try {
+                budgetTab?.open(force = true)
+            } catch (t: Throwable) {
+                CrashCatcher.note(this, "가계부 새로 고침 버튼", t)
+            }
+        }
+        btnBudgetSettings.setOnClickListener { budgetTab?.openSettings() }
         findViewById<View>(R.id.btnGemsRefresh).setOnClickListener {
             try {
                 gems.refresh(this, force = true)
@@ -699,6 +728,7 @@ class MainActivity : AppCompatActivity() {
                 } catch (t: Throwable) {
                     CrashCatcher.note(this, "GEMS 제목 눌러 새로 고침", t)
                 }
+                Tab.BUDGET -> budgetTab?.open(force = true)
                 Tab.SETTINGS -> Unit
             }
         }
@@ -718,10 +748,12 @@ class MainActivity : AppCompatActivity() {
             webHost.visibility = if (t == Tab.HOMEHUB) View.VISIBLE else View.GONE
             workspacePanel.visibility = if (t == Tab.WORKSPACE) View.VISIBLE else View.GONE
             gemsPanel.visibility = if (t == Tab.GEMS) View.VISIBLE else View.GONE
+            budgetPanel.visibility = if (t == Tab.BUDGET) View.VISIBLE else View.GONE
             settingsPanel.visibility = if (t == Tab.SETTINGS) View.VISIBLE else View.GONE
             styleTab(tabHomehub, t == Tab.HOMEHUB)
             styleTab(tabWorkspace, t == Tab.WORKSPACE)
             styleTab(tabGems, t == Tab.GEMS)
+            styleTab(tabBudget, t == Tab.BUDGET)
             styleTab(tabSettings, t == Tab.SETTINGS)
             tvTitle.text = titleFor(t)
             if (t == Tab.GEMS) applyGemsHeader()
@@ -750,6 +782,16 @@ class MainActivity : AppCompatActivity() {
                     toastLong("GEMS 화면을 열지 못했습니다 · 설정 맨 아래 '마지막 크래시'에 기록했습니다")
                 }
             }
+            Tab.BUDGET -> {
+                // 가계부 탭 — 웹 화면을 열고 밀린 결제 알림을 다시 보낸다(v5.0.0).
+                try {
+                    budgetTab?.open()
+                    budgetTab?.onResume()
+                } catch (t: Throwable) {
+                    CrashCatcher.note(this, "가계부 탭 열기", t)
+                    toastLong("가계부 화면을 열지 못했습니다 · 설정 맨 아래 '마지막 크래시'에 기록했습니다")
+                }
+            }
             Tab.SETTINGS -> {
                 loadPrefs()
                 refresh()
@@ -773,12 +815,12 @@ class MainActivity : AppCompatActivity() {
      */
     private fun applyGemsHeader() {
         try {
-            // v4.8.5 D안 — 링콩 · GEMS 브랜드 머리. 읽는 경로(오라클 중계/PC 게이트웨이)는 상태줄에 남는다.
-            tvGemsHeader.text = "링콩 · GEMS"
+            // v4.8.5 D안 — 금콩 · GEMS 브랜드 머리. 읽는 경로(오라클 중계/PC 게이트웨이)는 상태줄에 남는다.
+            tvGemsHeader.text = "금콩 · GEMS"
         } catch (t: Throwable) {
             CrashCatcher.note(this, "GEMS 머리말", t)
             try {
-                tvGemsHeader.text = "링콩 · GEMS"
+                tvGemsHeader.text = "금콩 · GEMS"
             } catch (ignored: Throwable) {
                 // 머리말조차 못 바꿔도 탭은 계속 연다.
             }
@@ -792,10 +834,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun titleFor(t: Tab): String = when (t) {
-        Tab.HOMEHUB -> "링콩 · 홈허브"
-        Tab.WORKSPACE -> "링콩 · 워크스페이스"
-        Tab.GEMS -> "링콩 · GEMS"
-        Tab.SETTINGS -> "링콩 · 설정"
+        Tab.HOMEHUB -> "금콩 · 홈허브"
+        Tab.WORKSPACE -> "금콩 · 워크스페이스"
+        Tab.GEMS -> "금콩 · GEMS"
+        Tab.BUDGET -> getString(R.string.budget_title)
+        Tab.SETTINGS -> "금콩 · 설정"
     }
     /**
      * The last start died before the owner could read anything. Lumi says so in
@@ -825,7 +868,7 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(0xFFFFFFFF.toInt())
         }
         val title = TextView(this).apply {
-            text = "링콩을 여는 중 문제가 생겼습니다"
+            text = "금콩을 여는 중 문제가 생겼습니다"
             setTextColor(0xFF0F172A.toInt())
             textSize = 18f
             setTypeface(typeface, android.graphics.Typeface.BOLD)
@@ -985,7 +1028,7 @@ class MainActivity : AppCompatActivity() {
             ) {
                 super.onReceivedError(view, request, error)
                 if (request?.isForMainFrame == true && viewsReady) {
-                    tvTitle.text = "링콩 · 홈허브 연결 안 됨"
+                    tvTitle.text = "금콩 · 홈허브 연결 안 됨"
                 }
             }
 
@@ -1641,7 +1684,7 @@ class MainActivity : AppCompatActivity() {
             w.loadUrl(url)
         } catch (t: Throwable) {
             CrashCatcher.note(this, "홈허브 주소 열기", t)
-            tvTitle.text = "링콩 · 홈허브 연결 안 됨"
+            tvTitle.text = "금콩 · 홈허브 연결 안 됨"
         }
     }
 
@@ -1823,7 +1866,7 @@ class MainActivity : AppCompatActivity() {
     private fun copyCrash() {
         try {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText("링콩 크래시", CrashCatcher.text(this)))
+            cm.setPrimaryClip(ClipData.newPlainText("금콩 크래시", CrashCatcher.text(this)))
             Toast.makeText(this, "크래시 내용을 복사했습니다 · 채팅에 붙여넣어 주세요", Toast.LENGTH_LONG).show()
         } catch (t: Throwable) {
             CrashCatcher.note(this, "크래시 복사", t)
@@ -2025,7 +2068,7 @@ class MainActivity : AppCompatActivity() {
     // ------------------------------------------------------------- 호출어 대기
 
     /**
-     * 「링콩아」 스위치.
+     * 「금콩아」 스위치.
      *
      * 켜는 순서가 중요하다: 마이크 권한 → (Android 13+) 알림 권한 안내 → 서비스.
      * 권한이 없는데 스위치만 켜 두면 서비스가 즉시 죽어 "켜진 줄 알았는데 아닌"
@@ -2550,7 +2593,7 @@ class MainActivity : AppCompatActivity() {
         return roomOrder.filter { DeskFilter.matches(filterChoice, statusOf(it, now)) }
     }
 
-    /** 워크스페이스 오른쪽 위 — 링콩이 실제로 센 Gemini 사용량만. */
+    /** 워크스페이스 오른쪽 위 — 금콩이 실제로 센 Gemini 사용량만. */
     private fun updateWorkspaceUsage() {
         if (!viewsReady) return
         try {
@@ -3942,7 +3985,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // ------------------------------------------------------ GEMS → 링콩 (v4.6.0)
+    // ------------------------------------------------------ GEMS → 금콩 (v4.6.0)
 
     /**
      * GEMS 탭에서 종목·뉴스·근거를 **`Gems` 방(`c3e4dedd`)** 으로 넘긴다(v4.7.1).
@@ -3961,7 +4004,7 @@ class MainActivity : AppCompatActivity() {
 
     /** 방을 아직 모를 때 한 번만 고른다 — 고른 방은 다음부터 기본이 된다. */
     private fun chooseGemsRoom(text: String) {
-        toastLong("링콩에 넘길 방을 고르는 중…")
+        toastLong("금콩에 넘길 방을 고르는 중…")
         Bg.start("gems-room-pick") {
             val rooms = try {
                 OfficeClient.listRooms(applicationContext)
@@ -3995,12 +4038,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun deliverGemsHandoff(roomId: String, text: String) {
         val label = roomInfos[roomId]?.label ?: roomId
-        toastLong("링콩에 넘기는 중… · " + label)
+        toastLong("금콩에 넘기는 중… · " + label)
         Bg.start("gems-handoff-$roomId") {
             val sent = try {
                 OfficeClient.sendRoom(applicationContext, roomId, text)
             } catch (t: Throwable) {
-                CrashCatcher.note(applicationContext, "GEMS 링콩 넘기기", t)
+                CrashCatcher.note(applicationContext, "GEMS 금콩 넘기기", t)
                 OfficeClient.Sent(false, 0L, "보내지 못했습니다: " + t.javaClass.simpleName)
             }
             runOnUiThread {
@@ -4079,7 +4122,7 @@ class MainActivity : AppCompatActivity() {
         try {
             val input = EditText(this).apply {
                 setText(tasks.get(roomId))
-                hint = "예: 금콩 링콩 APK 빌드 확인"
+                hint = "예: 금콩 APK 빌드 확인"
                 setSingleLine(false)
                 maxLines = 3
                 setPadding(dp(12), dp(10), dp(12), dp(10))
@@ -4260,7 +4303,7 @@ class MainActivity : AppCompatActivity() {
         // 펫을 꾹 눌러 놓아 둔 채 앱으로 돌아오면(틱마다·onResume마다) 「펫 산책」
         // 스위치를 실제 상태에 맞춘다.
         syncWalkSwitch()
-        // 「링콩아」 스위치도 마찬가지다 — 권한을 거절했거나 서비스가 스스로 멈춰
+        // 「금콩아」 스위치도 마찬가지다 — 권한을 거절했거나 서비스가 스스로 멈춰
         // 저장값이 꺼졌는데 스위치만 켜져 있는 어긋남을 여기서 바로 잡는다.
         syncWakeSwitch()
 
@@ -4371,7 +4414,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * 「링콩아」 호출어 스위치를 지금 실제 상태([Prefs.wakeOn])에 맞춘다 (v4.2.2).
+     * 「금콩아」 호출어 스위치를 지금 실제 상태([Prefs.wakeOn])에 맞춘다 (v4.2.2).
      *
      * 스위치를 켜 놓고 마이크 권한을 거절하면 `pendingWake`만 꺼져 스위치는 켜진
      * 채로 남았다 — 설정 화면을 닫았다 다시 열기 전까지, 주인은 듣고 있다고 믿는
@@ -4405,6 +4448,11 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         CrashCatcher.noteHealthy(this)
         refresh()
+        try {
+            budgetTab?.onResume()
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "가계부 되돌아옴", t)
+        }
         ticker.removeCallbacks(tick)
         ticker.post(tick)
     }
@@ -4412,6 +4460,12 @@ class MainActivity : AppCompatActivity() {
     override fun onPause() {
         super.onPause()
         ticker.removeCallbacks(tick)
+        // 가계부 웹 화면의 PIN 로그인 쿠키를 확실히 저장한다.
+        try {
+            budgetTab?.onPause()
+        } catch (ignored: Throwable) {
+            // nothing to save
+        }
         // 화면을 떠날 때 그 순간의 초안을 한 번 더 남긴다(입력 중 키보드가
         // 사라지며 마지막 글자를 놓치는 경우까지).
         try {
@@ -4457,6 +4511,12 @@ class MainActivity : AppCompatActivity() {
         authHandler?.let { cancelAuth(it) }
         authHandler = null
         try {
+            budgetTab?.destroy()
+            budgetTab = null
+        } catch (ignored: Throwable) {
+            // already gone
+        }
+        try {
             val w = web
             web = null
             if (w != null) {
@@ -4482,6 +4542,12 @@ class MainActivity : AppCompatActivity() {
     @Deprecated("The home hub is a WebView, so back must walk its history first.")
     override fun onBackPressed() {
         try {
+            if (viewsReady && tab == Tab.BUDGET) {
+                // 가계부 화면의 이전 페이지가 있으면 먼저 뒤로, 없으면 홈허브 탭으로.
+                if (budgetTab?.goBack() == true) return
+                selectTab(Tab.HOMEHUB)
+                return
+            }
             if (viewsReady && tab != Tab.HOMEHUB) {
                 selectTab(Tab.HOMEHUB)
                 return

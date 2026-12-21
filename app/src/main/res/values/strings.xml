@@ -1,7 +1,7 @@
 <resources>
-    <string name="app_name">링콩</string>
-    <string name="service_label">링콩 (폰 조작)</string>
-    <string name="service_description">링콩이 이 폰의 화면을 읽고 버튼을 누를 수 있게 합니다. 접근성이 켜져 있는 동안 계속 동작하고, 헤더의 ⏸를 눌렀을 때만 쉽니다. 은행·증권·카드·페이 앱은 앱 코드가 차단하고, 무료 체험단·이벤트·리뷰는 차단하지 않습니다.</string>
+    <string name="app_name">금콩</string>
+    <string name="service_label">금콩 (폰 조작)</string>
+    <string name="service_description">금콩이 이 폰의 화면을 읽고 버튼을 누를 수 있게 합니다. 접근성이 켜져 있는 동안 계속 동작하고, 헤더의 ⏸를 눌렀을 때만 쉽니다. 은행·증권·카드·페이 앱은 앱 코드가 차단하고, 무료 체험단·이벤트·리뷰는 차단하지 않습니다.</string>
 
     <string name="status_locked">일시정지</string>
     <string name="hint_api_key">Gemini API 키 (AIza…)</string>
@@ -32,17 +32,27 @@
     <string name="lg_tv_mac_hint">LG TV MAC (전원 켜기용, 예: AA:BB:CC:DD:EE:FF)</string>
 
     <!-- 홈 화면 위젯 -->
-    <string name="widget_label">링콩 위젯</string>
-    <string name="widget_description">링콩 상태와 최근 한 줄을 홈 화면에서 보고, 🎤로 바로 말합니다.</string>
+    <string name="widget_label">금콩 위젯</string>
+    <string name="widget_description">금콩 상태와 최근 한 줄을 홈 화면에서 보고, 🎤로 바로 말합니다.</string>
     <string name="widget_slot_empty">아직 요약이 없습니다 · AI에게 말을 걸어 보세요</string>
-    <string name="widget_title">링콩</string>
+    <string name="widget_title">금콩</string>
     <string name="widget_status_default">대기 중</string>
     <string name="widget_hint_default">🎤를 누르면 바로 듣습니다</string>
     <string name="widget_voice">🎤 음성명령</string>
     <string name="widget_refresh">🔄 새로고침</string>
     <string name="widget_open">앱 열기</string>
 
-    <!-- 「링콩아」 호출어 대기 -->
-    <string name="wake_toggle">「링콩아」 호출어 대기 (마이크 상시)</string>
-    <string name="wake_channel">링콩 호출어 대기</string>
+    <!-- 「금콩아」 호출어 대기 -->
+    <string name="wake_toggle">「금콩아」 호출어 대기 (마이크 상시)</string>
+    <string name="wake_channel">금콩 호출어 대기</string>
+
+    <!-- 「태리 가계부」 탭 (v5.0.0) -->
+    <string name="budget_tab_label">🍊 가계부</string>
+    <string name="budget_title">금콩 · 가계부</string>
+    <string name="budget_status_default">🍊 태리 가계부</string>
+    <string name="budget_notification_service_label">금콩 · 결제 알림 수집 (태리 가계부)</string>
+    <string name="budget_settings_button">⚙ 가계부 설정</string>
+    <string name="budget_settings_title">⚙ 가계부 설정</string>
+    <string name="budget_server_hint">https://budget.168-110-12-217.sslip.io</string>
+    <string name="budget_token_hint">BUDGET_TOKEN 값 — 없으면 비워 두세요</string>
 </resources>

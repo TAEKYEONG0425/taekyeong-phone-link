@@ -51,8 +51,8 @@ android {
         applicationId = "com.taekyeong.phonelink"
         minSdk = 30
         targetSdk = 34
-        versionCode = 51
-        versionName = "4.9.4"
+        versionCode = 52
+        versionName = "5.0.0"
         resourceConfigurations += listOf("ko", "en")
     }
 
@@ -129,6 +129,8 @@ dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    // 가계부 탭: BUDGET_TOKEN 을 문서 시작 스크립트로 같은 origin 의 /api 요청에만 붙인다 (v5.0.0)
+    implementation("androidx.webkit:webkit:1.12.1")
 
     // 방 JSON 파싱 테스트: JVM에서 org.json을 쓸 수 있게 같은 구현을 넣는다
     // (안드로이드의 org.json은 스텁이라 단위 테스트에서 그대로 쓸 수 없다).

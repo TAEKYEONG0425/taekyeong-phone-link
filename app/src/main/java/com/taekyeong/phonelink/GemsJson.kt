@@ -1793,7 +1793,7 @@ object GemsJson {
     }
 
     /**
-     * 링콩 워크스페이스(노르 방)로 넘길 글. 종목·후보·근거를 **서버가 준 값 그대로**
+     * 금콩 워크스페이스(노르 방)로 넘길 글. 종목·후보·근거를 **서버가 준 값 그대로**
      * 요약하고, 판단을 요청한다. 주문은 요청하지 않는다(GEMS 는 읽기 전용).
      */
     fun briefCandidate(candidate: Candidate, units: Units?, fund: Fund?): String {

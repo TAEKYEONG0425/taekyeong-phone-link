@@ -239,7 +239,7 @@ class WorkspaceTest {
     // ---------------------------------------------------------- 화면 문구
 
     @Test
-    fun `사용량은 링콩이 센 Gemini 값만 보여 준다`() {
+    fun `사용량은 금콩이 센 Gemini 값만 보여 준다`() {
         val line = WorkspaceText.usageLine(1_200L, 300L, 100_000L) // $0.10
         assertTrue(line.startsWith("Gemini 오늘"))
         assertTrue(line.contains("1,500"))

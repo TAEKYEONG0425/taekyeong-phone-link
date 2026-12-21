@@ -3,7 +3,7 @@ package com.taekyeong.phonelink
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * 마이크는 하나 — 홈허브 웹과 「링콩아」 대기가 마이크를 서로 뺏지 않게 하는 양보
+ * 마이크는 하나 — 홈허브 웹과 「금콩아」 대기가 마이크를 서로 뺏지 않게 하는 양보
  * 장치 (v4.5.0).
  *
  * 대표님 상황: 홈허브 탭에서 웹의 🎤(음성으로 집 제어·대화)를 쓰는 동안, 뒤에서

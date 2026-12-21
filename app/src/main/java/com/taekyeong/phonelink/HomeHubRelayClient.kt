@@ -18,10 +18,10 @@ import javax.net.ssl.SSLException
 /**
  * 홈허브 릴레이 **수신기** (v4.3.0).
  *
- * 공기계 링콩이 홈허브의 명령을 3~5초마다 가져가, 접근성 서비스로 실행하고, 결과를
+ * 공기계 금콩이 홈허브의 명령을 3~5초마다 가져가, 접근성 서비스로 실행하고, 결과를
  * 돌려준다. 홈허브(`Taekyeong_Homehub`) 쪽 계약은 `docs/API.md` 8절 B와 같다.
  *
- * - `GET {주소}/api/relay/pending` (`X-Homehub-Key`) — 링콩이 가져갈 명령
+ * - `GET {주소}/api/relay/pending` (`X-Homehub-Key`) — 금콩이 가져갈 명령
  * - `POST {주소}/api/relay/result` (`Content-Type: application/json`) — 실행 결과
  *
  * 도는 자리: [PhoneLinkAccessibilityService]가 켜져 있는 동안([start]) — 명령을
@@ -32,7 +32,7 @@ import javax.net.ssl.SSLException
  * 그 명령이 헛되이 전달된 것으로 표시된다.
  *
  * 실행은 새 코드가 아니라 기존 흐름에 맡긴다: [HomeHubRelay.instruction]이 명령을
- * 링콩의 말로 옮기고, [AgentEngine]이 화면을 읽고 눌러 확인한다. 접근성이 꺼져
+ * 금콩의 말로 옮기고, [AgentEngine]이 화면을 읽고 눌러 확인한다. 접근성이 꺼져
  * 있으면 시작 자체가 없고, 서비스가 사라지면 [stop]이 부른다.
  *
  * 안전 (4.3.0):
@@ -238,8 +238,8 @@ object HomeHubRelayClient {
      * 멈춘다. 그때는 멈춘 이유가 결과로 돌아간다 — 조용히 성공으로 보고하지 않는다.
      *
      * v4.4.5: 명령을 넘기기 전에 대상 앱을 먼저 띄운다. 명령이 들어온 순간 앞에 떠 있는
-     * 화면이 링콩의 홈허브 탭 그 자체일 수 있어, 그 상태로는 첫 화면 읽기부터 자기 창에
-     * 막혔다("지금 링콩 앱 화면에 있어서…"). 패키지를 알면([HomeHubRelay.targetPackage])
+     * 화면이 금콩의 홈허브 탭 그 자체일 수 있어, 그 상태로는 첫 화면 읽기부터 자기 창에
+     * 막혔다("지금 금콩 앱 화면에 있어서…"). 패키지를 알면([HomeHubRelay.targetPackage])
      * 바로 열고, 모르면 루프가 go_home으로 나가 화면에서 찾는다 — 어느 쪽이든 릴레이는
      * 자기 창에 갖히지 않는다.
      */

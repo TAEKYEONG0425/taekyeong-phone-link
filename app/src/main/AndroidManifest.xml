@@ -1,12 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- The 🎤 button: the phone's own speech recogniser, nothing is recorded here. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <!-- 「링콩아」 호출어 대기: 마이크를 쓰는 포그라운드 서비스 (Android 14+ 타입 권한) -->
+    <!-- 「금콩아」 호출어 대기: 마이크를 쓰는 포그라운드 서비스 (Android 14+ 타입 권한) -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <!-- 호출어 대기 중임을 알리는 상시 알림 (Android 13+) -->
@@ -15,11 +16,24 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- 호출어를 들었을 때의 짧은 진동 -->
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!--
+        「태리 가계부」(v5.0.0) 결제 알림 수집 — 화면을 읽고 누르는 접근성 서비스와는
+        별개다. FinanceGuard 의 금융 앱 화면 조작 차단은 그대로 두고, 결제 '알림'
+        (NotificationListenerService)만 읽는다. 이 권한은 서비스 등록에 쓰는 시스템
+        서명 권한이라 앱이 직접 받는 것이 아니다(문서화 목적).
+    -->
+    <uses-permission
+        android:name="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+        tools:ignore="ProtectedPermissions" />
 
     <!-- Android 11+ hides the speech service unless it is named here. -->
     <queries>
         <intent>
             <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <!-- 가계부 설정의 「결제 알림 접근 권한 설정」 버튼이 이 화면을 찾는다 -->
+        <intent>
+            <action android:name="android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS" />
         </intent>
     </queries>
 
@@ -71,6 +85,21 @@
         </activity>
 
         <service android:name=".GemsAlertService" android:exported="false" android:foregroundServiceType="dataSync" />
+
+        <!--
+            「태리 가계부」 결제 알림 수집 (v5.0.0) — 카드·페이·은행 앱의 결제 알림만
+            골라 서버(/api/ingest/notification)로 보낸다. 접근성 서비스(화면 조작)와는
+            따로 동작하고, FinanceGuard 는 건드리지 않는다.
+        -->
+        <service
+            android:name=".BudgetNotificationListener"
+            android:exported="true"
+            android:label="@string/budget_notification_service_label"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
         <service
             android:name=".PhoneLinkAccessibilityService"
             android:exported="true"
@@ -85,7 +114,7 @@
         </service>
 
         <!--
-            「링콩아」 호출어 대기 — 마이크를 쓰는 포그라운드 서비스.
+            「금콩아」 호출어 대기 — 마이크를 쓰는 포그라운드 서비스.
             타입(microphone)은 Android 14+에서 필수이고, 이 선언이 없으면
             startForeground가 SecurityException으로 죽는다.
         -->

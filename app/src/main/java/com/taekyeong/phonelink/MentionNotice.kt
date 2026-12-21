@@ -83,7 +83,7 @@ object MentionNotice {
     /** 알림 제목: `업무방 이름 · 나를 부름`. */
     fun title(room: String): String {
         val name = clip(room.replace('\n', ' ').trim(), TITLE_MAX)
-        return if (name.isEmpty()) "링콩 · 나를 불렀어요" else "$name · 나를 불렀어요"
+        return if (name.isEmpty()) "금콩 · 나를 불렀어요" else "$name · 나를 불렀어요"
     }
 
     /** 알림 본문: `보낸 사람: 한 줄`. */

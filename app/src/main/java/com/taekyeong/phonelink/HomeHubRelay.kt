@@ -11,9 +11,9 @@ import java.util.Locale
  * 홈허브 릴레이의 **순수한 부분** (v4.3.0).
  *
  * 홈허브(`Taekyeong_Homehub`)는 공식 API가 없는 앱(블루링크·홈브레인·이마주·노크타운)의
- * 명령을 큐에 넣고, 공기계 링콩이 가져가 실행한 뒤 결과를 돌려주는 구조다. 이 파일은
+ * 명령을 큐에 넣고, 공기계 금콩이 가져가 실행한 뒤 결과를 돌려주는 구조다. 이 파일은
  * 그 왕복에서 안드로이드와 네트워크를 뺀 나머지 — 주소 다듬기, `GET /api/relay/pending`
- * 응답 파싱, 결과 본문 조립, 기기 상태 추정, 명령을 링콩의 말로 옮기는 일 — 만 모아
+ * 응답 파싱, 결과 본문 조립, 기기 상태 추정, 명령을 금콩의 말로 옮기는 일 — 만 모아
  * 기기 없이 `gradle test`로 검증한다([HomeHubRelayTest]).
  *
  * 계약은 홈허브 저장소의 `docs/API.md` 8절 B(전용 릴레이 API) 그대로다.
@@ -69,7 +69,7 @@ object HomeHubRelay {
          *
          * 홈허브는 앱 이름만 알고 있었기 때문에 릴레이가 "○○ 앱에서 …"라고 말한 뒤
          * 화면에서 그 앱을 찾아 헤매야 했다. `params.packageName`(예: `com.lgeha.nuts`)이
-         * 오면 링콩이 그 앱을 바로 띄우고 시작한다. 이름은 `packageName`·`package_name`·
+         * 오면 금콩이 그 앱을 바로 띄우고 시작한다. 이름은 `packageName`·`package_name`·
          * `pkg` 순으로 받는다(홈허브는 camelCase로 보낸다).
          */
         val packageName: String
@@ -447,7 +447,7 @@ object HomeHubRelay {
     // --------------------------------------------------------------- 지시문
 
     /**
-     * 홈허브의 명령을 링콩의 말로 옮긴다 — 이 문장이 그대로 [AgentEngine]에 들어가
+     * 홈허브의 명령을 금콩의 말로 옮긴다 — 이 문장이 그대로 [AgentEngine]에 들어가
      * 접근성 제어·앱 실행 흐름(화면 읽기 → 누르기 → 확인)을 탄다.
      *
      * 홈허브에는 앱 패키지가 없다. 그래서 "○○ 앱에서 …"처럼 앱 이름으로 말하고,
@@ -457,7 +457,7 @@ object HomeHubRelay {
      * v4.4.5부터는 홈허브가 `params.packageName`(예: `com.lgeha.nuts`)을 함께 보낼 수
      * 있고, 알려진 대상(`thinq`·`lg_thinq`·`thinq_relay`)은 [APP_PACKAGES]로 패키지를
      * 안다. 그때는 문장에 패키지를 넣어 "앱이 안 떠 있으면 open_app으로 먼저 열어"라고
-     * 말한다 — 지금 앞에 링콩 화면(홈허브 탭)이 있어도 릴레이가 막히지 않는 길이다.
+     * 말한다 — 지금 앞에 금콩 화면(홈허브 탭)이 있어도 릴레이가 막히지 않는 길이다.
      */
     fun instruction(command: Command): String {
         val target = command.resolvedTarget.lowercase(Locale.US)
@@ -521,10 +521,10 @@ object HomeHubRelay {
             else -> "$act 해 줘"
         }
         val head = "$app 앱에서 $what."
-        // 패키지를 알면 open_app으로 바로 띄우게 한다 — 지금 링콩 화면(홈허브 탭)이
+        // 패키지를 알면 open_app으로 바로 띄우게 한다 — 지금 금콩 화면(홈허브 탭)이
         // 앞에 있어도 릴레이가 막히지 않는 길이 이것이다.
         return if (pkg != null) {
-            "$head 앱이 안 떠 있으면 open_app으로 패키지 $pkg 를 먼저 열어(지금 링콩 화면이 앞에 있어도 돼). " +
+            "$head 앱이 안 떠 있으면 open_app으로 패키지 $pkg 를 먼저 열어(지금 금콩 화면이 앞에 있어도 돼). " +
                 "앱이 없으면 지금 화면에서 찾아서 해 줘."
         } else {
             "$head 앱이 없으면 지금 화면에서 찾아서 해 줘."

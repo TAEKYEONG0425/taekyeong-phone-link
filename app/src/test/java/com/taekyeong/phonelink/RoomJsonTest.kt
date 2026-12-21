@@ -319,7 +319,7 @@ class RoomJsonTest {
           "ok": true,
           "rooms": [
             {
-              "id": "a1b2c3d4", "topic": "링콩 4.4", "title": "링콩 APK 방",
+              "id": "a1b2c3d4", "topic": "금콩 4.4", "title": "금콩 APK 방",
               "archived": false, "unread": 2, "count": 3, "lastAt": "2026-12-10T01:00:00.000Z",
               "hs": ["claude", "pickle", "codex"]
             },
@@ -338,7 +338,7 @@ class RoomJsonTest {
         assertEquals(2, rooms.size)
         val first = rooms[0]
         assertEquals("a1b2c3d4", first.id)
-        assertEquals("링콩 APK 방", first.label)
+        assertEquals("금콩 APK 방", first.label)
         assertEquals(3L, first.count)
         assertEquals(listOf("claude", "pickle", "codex"), first.people)
         assertEquals(2, first.unread)
@@ -362,7 +362,7 @@ class RoomJsonTest {
             {
               "id": "local", "name": "이 PC",
               "sessions": [
-                { "name": "금콩 - 링콩 설계", "key": "abc123", "machine": "local", "mux": "오르카" },
+                { "name": "금콩 - 금콩 설계", "key": "abc123", "machine": "local", "mux": "오르카" },
                 { "name": "이름 없는 세션", "key": "", "machine": "local", "mux": "" }
               ]
             },
@@ -380,10 +380,10 @@ class RoomJsonTest {
     fun `초대 목록은 key와 machine이 있는 세션만`() {
         val peers = RoomJson.parsePeers(peersSample)
         assertEquals(2, peers.size)
-        assertEquals("금콩 - 링콩 설계", peers[0].name)
+        assertEquals("금콩 - 금콩 설계", peers[0].name)
         assertEquals("local", peers[0].machine)
         assertEquals("abc123", peers[0].key)
-        assertEquals("금콩 - 링콩 설계 · 오르카", peers[0].label)
+        assertEquals("금콩 - 금콩 설계 · 오르카", peers[0].label)
         assertEquals("pickle:taekong", peers[1].key)
         assertEquals("태콩 · 피클", peers[1].label)
     }

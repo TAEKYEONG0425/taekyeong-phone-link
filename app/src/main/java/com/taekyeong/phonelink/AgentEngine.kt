@@ -159,7 +159,7 @@ object AgentEngine {
      * still reports its own outcome; the callback of a run is never shared.
      *
      * [fromRelay]는 명령이 홈허브 릴레이에서 왔다는 표시(v4.4.5). 그때만 `open_app`
-     * 도구가 선언되고, 지금 앞이 링콩 자신의 창(홈허브 탭)이어도 나가는 길이 열린다.
+     * 도구가 선언되고, 지금 앞이 금콩 자신의 창(홈허브 탭)이어도 나가는 길이 열린다.
      */
     fun submit(
         command: String,
@@ -168,7 +168,7 @@ object AgentEngine {
     ) {
         val svc = service
         if (svc == null) {
-            ui("⚠️ 접근성 서비스가 꺼져 있습니다. 설정에서 '링콩'을 켜 주세요.")
+            ui("⚠️ 접근성 서비스가 꺼져 있습니다. 설정에서 '금콩'을 켜 주세요.")
             return
         }
         val ctx = svc.applicationContext

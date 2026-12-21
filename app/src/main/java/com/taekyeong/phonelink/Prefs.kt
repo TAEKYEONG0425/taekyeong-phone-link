@@ -12,7 +12,8 @@ import android.content.SharedPreferences
  * owner's own ⏸ 일시정지. The keys of the old unlock window are gone.
  */
 object Prefs {
-    private const val FILE = "phone_link_prefs"
+    /** 설정 저장 파일 이름 — 가계부(BudgetPrefsStore)도 같은 파일을 쓴다 (v5.0.0). */
+    const val FILE = "phone_link_prefs"
 
     /**
      * The model tried first. The Gemini 4 line is what this device's key serves
@@ -207,10 +208,10 @@ object Prefs {
     fun petPinned(c: Context): Boolean = sp(c).getBoolean("pet_pinned", false)
     fun setPetPinned(c: Context, v: Boolean) = sp(c).edit().putBoolean("pet_pinned", v).apply()
 
-    // ------------------------------------------------------- 「링콩아」 호출어
+    // ------------------------------------------------------- 「금콩아」 호출어
 
     /**
-     * True while the 「링콩아」 wake-word loop should be listening. It is the
+     * True while the 「금콩아」 wake-word loop should be listening. It is the
      * owner's switch, not a record of whether the service happens to be alive:
      * a phone that reboots or a service the system kills finds this still true
      * and arms itself again (see WakeWordService / MainActivity).
@@ -741,7 +742,7 @@ object Prefs {
     fun setGemsControlOn(c: Context, v: Boolean) =
         sp(c).edit().putBoolean("gems_control_on", v).apply()
 
-    /** GEMS 탭에서 마지막으로 고른 「링콩에 넘길 방」 — 비어 있으면 기본 방을 쓴다. */
+    /** GEMS 탭에서 마지막으로 고른 「금콩에 넘길 방」 — 비어 있으면 기본 방을 쓴다. */
     fun gemsRoom(c: Context): String = sp(c).getString("gems_room", "") ?: ""
 
     fun setGemsRoom(c: Context, v: String) = sp(c).edit().putString("gems_room", v.trim()).apply()
