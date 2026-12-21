@@ -44,6 +44,23 @@ AI는 **Gemini API 직결**(`generativelanguage.googleapis.com`)로 동작하며
 - 시스템 프롬프트: `app/src/main/assets/ai_guide.txt`
 - **GEMS 검색 이력 (v4.8.1)**: `searchers.closing_scan`(종가 검색 **전체** 결과·검색기별 중복·제외 사유·최종 압축 후보) · `search_history.session`(장중 누적 포착·최초/최근 시각·가격·6호 뉴스·AI 판단 이력) · `system.system.live_scan`(지금 장중 포착, `ttl`·`authority`) · `system.system.funnel`(전체 포착 ↔ 유료 AI 분석 대상)을 화면에 붙였다. 큰 목록은 `zlib+base64` 를 앱에서 풀고 `bytes` 길이를 검증하며, 검색기·중복 수·종목·날짜로 조회한다. 날짜별 이력은 오라클 `GET /api/gems/scan-days`·`scan-log/{day}` 를 먼저, PC 사설 `GET /api/v1/swing/scan-log/{day}/{group}` 을 다음으로 부른다. 이력 화면에는 주문·취소·검토 제출 버튼이 없다
 
+## v5.0.5 변경 (versionCode 57) — GEMS PC 운영본(`GEMS_R3_CANDIDATE_20261221`) · 신규 심사 진단 API(`rule_diagnostics` v1)
+
+GEMS PC 운영본 업데이트와 태경 님 요청으로 추가된 **신규 심사 진단 API(`sections.system.rule_diagnostics`, version 1)**를 GEMS 탭에 통합한 빌드입니다. `applicationId("com.taekyeong.phonelink")`와 고정 서명(`KEYSTORE_*`, `CN=Linkong`) 설정은 그대로이며, v5.0.4의 GEMS·가계부 `↻` 새로고침 개선을 포함합니다.
+
+- **GEMS 메뉴 8개 구성 (운영 묶음)**: `운영 현황 · 매수 진행 · 자료 준비 현황 · 종목 검색 · 보유 종목 · 매매일지 · 수익률 · 뉴스·공시`를 운영 탭에, 기존 상세(장중 검색·종가 검색·검색 기록·시장 차트·검색기 관리·연결 상태·운용 설정)는 관리 탭에 두었습니다. 운영 현황 맨 위에 2줄 4칸 바로가기(`quickMenu`)와 오늘 심사 요약(`diagBrief`)을 추가했습니다.
+- **실거래 9상태 표시 (`GemsStatus.LiveState`)**: `⚪ 실거래 꺼짐` · `🟡 자동 시작 예약 대기`(구체 시각 유지) · `🟠 시작 조건 확인 중` · `🟢 실거래 가동 중` · `🟡 가동 중·신규 매수 제한` · `🟠 종료 처리 중` · `🔴 긴급정지` · `🔴 실행 상태 확인 불가` · `🔴 시작 실패 · {원인}`을 구분합니다. 운영 승인 기간 등록만으로 예약·가동을 지어내지 않고 `system.system.{runner,live,start_pending,stage,next_start_at,emergency_stop,blockers,report,pc_time}`만 봅니다.
+- **실거래 켜기·끄기 두 버튼**: `btnGemsLive`(켜기)와 `btnGemsStop`(끄기)을 분리했습니다. 시작 요청 직후·`STARTING` 상태에서 켜기는 비활성, 끄기는 계속 누를 수 있으며(`GemsStatus.action(STARTING) == STOP`), 응답이 지연돼도 시작을 자동 재전송하지 않고 상태만 다시 읽습니다. HTTP 400은 `code`·`reason`·`error`를 그대로 붙이고 `APPROVAL_TIME`(운영 승인 기간 전)을 안내하며, PC 단절 시 마지막 정상 PC 수신 시각을 보여 줍니다.
+- **① 매수 진행 현황 (`GemsDiagnostics` + `GemsHome.progressScreen`)**: `summary.all`·`precheck`·`review`·`venues.KRX/NXT`로 전체 심사 건수, 중복 제외 종목 수, **사전 확인과 매수 본심사 구분**, 주문 전송(sent=true는 전송 경로 호출 뜻)·실제 체결 기록, 자료 부족 종목 수, 평균·최장·P50·P95, 40초 초과, 재조회 횟수를 표시합니다.
+- **② 자료 준비 현황 (`rule_diagnostics.readiness`)**: 9종(`DAILY_READY·WEEKLY_READY·GRID_READY·OPEN_VOLUME_READY·INTRADAY_BAR_READY·BOLLINGER_READY·TRADE_READY·QUOTE_READY·ACCOUNT_READY`)의 `counts`와 `pct`(0~100, 다시 곱하지 않음)를 진행률 막대로 표시하고, `current == false`면 `마지막 기록`, `at`이 40초 이상 지나면 `과거 자료`, `runner != ACTIVE`면 `실거래 비가동 시점`을 붙입니다. `QUOTE_READY == 0`을 시세 연결 장애로 단정하지 않으며 null과 실제 0을 구분합니다. 작업기(opening·partial_or_missing·missing_all·recovering·requests·wait·worker_error·trade_sec·quote_sec·ready·priorities·account)도 함께 보여 줍니다.
+- **③ 종목별 매수 심사 내역**: `recent` 최대 30건과 실제 본심사 `reviews` 최대 50건을 표시하고, 종목을 누르면 다이얼로그에서 `total_ms·queue_ms·attempts·api_count·api_wait_ms·api_max_wait_ms·api_response_ms·history_requests·refresh_count·reason·sent·missing`과 API별 대기·응답, 재조회 기록, 단계별 시간 소비 막대를 보여 줍니다. `_ms`는 초(`31.26초`)로 변환해 표시합니다.
+- **④ 매수 차단 사유 분석**: 13종 차단 사유(자료 부족·매수 조건 미충족·뉴스 유효시간 초과·시세 유효시간 초과·계좌 자료 유효시간 초과·대기열 시간 초과·심사시간 초과·API 호출 제한·API 응답 지연·위험 심사 차단·600% 상승 이력 제외·중복 주문 방지·매수 가능 금액 부족)를 막대 그래프로 보여 주고 전체 ↔ 매수 본심사 통계를 전환합니다. 자료 부족을 매수 조건 미충족으로 합치지 않고, 모르는 코드는 원문 그대로 남깁니다.
+- **⑤ 전체 심사 이력 검색**: `history.rows_zlib_base64`를 작업 스레드(`Bg.start`)에서 표준 Base64 → `InflaterInputStream` zlib → UTF-8 JSON 배열로 풀고 해제 상한 8,000,000바이트를 지킵니다. `history.columns` 순서로 행을 매핑하고 7종 필터(거래소·전략·단계·종목명/코드 검색·차단 사유·심사시간 긴 순 정렬·전송 여부)와 `total·included·truncated` 표시를 제공합니다.
+- **운영본 `buy_progress` 위치 수정**: 실제 오라클 스냅샷의 `sections.system.buy_progress`(섹션 최상위)와 이전 모양(`system.system.buy_progress`)을 모두 읽고, 10단계(`종목 포착 → … → 체결`)·차단 사유 12종·`elapsed_ms`·`last_passed_stage`·`blocked_stage`·`stages[]`를 파싱해 표시합니다. 부분 전송에서 `rule_diagnostics`·`buy_progress`가 빠져도 직전 값을 유지합니다(`GemsMerge`).
+- **PC → 오라클 추가 전송 필드**: 아직 미연동인 항목과 키 목록은 `docs/GEMS_PC_TO_ORACLE_FIELDS_KO.md`에 정리했습니다.
+- **버전**: `versionName 5.0.5` / `versionCode 57`, `User-Agent` `Linkong/5.0.5 (Android)`, 설정 화면 하단 표기 `v5.0.5`.
+- **시험 (`GemsDiagnosticsTest`)**: 실제 스냅샷 모양 파싱(7,579 / 7,575 / 4건, 종목 2,412개, 018310 `R3_RULE_NEWS_STALE` 31.26초), 9종 준비율·current/40초 과거 표시, 13종 차단 사유, 10단계·12종 차단 코드, zlib 압축 해제·8,000,000바이트 상한, 7종 이력 필터, 9상태·`APPROVAL_TIME` 400 사유, 부분 전송 병합을 확인합니다.
+
 ## v5.0.4 변경 (versionCode 56) — GEMS·가계부 `↻` 새로고침 개선
 
 GEMS 탭과 가계부 탭의 `↻` 새로고침이 HTTP 캐시에 묶이지 않고 실제로 최신 값을 다시 읽도록 고친 빌드입니다. `applicationId("com.taekyeong.phonelink")`와 고정 서명(`KEYSTORE_*`, `CN=Linkong`) 설정은 그대로라 기존 앱 위에 덮어쓰기 설치됩니다.

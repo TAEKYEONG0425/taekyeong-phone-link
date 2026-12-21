@@ -132,6 +132,9 @@ object GemsControl {
             400 -> when (serverCode) {
                 "START_PENDING" -> "이미 시작 점검 중이거나 예약이 있습니다"
                 "START_FAILED" -> "PC 실행기 시작 실패 · 운영 설정과 차단 사유를 확인하세요"
+                // v5.0.5 — 운영 승인 기간 전에는 예약(자동 시작)은 있어도 즉시 시작은 거절된다.
+                "APPROVAL_TIME", "APPROVAL_TIME_INVALID", "R3_PRODUCTION_APPROVAL_TIME_INVALID" ->
+                    "운영 승인 기간 전입니다 · 지금은 즉시 시작할 수 없고 예약된 자동 시작 시각을 기다려야 합니다 (APPROVAL_TIME)"
                 "gems_action_invalid" -> "요청한 동작이 올바르지 않습니다"
                 else -> if (serverCode?.matches(Regex("[A-Z][A-Z0-9_]{1,50}")) == true)
                     "PC가 요청을 거절했습니다 · $serverCode" else "요청 형식이 올바르지 않습니다"
@@ -156,14 +159,24 @@ object GemsControl {
             in 500..599 -> "서버 오류가 발생했습니다 (HTTP $code)"
             else -> "실거래 요청이 거부됐습니다 (HTTP $code)"
         }
-        if (code in setOf(400, 401, 403, 405, 409, 413, 503, 504)) return base
+        // v5.0.5 — HTTP 400 은 code·reason·error 를 구체적으로 붙인다(앱이 지어내지 않는다).
+        if (code == 400) {
+            val extras = ArrayList<String>()
+            serverCode?.trim()?.takeIf { it.isNotEmpty() && !base.contains(it) }?.let { extras.add(it) }
+            detail?.takeIf { it.isNotEmpty() && !base.contains(it) }?.let { extras.add(it) }
+            return if (extras.isEmpty()) base else base + " · " + extras.joinToString(" · ")
+        }
+        if (code in setOf(401, 403, 405, 409, 413, 503, 504)) return base
         if (detail == null) return base
         return base + " (서버: " + detail + ")"
     }
 
     internal fun decode(action: Action, code: Int, json: JSONObject?): Outcome {
         val serverCode = json.str("code").ifBlank { null }
-        val detail = json.str("error").ifBlank { null }
+        // v5.0.5 — PC 거절 JSON 의 reason·error 를 모두 읽는다(있으면 reason 우선).
+        val reason = json.str("reason").ifBlank { null }
+        val error = json.str("error").ifBlank { null }
+        val detail = reason ?: error
         val status = json.str("status")
         val ok = code in 200..299 && json?.opt("ok") != false
         val pending = action == Action.START && ((code == 400 || code == 409) && serverCode == "START_PENDING" ||

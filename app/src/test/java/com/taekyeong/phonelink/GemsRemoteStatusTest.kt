@@ -109,8 +109,10 @@ class GemsRemoteStatusTest {
     @Test
     fun `연결이 끊겼을 때는 실거래가 꺼짐이 아니라 연결 끊김 상태 확인 필요로 표시한다`() {
         val down = link(oracleOk = false, oracleError = "중계 서버에 닿지 않습니다", dataConn = GemsLink.Conn.DISCONNECTED)
-        assertEquals("연결 끊김 · 상태 확인 필요", GemsStatus.stateLabel(GemsRun.UNKNOWN, down))
-        assertEquals("연결 끊김 · 상태 확인 필요", GemsStatus.statusLine(GemsRun.UNKNOWN, down))
+        // v5.0.5 — 9상태 표시: 실행 상태 확인 불가(빨강 점) + 연결 끊김 사유
+        assertTrue(GemsStatus.stateLabel(GemsRun.UNKNOWN, down).startsWith("🔴 실행 상태 확인 불가"))
+        assertTrue(GemsStatus.stateLabel(GemsRun.UNKNOWN, down).contains("오라클 연결 끊김"))
+        assertEquals(GemsStatus.stateLabel(GemsRun.UNKNOWN, down), GemsStatus.statusLine(GemsRun.UNKNOWN, down))
         val hint = GemsStatus.liveHint(GemsRun.UNKNOWN, status(), down)
         assertTrue(hint.startsWith("연결 끊김 · 상태 확인 필요"))
         assertTrue(hint.contains("중계 서버에 닿지 않습니다"))
@@ -129,7 +131,8 @@ class GemsRemoteStatusTest {
         assertEquals(GemsControl.Action.START, GemsStatus.action(GemsRun.FAILED, ok))
         assertEquals(GemsControl.Action.STOP, GemsStatus.action(GemsRun.ACTIVE, ok))
         assertNull(GemsStatus.action(GemsRun.RESERVED, ok))
-        assertNull(GemsStatus.action(GemsRun.STARTING, ok))
+        // v5.0.5 — 시작 조건 확인 중에도 끄기는 가능하고 켜기 중복만 막는다.
+        assertEquals(GemsControl.Action.STOP, GemsStatus.action(GemsRun.STARTING, ok))
         assertNull(GemsStatus.action(GemsRun.STOPPING, ok))
         assertNull(GemsStatus.action(GemsRun.HALTED, ok))
         assertNull(GemsStatus.action(GemsRun.UNKNOWN, ok))

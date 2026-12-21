@@ -595,7 +595,8 @@ class MainActivity : AppCompatActivity() {
             findViewById(R.id.gemsNav),
             findViewById(R.id.gemsGroups),
             findViewById(R.id.gemsLiveRow),
-            findViewById(R.id.btnGemsLive)
+            findViewById(R.id.btnGemsLive),
+            findViewById(R.id.btnGemsStop)
         )
         mainRoot = findViewById(R.id.mainRoot)
         workspacePanel = findViewById(R.id.workspacePanel)

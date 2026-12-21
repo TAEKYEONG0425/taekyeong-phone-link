@@ -353,21 +353,34 @@ class GemsRelayTest {
     }
 
     @Test
-    fun `PC 메뉴 순서를 유지하고 운용 현황 다음에 시장 차트를 표시한다`() {
+    fun `v5_0_5 GEMS 메뉴는 운영 8개 구성을 먼저 두고 관리 묶음에 기존 상세를 둔다`() {
         val labels = GemsPanel.ITEMS.map { it.label }
         assertEquals(
-            listOf("운용 현황", "시장 차트", "장중 검색", "종가 검색", "검색 기록", "매매일지", "수익률 분석",
-                "검색기 관리", "계좌·체결", "연결 상태", "뉴스·공시"),
+            listOf("운영 현황", "매수 진행", "자료 준비 현황", "종목 검색", "보유 종목", "매매일지", "수익률", "뉴스·공시",
+                "장중 검색", "종가 검색", "검색 기록", "시장 차트", "검색기 관리", "연결 상태"),
             labels
         )
         assertEquals(
-            List(5) { "모니터링" } + List(2) { "투자 기록" } + List(4) { "관리" },
+            List(8) { "운영" } + List(6) { "관리" },
             GemsPanel.ITEMS.map { it.group }
+        )
+        assertEquals(
+            listOf("운영", "관리"),
+            GemsPanel.GROUPS
+        )
+        assertEquals(
+            listOf("운영 현황", "매수 진행", "자료 준비 현황", "종목 검색", "보유 종목", "매매일지", "수익률", "뉴스·공시"),
+            GemsPanel.MAIN_MENU_KEYS.map { GemsPanel.labelOf(it) }
         )
         assertEquals("시장 차트", GemsPanel.labelOf(GemsPanel.MENU_MARKET))
         assertEquals("운용 설정", GemsPanel.labelOf(GemsPanel.MENU_SETTINGS))
         assertEquals("검색 기록", GemsPanel.labelOf(GemsPanel.MENU_HISTORY))
         assertEquals("장중 검색", GemsPanel.labelOf(GemsPanel.MENU_INTRADAY))
+        assertEquals("매수 진행", GemsPanel.labelOf(GemsPanel.MENU_PROGRESS))
+        assertEquals("자료 준비 현황", GemsPanel.labelOf(GemsPanel.MENU_READINESS))
+        assertEquals("종목 검색", GemsPanel.labelOf(GemsPanel.MENU_SEARCH))
+        assertEquals("보유 종목", GemsPanel.labelOf(GemsPanel.MENU_ACCOUNT))
+        assertEquals("수익률", GemsPanel.labelOf(GemsPanel.MENU_PERFORMANCE))
     }
 
     // ------------------------------------------------------------ 장중 검색 (v4.7.0)
