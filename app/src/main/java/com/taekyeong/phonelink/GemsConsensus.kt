@@ -377,7 +377,7 @@ object GemsConsensus {
         return out
     }
 
-    /** 링콩 워크스페이스로 넘길 3인 합의 요약. */
+    /** 금콩 워크스페이스로 넘길 3인 합의 요약. */
     fun brief(result: Result): String {
         val out = ArrayList<String>()
         out.add("[GEMS 3인 합의] ${result.symbol ?: ""}".trim())

@@ -27,14 +27,14 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 
 /**
- * 「링콩아」 호출어 대기 — 포그라운드 서비스(`microphone`).
+ * 「금콩아」 호출어 대기 — 포그라운드 서비스(`microphone`).
  *
  * 두 가지를 한다.
  *  1. **상시 대기**([ACTION_START]): 음성 인식을 계속 다시 걸어 두고, 결과 후보
- *     목록에서 "링콩아"(와 흔한 오인식)가 보이면 짧게 울리고(진동+삑) 그다음 말을
- *     명령으로 받아 [AgentEngine]에 넘긴다. 한숨에 "링콩아 유튜브 틀어줘"라고 하면
+ *     목록에서 "금콩아"(와 흔한 오인식)가 보이면 짧게 울리고(진동+삑) 그다음 말을
+ *     명령으로 받아 [AgentEngine]에 넘긴다. 한숨에 "금콩아 유튜브 틀어줘"라고 하면
  *     같은 인식 안에서 명령까지 받는다.
- *     - **"링콩아"만 불렀을 때**는 `"네, 말씀하세요"`를 TTS로 먼저 들려주고, 그 말이
+ *     - **"금콩아"만 불렀을 때**는 `"네, 말씀하세요"`를 TTS로 먼저 들려주고, 그 말이
  *       **끝난 뒤에** 명령 듣기를 건다(v4.4.8). 말하는 동안에는 인식기를 닫아 두어
  *       마이크가 자기 목소리를 명령으로 받지 않게 한다.
  *  2. **한 번 듣기**([ACTION_ONCE]): 홈 화면 위젯의 🎤가 부르는 길. 대기 토글이
@@ -458,7 +458,7 @@ class WakeWordService : Service() {
         override fun onPartialResults(partialResults: Bundle?) {
             if (mine != gen || mode != MODE_WAKE || wakeHeard) return
             // 후보 전체를 본다 — 1순위를 틀려도 2·3순위에서 호출어를 찾는다.
-            // "링콩아"가 보이는 순간 바로 알려 준다 — 말이 끝날 때까지 기다리면
+            // "금콩아"가 보이는 순간 바로 알려 준다 — 말이 끝날 때까지 기다리면
             // 주인은 자기가 불린 게 들렸는지 모른 채 다시 부른다.
             if (WakeWord.calledIn(texts(partialResults))) {
                 wakeHeard = true
@@ -489,7 +489,7 @@ class WakeWordService : Service() {
         val heard = wakeHeard
         wakeHeard = false
         when {
-            // 한숨에 "링콩아 유튜브 틀어줘" — 같은 인식 안에서 명령까지 받았다.
+            // 한숨에 "금콩아 유튜브 틀어줘" — 같은 인식 안에서 명령까지 받았다.
             hit != null && hit.hasCommand -> {
                 if (!heard) feedback()
                 fails = 0
@@ -497,7 +497,7 @@ class WakeWordService : Service() {
                 submit(hit.command)
                 afterCommand()
             }
-            // "링콩아"만 — "네, 말씀하세요"로 답한 뒤 이어서 명령을 받는다.
+            // "금콩아"만 — "네, 말씀하세요"로 답한 뒤 이어서 명령을 받는다.
             hit != null || heard -> {
                 if (!heard) feedback()
                 fails = 0
@@ -512,7 +512,7 @@ class WakeWordService : Service() {
     private fun onCommandResults(results: Bundle?) {
         main.removeCallbacks(timeout)
         val candidates = texts(results)
-        // "링콩아"를 다시 붙여 말해도 명령만 남긴다.
+        // "금콩아"를 다시 붙여 말해도 명령만 남긴다.
         val command = WakeWord.firstMatch(candidates)?.command
             ?: candidates.firstOrNull().orEmpty()
         if (command.isEmpty()) {
@@ -526,7 +526,7 @@ class WakeWordService : Service() {
     }
 
     /**
-     * "링콩아"만 불렀을 때 — 마이크를 닫고 `"네, 말씀하세요"`를 말한 뒤, **말이
+     * "금콩아"만 불렀을 때 — 마이크를 닫고 `"네, 말씀하세요"`를 말한 뒤, **말이
      * 끝난 다음** 명령을 듣는다. TTS가 자기 목소리를 명령으로 받지 않게 하는
      * 지점이 여기다: 말하는 동안 인식기는 destroy 되어 있다.
      */
@@ -673,7 +673,7 @@ class WakeWordService : Service() {
         try {
             val n = NotificationCompat.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat_linkong)
-                .setContentTitle("링콩 · 호출어 대기 멈춤")
+                .setContentTitle("금콩 · 호출어 대기 멈춤")
                 .setContentText(reason)
                 .setStyle(NotificationCompat.BigTextStyle().bigText("$reason\n앱 설정에서 다시 켜 주세요."))
                 .setContentIntent(openApp())
@@ -895,7 +895,7 @@ class WakeWordService : Service() {
             if (mgr.getNotificationChannel(CHANNEL) != null) return
             val ch = NotificationChannel(
                 CHANNEL,
-                "링콩 호출어 대기",
+                "금콩 호출어 대기",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
                 description = "「${WakeWord.DISPLAY}」라고 부르면 명령을 듣습니다. 마이크는 이 서비스가 켜져 있는 동안만 열립니다."
@@ -926,7 +926,7 @@ class WakeWordService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_linkong)
-            .setContentTitle("링콩 · ${WakeWord.DISPLAY}")
+            .setContentTitle("금콩 · ${WakeWord.DISPLAY}")
             .setContentText(text)
             .setContentIntent(openApp())
             .setOngoing(true)

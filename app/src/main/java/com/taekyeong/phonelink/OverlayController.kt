@@ -468,7 +468,7 @@ class OverlayController(private val svc: AccessibilityService) {
                 if (badge != null) return@post
                 if (!Settings.canDrawOverlays(ctx)) return@post
                 val tv = TextView(ctx).apply {
-                    text = "링콩 보는 중 👀"
+                    text = "금콩 보는 중 👀"
                     setTextColor(Color.WHITE)
                     textSize = 11.5f
                     gravity = Gravity.CENTER
@@ -546,7 +546,7 @@ class OverlayController(private val svc: AccessibilityService) {
             Prefs.setBubbleOn(ctx, true)
 
             val host = WindowHost(ctx)
-            host.contentDescription = "루미 · 링콩"
+            host.contentDescription = "루미 · 금콩"
 
             // The 3D pet is the app's heaviest window (a WebView drawing with
             // WebGL over every other app). It is skipped when the owner turned
@@ -1298,7 +1298,7 @@ class OverlayController(private val svc: AccessibilityService) {
                 setPadding(0, dp(10), 0, 0)
             }
             val input = EditText(ctx).apply {
-                hint = "링콩에게 시킬 일"
+                hint = "금콩에게 시킬 일"
                 setHintTextColor(Color.parseColor("#94A3B8"))
                 setTextColor(Color.parseColor(C_INK))
                 textSize = 13.5f
@@ -1464,7 +1464,7 @@ class OverlayController(private val svc: AccessibilityService) {
             try {
             styleTabs()
             inputView?.hint = if (mode == "office") "비서실에 보낼 글 (보내기를 눌러야 전송)"
-            else "링콩에게 시킬 일"
+            else "금콩에게 시킬 일"
             if (mode == "office") {
                 officeNote = ""
                 // 지난번에 읽어 둔 방 이름을 바로 보여 준다(새 응답이 오면 그것으로 바뀐다).

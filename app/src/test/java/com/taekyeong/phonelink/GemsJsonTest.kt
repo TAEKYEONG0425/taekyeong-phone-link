@@ -296,7 +296,7 @@ class GemsJsonTest {
     }
 
     @Test
-    fun `링콩으로 넘기는 글에는 종목·검색기·호기·자금과 주문 금지가 들어간다`() {
+    fun `금콩으로 넘기는 글에는 종목·검색기·호기·자금과 주문 금지가 들어간다`() {
         val candidate = GemsJson.candidates(
             """{"items": [{"id": "life-1", "symbol": "005930", "name": "삼성전자",
                 "lane": "TECH_ONLY", "sources": ["TECH"], "matched_searchers": ["눌림목"],

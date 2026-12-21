@@ -100,8 +100,8 @@ class MentionNoticeTest {
 
     @Test
     fun `제목은 방 이름을 쓴다`() {
-        assertEquals("링콩 개발 · 나를 불렀어요", MentionNotice.title("링콩 개발"))
-        assertEquals("링콩 · 나를 불렀어요", MentionNotice.title("   "))
+        assertEquals("금콩 개발 · 나를 불렀어요", MentionNotice.title("금콩 개발"))
+        assertEquals("금콩 · 나를 불렀어요", MentionNotice.title("   "))
     }
 
     @Test

@@ -10,5 +10,5 @@
     <color name="danger">#EF4444</color>
     <!-- GEMS 상태 배지의 '주의'(STALE·BLOCKED·대기) 색 (v4.6.0) -->
     <color name="warn">#D97706</color>
-    <color name="icon_bg">#010818</color>
+    <color name="icon_bg">#FFFFFF</color>
 </resources>

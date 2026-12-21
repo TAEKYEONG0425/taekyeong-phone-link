@@ -156,7 +156,7 @@ class GemsConsensusTest {
     }
 
     @Test
-    fun `화면과 링콩 요약은 세 사람과 합의를 한 번에 보여 준다`() {
+    fun `화면과 금콩 요약은 세 사람과 합의를 한 번에 보여 준다`() {
         val result = GemsConsensus.parse(ai, consensusTwo)
         val lines = GemsConsensus.lines(result).joinToString("\n")
         assertTrue(lines.contains("Gemini: 매수 · 점수 72%"))

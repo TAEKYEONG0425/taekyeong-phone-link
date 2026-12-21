@@ -239,7 +239,7 @@ class LgTvLanTest {
     }
 
     @Test
-    fun `성공을 링콩의 말로`() {
+    fun `성공을 금콩의 말로`() {
         assertEquals("LG TV를 껐어요.", LgTvLan.successText("ssap://system/turnOff", JSONObject()))
         assertTrue(
             LgTvLan.successText("ssap://audio/setVolume", JSONObject().put("volume", 9))

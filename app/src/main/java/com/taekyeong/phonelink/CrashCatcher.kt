@@ -13,7 +13,7 @@ import java.util.Locale
  * The app's own black box.
  *
  * A crash in any thread used to take the whole app with it and leave the owner
- * with nothing but Samsung's "링콩에 버그가 있어 앱을 종료했습니다" dialog — the
+ * with nothing but Samsung's "금콩에 버그가 있어 앱을 종료했습니다" dialog — the
  * reason stayed inside logcat, which nobody reads on a phone. So every fatal
  * exception is written here first, synchronously, before the system's own
  * handler gets it: the class, the message, the stack and the moment, ready to

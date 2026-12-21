@@ -9,7 +9,7 @@ import org.json.JSONObject
  *
  * `open_app` is the one exception to "human-like only", and it is handed out only
  * to a 홈허브 릴레이 run ([declarations]'s `forRelay`): the command can arrive while
- * 링콩's own 홈허브 탭 is the screen in front, where there is no app to find. The
+ * 금콩's own 홈허브 탭 is the screen in front, where there is no app to find. The
  * owner's own chat never receives it.
  */
 object Tools {
@@ -38,7 +38,7 @@ object Tools {
             arr.put(
                 fn(
                     "open_app",
-                    "앱을 패키지 이름으로 바로 연다. 홈허브 릴레이 명령에서만 준다 — 지금 링콩 화면(홈허브 탭)이 앞에 있어도 다른 앱을 열 수 있다. " +
+                    "앱을 패키지 이름으로 바로 연다. 홈허브 릴레이 명령에서만 준다 — 지금 금콩 화면(홈허브 탭)이 앞에 있어도 다른 앱을 열 수 있다. " +
                         "금융 앱은 열지 않고, 설치되지 않은 앱은 한 줄 실패로 돌려준다. 열린 뒤에는 get_screen_state로 화면을 읽고 이어간다.",
                     JSONObject().put(
                         "package_name",
@@ -52,7 +52,7 @@ object Tools {
         arr.put(
             fn(
                 "get_screen_state",
-                "지금 화면에 보이는 UI 항목을 id·텍스트·좌표와 함께 읽는다. 항목을 누르기 전에 먼저 읽는다. 읽는 동안 폰 상단에 '링콩 보는 중' 표시가 뜬다.",
+                "지금 화면에 보이는 UI 항목을 id·텍스트·좌표와 함께 읽는다. 항목을 누르기 전에 먼저 읽는다. 읽는 동안 폰 상단에 '금콩 보는 중' 표시가 뜬다.",
                 null,
                 emptyList()
             )

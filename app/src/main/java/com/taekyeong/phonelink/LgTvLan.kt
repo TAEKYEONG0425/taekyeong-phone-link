@@ -8,7 +8,7 @@ import java.util.Locale
  *
  * 지금까지 TV 명령은 홈허브 → 릴레이 → `LG ThinQ` 앱을 접근성으로 눌러 처리했다.
  * 그 길은 TV 가 꺼져 있으면 시작조차 못 하고, 볼륨 한 칸에 화면 읽기·누르기 몇
- * 단계가 들었다. v4.7.4는 집 LAN 에 있는 공기계 링콩이 두 가지를 직접 한다.
+ * 단계가 들었다. v4.7.4는 집 LAN 에 있는 공기계 금콩이 두 가지를 직접 한다.
  *
  * - **WOL(Wake-on-LAN)** — UDP 매직 패킷으로 TV 전원을 켠다. TV 는 꺼져 있어도
  *   랜카드가 대기하므로(설정의 「WOL/모바일 TV 켜기」) 이 길만이 켜는 방법이다.
@@ -17,7 +17,7 @@ import java.util.Locale
  *   하고, 그때 TV 가 준 `client-key` 를 폰에 저장해 두면 다음부터는 묻지 않는다.
  *
  * 이 파일에는 안드로이드도 소켓도 없다 — 만드는 패킷·보내는 글·읽은 답·그 답을
- * 링콩의 말로 옮기는 일만 있다. 실제 소켓은 [LgTvDevices] 가, 설정·실행은
+ * 금콩의 말로 옮기는 일만 있다. 실제 소켓은 [LgTvDevices] 가, 설정·실행은
  * [LgTvControl] 이 맡고, 여기의 규칙은 기기 없이 `gradle test` 로 검증한다
  * ([LgTvLanTest]).
  *
@@ -169,7 +169,7 @@ object LgTvLan {
      * 명령 하나 → [Plan].
      *
      * 주소·MAC·페어링 키는 명령이 함께 보낸 값이 먼저고, 없으면 폰에 저장된 설정이다
-     * — 홈허브가 TV 주소를 알고 있으면 링콩 설정을 고치지 않아도 되고, 홈허브가
+     * — 홈허브가 TV 주소를 알고 있으면 금콩 설정을 고치지 않아도 되고, 홈허브가
      * 모르면 한 번 저장해 둔 값으로 계속 쓴다.
      */
     fun plan(command: HomeHubRelay.Command, settings: Settings = Settings()): Plan {
@@ -425,7 +425,7 @@ object LgTvLan {
 
     // ------------------------------------------------------------- 결과 말
 
-    /** 성공한 요청 하나를 링콩의 말로 — 홈허브 기록·오피스 대화에 그대로 실린다. */
+    /** 성공한 요청 하나를 금콩의 말로 — 홈허브 기록·오피스 대화에 그대로 실린다. */
     fun successText(uri: String, payload: JSONObject?, reply: JSONObject? = null): String =
         when (uri) {
             "ssap://system/turnOff" -> "LG TV를 껐어요."
