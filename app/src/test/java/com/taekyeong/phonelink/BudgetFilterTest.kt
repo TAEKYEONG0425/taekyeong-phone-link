@@ -249,4 +249,174 @@ class BudgetFilterTest {
         assertTrue(guard.accept(key, now = 62_000L))
         assertNotNull(guard)
     }
+
+    // ---- v5.0.3: 카톡 공식 금융 채널 확장 + 삼성·구글 메시지 공식 금융 SMS 예외 ----
+
+    @Test
+    fun `카카오톡 삼성카드 공식 알림톡 승인은 감지한다`() {
+        assertTrue(
+            BudgetFilter.shouldCapture(
+                "com.kakao.talk",
+                "삼성카드",
+                "12/21 12:30 스타벅스 24,500원 승인",
+            ),
+        )
+        assertTrue(
+            BudgetFilter.shouldCapture(
+                "com.kakao.talk",
+                "삼성카드",
+                "이번 달 결제금액 1,250,000원 안내",
+            ),
+        )
+    }
+
+    @Test
+    fun `삼성 메시지 현대카드 승인 SMS 는 감지한다`() {
+        assertTrue(
+            BudgetFilter.shouldCapture(
+                "com.samsung.android.messaging",
+                "현대카드",
+                "[Web발신] 현대카드 승인 김*경 24,500원 일시불",
+            ),
+        )
+        assertTrue(
+            BudgetFilter.shouldCapture(
+                "com.google.android.apps.messaging",
+                "1588-0000",
+                "[Web발신] 현대카드 승인 김*경 24,500원 일시불",
+            ),
+        )
+    }
+
+    @Test
+    fun `일반 문자는 카드사명이 없으면 차단한다`() {
+        assertFalse(
+            BudgetFilter.shouldCapture(
+                "com.samsung.android.messaging",
+                "김규리",
+                "내일 20,000원 보내줄게",
+            ),
+        )
+        assertFalse(
+            BudgetFilter.shouldCapture(
+                "com.google.android.apps.messaging",
+                "010-1234-5678",
+                "내일 20,000원 보내줄게",
+            ),
+        )
+        // 카드사명은 있어도 결제 낱말·금액 조건을 못 채우면 버린다.
+        assertFalse(
+            BudgetFilter.shouldCapture(
+                "com.samsung.android.messaging",
+                "현대카드",
+                "내일 20,000원 보내줄게",
+            ),
+        )
+    }
+
+    @Test
+    fun `일반 카톡 친구 대화는 v5_0_3 이후에도 차단한다`() {
+        assertFalse(
+            BudgetFilter.shouldCapture(
+                "com.kakao.talk",
+                "김규리",
+                "현대카드 24,500원 승인했어",
+            ),
+        )
+        assertFalse(
+            BudgetFilter.shouldCapture(
+                "com.kakao.talk",
+                "가족방",
+                "삼성카드 결제 5,600원 출금됐대",
+            ),
+        )
+    }
+
+    @Test
+    fun `추가된 카드사·은행·간편결제 알림톡과 SMS 를 감지한다`() {
+        // 카톡 공식 채널
+        assertTrue(BudgetFilter.shouldCapture("com.kakao.talk", "BC카드", "12/21 09:00 스타벅스 6,500원 승인"))
+        assertTrue(BudgetFilter.shouldCapture("com.kakao.talk", "PAYCO", "결제 12,000원"))
+        assertTrue(BudgetFilter.shouldCapture("com.kakao.talk", "SC제일은행", "출금 100,000원"))
+        assertTrue(BudgetFilter.shouldCapture("com.kakao.talk", "신협", "입금 50,000원"))
+        assertTrue(BudgetFilter.shouldCapture("com.kakao.talk", "새마을금고", "자동이체 출금 30,000원"))
+        // 삼성·구글 메시지 공식 금융 SMS
+        assertTrue(
+            BudgetFilter.shouldCapture(
+                "com.samsung.android.messaging",
+                "BC카드",
+                "[Web발신] BC카드 승인 24,500원 일시불",
+            ),
+        )
+        assertTrue(
+            BudgetFilter.shouldCapture(
+                "com.google.android.apps.messaging",
+                "SC제일은행",
+                "[Web발신] SC제일은행 입금 1,200,000원",
+            ),
+        )
+        assertTrue(
+            BudgetFilter.shouldCapture(
+                "com.samsung.android.messaging",
+                "PAYCO",
+                "PAYCO 결제 8,900원",
+            ),
+        )
+    }
+
+    @Test
+    fun `추가된 채널이라도 광고·인증번호·취소 문자는 버린다`() {
+        assertFalse(
+            BudgetFilter.shouldCapture(
+                "com.kakao.talk",
+                "BC카드",
+                "광고 이벤트 참여하고 10,000원 할인 받으세요",
+            ),
+        )
+        assertFalse(
+            BudgetFilter.shouldCapture(
+                "com.kakao.talk",
+                "신한카드",
+                "인증번호 123456 승인 10,000원",
+            ),
+        )
+        assertFalse(
+            BudgetFilter.shouldCapture(
+                "com.samsung.android.messaging",
+                "BC카드",
+                "[광고] BC카드 결제 10,000원 할인 이벤트",
+            ),
+        )
+        assertFalse(
+            BudgetFilter.shouldCapture(
+                "com.google.android.apps.messaging",
+                "SC제일은행",
+                "SC제일은행 인증번호 123456 입금 10,000원",
+            ),
+        )
+        assertFalse(
+            BudgetFilter.shouldCapture(
+                "com.samsung.android.messaging",
+                "BC카드",
+                "BC카드 24,500원 승인취소",
+            ),
+        )
+        assertFalse(
+            BudgetFilter.shouldCapture(
+                "com.google.android.apps.messaging",
+                "현대카드",
+                "현대카드 24,500원 결제 취소 안내",
+            ),
+        )
+    }
+
+    @Test
+    fun `메시지 앱은 결제 앱 목록과 분리되어 있고 표시 이름이 정해져 있다`() {
+        assertEquals("삼성 메시지", BudgetFilter.appLabel("com.samsung.android.messaging"))
+        assertEquals("구글 메시지", BudgetFilter.appLabel("com.google.android.apps.messaging"))
+        assertFalse(BudgetFilter.isPaymentApp("com.samsung.android.messaging"))
+        assertFalse(BudgetFilter.isPaymentApp("com.google.android.apps.messaging"))
+        assertTrue("com.samsung.android.messaging" in BudgetFilter.IGNORED_PACKAGES)
+        assertTrue("com.google.android.apps.messaging" in BudgetFilter.IGNORED_PACKAGES)
+    }
 }
