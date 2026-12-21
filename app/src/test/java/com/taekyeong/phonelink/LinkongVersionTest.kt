@@ -5,7 +5,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 버전 문자열 시험 (v5.0.1).
+ * 버전 문자열 시험 (v5.0.2).
  *
  * `versionName`·`versionCode`(app/build.gradle.kts)와 [LinkongVersion] 이 따로 놀면
  * 서버 기록·User-Agent 가 거짓말을 한다. 손으로 두 곳을 고치는 대신, 이 시험이
@@ -15,14 +15,14 @@ import org.junit.Test
 class LinkongVersionTest {
 
     @Test
-    fun `버전은 5_0_1 이고 코드는 53`() {
-        assertEquals("5.0.1", LinkongVersion.NAME)
-        assertEquals(53, LinkongVersion.CODE)
+    fun `버전은 5_0_2 이고 코드는 54`() {
+        assertEquals("5.0.2", LinkongVersion.NAME)
+        assertEquals(54, LinkongVersion.CODE)
     }
 
     @Test
     fun `User-Agent 는 이름과 코드로 만든다`() {
-        assertEquals("Linkong/5.0.1 (Android)", LinkongVersion.UA)
+        assertEquals("Linkong/5.0.2 (Android)", LinkongVersion.UA)
         assertTrue(LinkongVersion.UA.startsWith("Linkong/" + LinkongVersion.NAME))
     }
 }

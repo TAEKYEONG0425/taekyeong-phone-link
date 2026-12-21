@@ -9,9 +9,16 @@ package com.taekyeong.phonelink
  *
  * 규칙
  * 1. 카드·페이·은행 앱(패키지명 기준)만 본다. 카카오톡 같은 메신저·SNS 알림은 읽지 않는다.
+ *    다만 v5.0.2부터 `com.kakao.talk`의 **공식 공과금·고지서 알림톡**만 예외로 읽는다(아래 5).
  * 2. 금액("…원" 또는 "₩…")이 있어야 한다.
  * 3. 광고·이벤트·한도·잔액·취소 같은 안내는 버린다.
  * 4. 승인·결제·출금·입금 같은 결제 동작 낱말이나 카드사·은행 이름이 있어야 한다.
+ * 5. 카카오톡 예외 — 발신자/제목이 공식 공과금·고지서 채널 화이트리스트이고, 금액과
+ *    고지·납부 낱말(요금·청구·납부·자동이체·출금·결제·고지)이 있어야 통과한다.
+ *    개인 카톡 대화는 제목이 화이트리스트가 아니므로 본문에 금액이 있어도 차단한다.
+ *    공식 채널이어도 광고·이벤트·쿠폰·비밀번호·인증번호 등이 있으면 차단한다.
+ *    화이트리스트 경로에서는 기존 `IGNORE_KEYWORDS`의 `청구`만 빼고 판별한다
+ *    ("이번 달 청구금액 45,200원"이 막히지 않도록).
  */
 object BudgetFilter {
 
@@ -46,6 +53,25 @@ object BudgetFilter {
         "com.dgb.dgbank" to "iM뱅크",
         "com.bsnb.bsb" to "BNK부산은행",
         "com.kbank.app" to "케이뱅크",
+    )
+
+    /**
+     * 공식 카카오톡 알림톡(공과금·고지서) 채널 화이트리스트 (v5.0.2).
+     * 발신자/제목(`title`)에 이 이름이 들어 있을 때만 카카오톡 알림을 읽는다.
+     */
+    val OFFICIAL_KAKAO_CHANNELS: List<String> = listOf(
+        "대성에너지", "한국전력", "한전", "도시가스", "상수도", "수도요금",
+        "아파트아이", "관리비", "국민건강보험", "국민연금",
+    )
+
+    const val KAKAO_TALK_PACKAGE: String = "com.kakao.talk"
+
+    /**
+     * 결제 앱은 아니고 공식 알림톡만 읽는 앱의 표시 이름.
+     * [KNOWN_APPS]와 나눠 두어 [isPaymentApp]이 `com.kakao.talk`을 결제 앱으로 보지 않게 한다.
+     */
+    val ALERT_ONLY_APPS: Map<String, String> = mapOf(
+        KAKAO_TALK_PACKAGE to "카카오톡",
     )
 
     /** 패키지 이름에 이 낱말이 있으면 금융 앱으로 본다(카드사 이름이 틀려도 잡히도록). */
@@ -85,10 +111,19 @@ object BudgetFilter {
         "승인", "결제", "출금", "입금", "이체", "사용", "자동결제", "인출", "충전",
     )
 
+    /** 공식 알림톡(공과금·고지서)에 있어야 하는 고지·납부 낱말 (v5.0.2). */
+    private val BILL_KEYWORDS = listOf(
+        "요금", "청구", "납부", "자동이체", "출금", "결제", "고지",
+    )
+
+    /** 공식 알림톡 경로에서는 `청구`만 빼고 기존 차단 낱말을 그대로 쓴다. */
+    private val OFFICIAL_IGNORE_KEYWORDS = IGNORE_KEYWORDS.filterNot { it == "청구" }
+
     private val AMOUNT_REGEX = Regex("""\d[\d,]*\s*원""")
     private val AMOUNT_PLAIN_REGEX = Regex("""₩\s?\d[\d,]*""")
 
-    fun appLabel(packageName: String): String = KNOWN_APPS[packageName] ?: packageName
+    fun appLabel(packageName: String): String =
+        KNOWN_APPS[packageName] ?: ALERT_ONLY_APPS[packageName] ?: packageName
 
     fun isPaymentApp(packageName: String): Boolean {
         val pkg = packageName.trim().lowercase()
@@ -106,8 +141,37 @@ object BudgetFilter {
 
     fun isIgnorable(text: String): Boolean = IGNORE_KEYWORDS.any { text.contains(it) }
 
+    /** 발신자/제목이 공식 공과금·고지서 알림톡 채널인지. */
+    fun isOfficialKakaoChannel(title: String): Boolean =
+        OFFICIAL_KAKAO_CHANNELS.any { title.contains(it) }
+
+    /** 고지·납부 낱말이 있는지. */
+    fun hasBillKeyword(text: String): Boolean = BILL_KEYWORDS.any { text.contains(it) }
+
+    private fun isIgnorableOfficial(text: String): Boolean =
+        OFFICIAL_IGNORE_KEYWORDS.any { text.contains(it) }
+
+    /**
+     * 카카오톡(`com.kakao.talk`) 알림 중 공식 공과금·고지서 알림톡만 통과시킨다 (v5.0.2).
+     *
+     * - 제목(`title`)이 화이트리스트 채널이어야 한다 — 일반 친구 대화는 본문에 금액이 있어도 차단.
+     * - 금액(`…원` 또는 `₩…`)과 고지·납부 낱말이 있어야 한다.
+     * - `청구`를 뺀 차단 낱말(광고·이벤트·혜택·쿠폰·비밀번호·인증번호 등)이 있으면 버린다.
+     */
+    fun shouldCaptureKakaoAlert(title: String, text: String): Boolean {
+        val channel = title.trim()
+        if (channel.isEmpty() || !isOfficialKakaoChannel(channel)) return false
+        val blob = "$channel ${text.trim()}".trim()
+        if (!hasAmount(blob)) return false
+        if (isIgnorableOfficial(blob)) return false
+        return hasBillKeyword(blob)
+    }
+
     /** 이 알림을 가계부로 보낼지 판단한다. */
     fun shouldCapture(packageName: String, title: String, text: String): Boolean {
+        if (packageName.trim().equals(KAKAO_TALK_PACKAGE, ignoreCase = true)) {
+            return shouldCaptureKakaoAlert(title, text)
+        }
         if (!isPaymentApp(packageName)) return false
         val blob = "${title.trim()} ${text.trim()}".trim()
         if (blob.isEmpty()) return false
