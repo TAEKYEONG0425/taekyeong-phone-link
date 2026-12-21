@@ -34,6 +34,28 @@ class BudgetPayloadTest {
     }
 
     @Test
+    fun `카카오 공식 알림톡은 채널명(title)·본문·카카오톡 appName 을 그대로 담는다`() {
+        val title = "대성에너지"
+        val text = "이번 달 청구금액 45,200원"
+        assertTrue(BudgetFilter.shouldCapture("com.kakao.talk", title, text))
+        val json = JSONObject(
+            BudgetPayloads.build(
+                appName = BudgetFilter.appLabel("com.kakao.talk"),
+                title = title,
+                text = text,
+                owner = "태경",
+                paidAt = "2026-12-21T12:00:00+09:00",
+                packageName = "com.kakao.talk",
+            ),
+        )
+        assertEquals("android-notification", json.getString("source"))
+        assertEquals("카카오톡", json.getString("appName"))
+        assertEquals("대성에너지", json.getString("title"))
+        assertEquals("이번 달 청구금액 45,200원", json.getString("text"))
+        assertEquals("com.kakao.talk", json.getString("package"))
+    }
+
+    @Test
     fun `테스트 알림은 저장하지 않는 미리보기로 보낸다`() {
         val json = JSONObject(BudgetPayloads.test(owner = "규리", paidAt = "2026-12-13T09:12:00+09:00"))
         assertTrue(json.getBoolean("dryRun"))
