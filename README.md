@@ -44,6 +44,15 @@ AI는 **Gemini API 직결**(`generativelanguage.googleapis.com`)로 동작하며
 - 시스템 프롬프트: `app/src/main/assets/ai_guide.txt`
 - **GEMS 검색 이력 (v4.8.1)**: `searchers.closing_scan`(종가 검색 **전체** 결과·검색기별 중복·제외 사유·최종 압축 후보) · `search_history.session`(장중 누적 포착·최초/최근 시각·가격·6호 뉴스·AI 판단 이력) · `system.system.live_scan`(지금 장중 포착, `ttl`·`authority`) · `system.system.funnel`(전체 포착 ↔ 유료 AI 분석 대상)을 화면에 붙였다. 큰 목록은 `zlib+base64` 를 앱에서 풀고 `bytes` 길이를 검증하며, 검색기·중복 수·종목·날짜로 조회한다. 날짜별 이력은 오라클 `GET /api/gems/scan-days`·`scan-log/{day}` 를 먼저, PC 사설 `GET /api/v1/swing/scan-log/{day}/{group}` 을 다음으로 부른다. 이력 화면에는 주문·취소·검토 제출 버튼이 없다
 
+## v5.0.1 변경 (versionCode 53) — 가계부 탭 하단 탭바 · 인셋 수정
+
+가계부 탭에서만 앱 하단 탭 다섯(홈허브·업무판·GEMS·가계부·설정)이 사라지고, 웹의 하단 4탭바(요약·내역·고정비·목표·메뉴)가 시스템 제스처 바에 잘리던 레이아웃 문제를 고친 빌드입니다. `applicationId("com.taekyeong.phonelink")`와 고정 서명(`KEYSTORE_*`, `CN=Linkong`) 설정은 그대로라 기존 앱 위에 덮어쓰기 설치됩니다.
+
+- **원인**: v5.0.0에서 `budgetPanel`을 다른 탭들처럼 `contentHost`(weight 1) 안에 넣지 않고, 그 바깥 `mainRoot` 세로 LinearLayout의 `layout_height=match_parent` 자식으로 두었습니다. 그래서 가계부 탭을 열면 `budgetPanel`이 헤더 아래부터 창 끝까지 높이를 다 차지하고 그 뒤에 놓인 `tabBar`(58dp)가 화면 밖으로 밀렸으며, `budgetPanel`의 WebView도 창 끝을 넘어가 웹 하단 탭바가 제스처 바 아래로 잘렸습니다.
+- **수정 (`activity_main.xml`)**: `budgetPanel`을 `contentHost` 안으로 옮겨 다른 네 패널과 같은 자리를 쓰게 했습니다. 이제 `contentHost`는 `tabBar` 위에서 끝나고 WebView도 `tabBar` 바로 위까지만 차지해, 웹 하단 탭바가 제스처 바에 걸리지 않습니다.
+- **회귀 시험 (`LayoutStructureTest`)**: `activity_main.xml`에서 다섯 패널이 모두 `contentHost`의 바로 아래 자식이고 `tabBar`는 그 아래 형제로 남는지 확인합니다.
+- **버전**: `versionName 5.0.1` / `versionCode 53`, `User-Agent` `Linkong/5.0.1 (Android)`.
+
 ## v5.0.0 변경 (versionCode 52) — 「금콩」 리브랜딩 · 「태리 가계부」 통합
 
 앱 이름을 **금콩**으로 바꾸고, 규리 님과 함께 쓰는 가계부 「태리 가계부」(`TAEKYEONG0425/Taeri_budget`)를 한 앱 안에 들인 빌드입니다. `applicationId("com.taekyeong.phonelink")`와 고정 서명(`KEYSTORE_*`, `CN=Linkong`) 설정은 그대로라 기존 앱 위에 덮어쓰기 설치됩니다.
