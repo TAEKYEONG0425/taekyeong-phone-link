@@ -44,6 +44,17 @@ AI는 **Gemini API 직결**(`generativelanguage.googleapis.com`)로 동작하며
 - 시스템 프롬프트: `app/src/main/assets/ai_guide.txt`
 - **GEMS 검색 이력 (v4.8.1)**: `searchers.closing_scan`(종가 검색 **전체** 결과·검색기별 중복·제외 사유·최종 압축 후보) · `search_history.session`(장중 누적 포착·최초/최근 시각·가격·6호 뉴스·AI 판단 이력) · `system.system.live_scan`(지금 장중 포착, `ttl`·`authority`) · `system.system.funnel`(전체 포착 ↔ 유료 AI 분석 대상)을 화면에 붙였다. 큰 목록은 `zlib+base64` 를 앱에서 풀고 `bytes` 길이를 검증하며, 검색기·중복 수·종목·날짜로 조회한다. 날짜별 이력은 오라클 `GET /api/gems/scan-days`·`scan-log/{day}` 를 먼저, PC 사설 `GET /api/v1/swing/scan-log/{day}/{group}` 을 다음으로 부른다. 이력 화면에는 주문·취소·검토 제출 버튼이 없다
 
+## v5.0.7 변경 (versionCode 59) — 방 카드 「보내기 ↑」 중복 글 방지: `/office/command` 우선 호출 · 미지원(404·405)만 `/messages` 폴백
+
+v5.0.6에서 카드 「보내기 ↑」가 `POST /api/rooms/:id/messages`와 `POST /api/rooms/:id/office/command`를 함께 불러, aigit PR #32가 배포된 실서버에서 방 글(`@금콩 …`)이 두 번 남던 문제를 고친 빌드입니다. `applicationId("com.taekyeong.phonelink")`와 고정 서명(`KEYSTORE_*`, `CN=Linkong`) 설정은 그대로라 기존 앱 위에 덮어쓰기 설치됩니다.
+
+- **`/office/command` 우선 호출 (`OfficeClient.sendCard`)**: 카드 「보내기 ↑」는 `POST /api/rooms/:id/office/command` `{"text": "…"}`(`X-Mailbox-Key`)를 먼저 부릅니다.
+  - **2xx 성공**: `/office/command`가 방에 `@금콩 …` 글을 직접 남기므로 `POST /api/rooms/:id/messages`를 더 부르지 않고 완료 처리합니다. 해당 카드의 AI 오피스 WebView는 `window.refresh(true)`로 즉시 갱신합니다.
+  - **404·405 (구형 서버)**: 아직 `/office/command`가 없는 서버일 때만 기존 `POST /api/rooms/:id/messages`로 폴백합니다.
+  - **그 밖의 오류 (400·401·403·429·5xx·연결 실패)**: 기존 메시지 전송 실패와 같은 안내 문구로 실패 피드백을 보여 줍니다.
+- **보내기 갈래 (`OfficeWeb.cardSendPlan`)**: `/office/command` 응답 코드로 2xx(`/messages` 미호출·카드 갱신) / 404·405(`/messages` 폴백) / 그 밖(실패)을 가르며, `OfficeWebTest`가 세 갈래를 확인합니다.
+- **버전**: `versionName 5.0.7` / `versionCode 59`, `User-Agent` `Linkong/5.0.7 (Android)`, 설정 화면 하단 표기 `v5.0.7`.
+
 ## v5.0.6 변경 (versionCode 58) — 업무판 방 카드 「AI 오피스」 WebView 연동 · `/office/command` 지시
 
 태콩 측 `TAEKYEONG0425/aigit` **PR #32**(`feat/ai-office-view`)의 AI 오피스 임베드 화면을 업무판 방 카드 가운데에 붙인 빌드입니다. `applicationId("com.taekyeong.phonelink")`와 고정 서명(`KEYSTORE_*`, `CN=Linkong`) 설정은 그대로라 기존 앱 위에 덮어쓰기 설치됩니다.

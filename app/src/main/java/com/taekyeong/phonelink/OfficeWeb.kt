@@ -72,7 +72,6 @@ object OfficeWeb {
         val ok: Boolean,
         val created: Boolean,
         val projectId: String,
-        val ignored: Boolean,
         val error: String?
     )
 
@@ -81,9 +80,6 @@ object OfficeWeb {
      *
      * 2xx면 성공으로 보고 `created`·`projectId`를 읽는다(본문이 JSON이 아니어도
      * 2xx면 성공으로 본다 — 서버가 받았다는 뜻이므로 카드 갱신은 한다).
-     * 그 밖의 응답 — 특히 PR #32가 아직 배포되지 않은 서버의 **404** — 은
-     * [CommandOutcome.ignored]로 조용히 넘긴다. 기존 방 메시지 전송 실패로
-     * 처리하지 않는다(best-effort).
      */
     fun commandOutcome(code: Int, body: String): CommandOutcome {
         if (code in 200..299) {
@@ -96,11 +92,42 @@ object OfficeWeb {
                 ok = true,
                 created = json?.optBoolean("created", false) ?: false,
                 projectId = json?.optString("projectId", "") ?: "",
-                ignored = false,
                 error = null
             )
         }
-        return CommandOutcome(false, false, "", true, "HTTP $code")
+        return CommandOutcome(false, false, "", "HTTP $code")
+    }
+
+    /**
+     * 카드 「보내기」 한 번의 갈래 — `/office/command` 응답 코드(연결 실패는 0)로 정한다.
+     *
+     * aigit PR #32가 배포된 서버의 `POST /api/rooms/<id>/office/command`는 방에
+     * `@금콩 …` 글까지 직접 남긴다. 그래서 카드는 `/office/command`를 먼저 부르고,
+     * 그 결과에 따라 이렇게 나눈다(v5.0.7, 중복 방 글 방지):
+     *
+     * - [OFFICE_DONE] (2xx): 성공. `/messages`를 더 부르지 않아([callMessages] false)
+     *   글이 두 번 남지 않는다. 해당 카드 오피스 화면만 바로 새로 그린다([refreshOffice]).
+     * - [FALLBACK_MESSAGES] (404·405): 아직 `/office/command`가 없는 구형 서버라
+     *   기존 `POST /api/rooms/<id>/messages`로 폴백한다([callMessages] true).
+     * - [FAIL] (그 밖: 400·401·403·429·5xx·연결 실패 code 0): 전송 실패다.
+     */
+    class CardSendPlan(
+        val callMessages: Boolean,
+        val refreshOffice: Boolean,
+        val failed: Boolean
+    ) {
+        companion object {
+            val OFFICE_DONE = CardSendPlan(callMessages = false, refreshOffice = true, failed = false)
+            val FALLBACK_MESSAGES = CardSendPlan(callMessages = true, refreshOffice = false, failed = false)
+            val FAIL = CardSendPlan(callMessages = false, refreshOffice = false, failed = true)
+        }
+    }
+
+    /** `/office/command` 응답 코드에 따른 카드 「보내기」의 다음 수. */
+    fun cardSendPlan(commandCode: Int): CardSendPlan = when (commandCode) {
+        in 200..299 -> CardSendPlan.OFFICE_DONE
+        404, 405 -> CardSendPlan.FALLBACK_MESSAGES
+        else -> CardSendPlan.FAIL
     }
 
     /**

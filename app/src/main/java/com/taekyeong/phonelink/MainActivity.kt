@@ -4301,7 +4301,12 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** 방 카드의 「보내기」 — 이 방의 초안만 보내고, 이 방만 전송 중으로 잠근다. */
+    /**
+     * 방 카드의 「보내기」 — 이 방의 초안만 보내고, 이 방만 전송 중으로 잠근다.
+     *
+     * `/office/command`를 먼저 부르고([OfficeClient.sendCard]) 2xx면 `/messages`를
+     * 더 부르지 않는다 — 실서버에서 방 글이 두 번 남던 문제를 막는다(v5.0.7).
+     */
     private fun sendRoom(card: RoomCard) {
         val text = card.etRoomDraft.text?.toString().orEmpty()
         if (text.trim().isEmpty()) {
@@ -4316,37 +4321,27 @@ class MainActivity : AppCompatActivity() {
         card.btnRoomSend.text = "…"
         card.tvRoomState.text = "보내는 중"
         Bg.start("ws-send-${card.roomId}") {
-            val sent = try {
-                OfficeClient.sendRoom(applicationContext, card.roomId, text)
+            val result = try {
+                OfficeClient.sendCard(applicationContext, card.roomId, text)
             } catch (t: Throwable) {
                 CrashCatcher.note(applicationContext, "방 보내기", t)
-                OfficeClient.Sent(false, 0L, "보내지 못했습니다: " + t.javaClass.simpleName)
+                OfficeClient.CardSent(false, false, false, "", "보내지 못했습니다: " + t.javaClass.simpleName)
             }
-            // AI 오피스 지시(PR #32) — 보내기가 성공했을 때만 같이 보낸다. 서버에 아직
-            // /office/command 가 없어 404 등이 와도 조용히 무시하고, 메시지 전송 결과는
-            // 건드리지 않는다(v5.0.6, best-effort).
-            val command = if (sent.ok) {
-                try {
-                    OfficeClient.officeCommand(applicationContext, card.roomId, text)
-                } catch (t: Throwable) {
-                    CrashCatcher.note(applicationContext, "AI 오피스 지시", t)
-                    null
-                }
-            } else null
             runOnUiThread {
                 synchronized(sending) { sending.remove(card.roomId) }
                 card.btnRoomSend.isEnabled = true
                 card.btnRoomSend.text = "보내기 ↑"
                 card.tvRoomState.text = ""
-                if (sent.ok) {
+                if (result.ok) {
                     // 보내는 동안 주인이 새로 적은 글은 지우지 않는다.
                     if (card.etRoomDraft.text?.toString() == text) card.etRoomDraft.setText("")
                     refreshRoomMessages(force = true, immediateRoom = card.roomId)
-                    // 새 프로젝트·파이프라인이 바로 보이게 — 폴링(2.5초)을 기다리지 않는다.
-                    if (command?.ok == true) refreshCardOffice(card.roomId)
+                    // /office/command 2xx — 새 프로젝트·파이프라인이 바로 보이게
+                    // 폴링(2.5초)을 기다리지 않고 카드 오피스 화면을 새로 그린다.
+                    if (result.refreshOffice) refreshCardOffice(card.roomId)
                     toastLong("보냈습니다 · " + card.tvRoomName.text)
                 } else {
-                    toastLong(sent.error ?: "보내지 못했습니다")
+                    toastLong(result.error ?: "보내지 못했습니다")
                 }
             }
         }

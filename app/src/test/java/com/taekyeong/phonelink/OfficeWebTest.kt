@@ -12,8 +12,9 @@ import org.junit.Test
  * 방 카드 AI 오피스 WebView 연동 시험 (v5.0.6).
  *
  * aigit PR #32 스펙의 주소 모양(`/office?room=<id>&embed=1&k=<ownerKey>`),
- * `/office/command` 본문·응답 해석(404 내성), 같은 주소 재로드 방지,
- * origin/차단 스킴 판정을 기기 없이 확인한다.
+ * `/office/command` 본문·응답 해석·보내기 갈래(2xx면 `/messages` 미호출,
+ * 404·405만 `/messages` 폴백), 같은 주소 재로드 방지, origin/차단 스킴 판정을
+ * 기기 없이 확인한다.
  */
 class OfficeWebTest {
 
@@ -81,16 +82,14 @@ class OfficeWebTest {
         assertTrue(r.ok)
         assertTrue(r.created)
         assertEquals("p0a1b2c3d", r.projectId)
-        assertFalse(r.ignored)
         assertNull(r.error)
     }
 
     @Test
-    fun `지시 응답이 404 등 실패면 조용히 무시한다 - 기존 메시지 전송을 막지 않는다`() {
+    fun `지시 응답이 실패면 ok가 아니고 오류 코드를 남긴다`() {
         for (code in listOf(404, 400, 403, 405, 409, 500, 501, 0)) {
             val r = OfficeWeb.commandOutcome(code, """{"error":"없는 동작"}""")
             assertFalse("HTTP $code 는 성공이 아니어야 합니다", r.ok)
-            assertTrue("HTTP $code 는 조용히 무시돼야 합니다", r.ignored)
             assertFalse(r.created)
             assertEquals("", r.projectId)
             assertNotNull(r.error)
@@ -101,9 +100,38 @@ class OfficeWebTest {
     fun `지시 응답이 2xx면 본문이 JSON이 아니어도 성공으로 본다`() {
         val r = OfficeWeb.commandOutcome(200, "<html>ok</html>")
         assertTrue(r.ok)
-        assertFalse(r.ignored)
         assertFalse(r.created)
         assertEquals("", r.projectId)
+    }
+
+    @Test
+    fun `지시가 2xx면 messages를 다시 부르지 않고 카드 오피스만 새로 그린다`() {
+        for (code in listOf(200, 201, 204)) {
+            val plan = OfficeWeb.cardSendPlan(code)
+            assertFalse("HTTP $code 는 /messages 를 부르면 안 됩니다", plan.callMessages)
+            assertTrue("HTTP $code 는 카드 오피스 화면을 바로 갱신합니다", plan.refreshOffice)
+            assertFalse("HTTP $code 는 실패가 아닙니다", plan.failed)
+        }
+    }
+
+    @Test
+    fun `지시가 404나 405면 구형 서버라 messages로 폴백한다`() {
+        for (code in listOf(404, 405)) {
+            val plan = OfficeWeb.cardSendPlan(code)
+            assertTrue("HTTP $code 는 /messages 로 폴백해야 합니다", plan.callMessages)
+            assertFalse("폴백에서는 오피스 화면을 갱신하지 않습니다", plan.refreshOffice)
+            assertFalse("HTTP $code 는 실패가 아닙니다", plan.failed)
+        }
+    }
+
+    @Test
+    fun `지시가 400·401·403·429·5xx·네트워크 오류이면 전송 실패다`() {
+        for (code in listOf(0, 400, 401, 403, 409, 429, 500, 501, 503)) {
+            val plan = OfficeWeb.cardSendPlan(code)
+            assertFalse("HTTP $code 는 /messages 로 폴백하지 않습니다", plan.callMessages)
+            assertFalse("HTTP $code 는 성공이 아닙니다", plan.refreshOffice)
+            assertTrue("HTTP $code 는 전송 실패여야 합니다", plan.failed)
+        }
     }
 
     @Test
