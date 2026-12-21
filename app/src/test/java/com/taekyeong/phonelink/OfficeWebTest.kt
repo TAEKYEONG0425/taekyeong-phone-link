@@ -1,0 +1,149 @@
+package com.taekyeong.phonelink
+
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * 방 카드 AI 오피스 WebView 연동 시험 (v5.0.6).
+ *
+ * aigit PR #32 스펙의 주소 모양(`/office?room=<id>&embed=1&k=<ownerKey>`),
+ * `/office/command` 본문·응답 해석(404 내성), 같은 주소 재로드 방지,
+ * origin/차단 스킴 판정을 기기 없이 확인한다.
+ */
+class OfficeWebTest {
+
+    private val base = "https://168-110-12-217.sslip.io"
+    private val key = "0123456789abcdef0123456789abcdef0123456789abcdef" // 48자 hex
+
+    @Test
+    fun `임베드 주소는 방·embed=1·열쇠를 순서대로 담는다`() {
+        val url = OfficeWeb.embedUrl(base, "abcd1234", key)
+        assertEquals(
+            "https://168-110-12-217.sslip.io/office?room=abcd1234&embed=1&k=$key",
+            url
+        )
+    }
+
+    @Test
+    fun `임베드 주소는 끝 슬래시를 정리하고 방·열쇠를 인코딩한다`() {
+        val url = OfficeWeb.embedUrl("https://office.example.com///", "room/1", "amk_a-b_c")
+        assertEquals("https://office.example.com/office?room=room%2F1&embed=1&k=amk_a-b_c", url)
+    }
+
+    @Test
+    fun `임베드 주소는 https가 아니거나 빈 값이면 만들지 않는다`() {
+        assertNull(OfficeWeb.embedUrl("http://168-110-12-217.sslip.io", "abcd1234", key))
+        assertNull(OfficeWeb.embedUrl("https://", "abcd1234", key))
+        assertNull(OfficeWeb.embedUrl(base, "", key))
+        assertNull(OfficeWeb.embedUrl(base, "   ", key))
+        assertNull(OfficeWeb.embedUrl(base, "abcd1234", ""))
+        assertNull(OfficeWeb.embedUrl("", "abcd1234", key))
+        assertNull(OfficeWeb.embedUrl(base, "a b", key))
+        assertNull(OfficeWeb.embedUrl(base, "abcd1234", "k k"))
+    }
+
+    @Test
+    fun `지시 명령 주소는 방별 office command 경로다`() {
+        assertEquals(
+            "https://168-110-12-217.sslip.io/api/rooms/abcd1234/office/command",
+            OfficeWeb.commandUrl(base, "abcd1234")
+        )
+        assertEquals(
+            "https://office.example.com/api/rooms/room%2F1/office/command",
+            OfficeWeb.commandUrl("https://office.example.com/", "room/1")
+        )
+        assertNull(OfficeWeb.commandUrl("http://office.example.com", "abcd1234"))
+        assertNull(OfficeWeb.commandUrl(base, " "))
+    }
+
+    @Test
+    fun `지시 본문은 text 하나이고 앞뒤 공백을 지우며 2000자까지다`() {
+        val body = OfficeWeb.commandBody("  신제품 소개 페이지 만들기  ")
+        assertEquals("신제품 소개 페이지 만들기", JSONObject(body).getString("text"))
+
+        val long = "가".repeat(2500)
+        val cut = JSONObject(OfficeWeb.commandBody(long)).getString("text")
+        assertEquals(OfficeWeb.COMMAND_LIMIT, cut.length)
+        assertTrue(cut.length == OfficeWeb.COMMAND_LIMIT)
+    }
+
+    @Test
+    fun `지시 성공 응답은 created와 projectId를 읽는다`() {
+        val r = OfficeWeb.commandOutcome(
+            200,
+            """{"ok":true,"created":true,"projectId":"p0a1b2c3d","office":{}}"""
+        )
+        assertTrue(r.ok)
+        assertTrue(r.created)
+        assertEquals("p0a1b2c3d", r.projectId)
+        assertFalse(r.ignored)
+        assertNull(r.error)
+    }
+
+    @Test
+    fun `지시 응답이 404 등 실패면 조용히 무시한다 - 기존 메시지 전송을 막지 않는다`() {
+        for (code in listOf(404, 400, 403, 405, 409, 500, 501, 0)) {
+            val r = OfficeWeb.commandOutcome(code, """{"error":"없는 동작"}""")
+            assertFalse("HTTP $code 는 성공이 아니어야 합니다", r.ok)
+            assertTrue("HTTP $code 는 조용히 무시돼야 합니다", r.ignored)
+            assertFalse(r.created)
+            assertEquals("", r.projectId)
+            assertNotNull(r.error)
+        }
+    }
+
+    @Test
+    fun `지시 응답이 2xx면 본문이 JSON이 아니어도 성공으로 본다`() {
+        val r = OfficeWeb.commandOutcome(200, "<html>ok</html>")
+        assertTrue(r.ok)
+        assertFalse(r.ignored)
+        assertFalse(r.created)
+        assertEquals("", r.projectId)
+    }
+
+    @Test
+    fun `같은 주소면 다시 불러오지 않는다`() {
+        val url = OfficeWeb.embedUrl(base, "abcd1234", key)!!
+        assertFalse(OfficeWeb.shouldLoad(url, url))
+        assertTrue(OfficeWeb.shouldLoad("", url))
+        assertTrue(OfficeWeb.shouldLoad("https://old.example/office?room=abcd1234&embed=1", url))
+        assertFalse(OfficeWeb.shouldLoad(url, ""))
+    }
+
+    @Test
+    fun `카드 WebView는 같은 origin만 머물고 위험한 스킴은 열지 않는다`() {
+        val b = OfficeWeb.embedUrl(base, "abcd1234", key)!!
+        assertTrue(OfficeWeb.sameSite("https://168-110-12-217.sslip.io/office?room=abcd1234&embed=1", base))
+        assertTrue(OfficeWeb.sameSite("https://168-110-12-217.sslip.io:443/api/rooms/abcd1234/office", base))
+        assertFalse(OfficeWeb.sameSite("https://evil.example/", base))
+        assertFalse(OfficeWeb.sameSite("https://168-110-12-217.sslip.io.evil.example/", base))
+        assertFalse(OfficeWeb.sameSite("http://168-110-12-217.sslip.io/office", base))
+        assertFalse(OfficeWeb.sameSite("https://sub.168-110-12-217.sslip.io/office", base))
+
+        assertTrue(OfficeWeb.blockedScheme("javascript:alert(1)"))
+        assertTrue(OfficeWeb.blockedScheme("file:///sdcard/a.html"))
+        assertTrue(OfficeWeb.blockedScheme("data:text/html,hi"))
+        assertTrue(OfficeWeb.blockedScheme("content://x"))
+        assertTrue(OfficeWeb.blockedScheme("intent://x"))
+        assertTrue(OfficeWeb.blockedScheme("about:blank"))
+        assertFalse(OfficeWeb.blockedScheme(b))
+    }
+
+    @Test
+    fun `origin은 기본 포트를 줄이고 호스트를 소문자로 맞춘다`() {
+        assertEquals("https://office.example.com", OfficeWeb.originOf("https://OFFICE.example.com:443/office"))
+        assertEquals("https://office.example.com:8443", OfficeWeb.originOf("https://office.example.com:8443/office"))
+        assertNull(OfficeWeb.originOf("javascript:alert(1)"))
+        assertNull(OfficeWeb.originOf(""))
+    }
+
+    @Test
+    fun `카드 미리보기 높이 상수는 208dp다`() {
+        assertEquals(208, OfficeWeb.HEIGHT_DP)
+    }
+}

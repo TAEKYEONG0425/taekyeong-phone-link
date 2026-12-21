@@ -44,6 +44,16 @@ AI는 **Gemini API 직결**(`generativelanguage.googleapis.com`)로 동작하며
 - 시스템 프롬프트: `app/src/main/assets/ai_guide.txt`
 - **GEMS 검색 이력 (v4.8.1)**: `searchers.closing_scan`(종가 검색 **전체** 결과·검색기별 중복·제외 사유·최종 압축 후보) · `search_history.session`(장중 누적 포착·최초/최근 시각·가격·6호 뉴스·AI 판단 이력) · `system.system.live_scan`(지금 장중 포착, `ttl`·`authority`) · `system.system.funnel`(전체 포착 ↔ 유료 AI 분석 대상)을 화면에 붙였다. 큰 목록은 `zlib+base64` 를 앱에서 풀고 `bytes` 길이를 검증하며, 검색기·중복 수·종목·날짜로 조회한다. 날짜별 이력은 오라클 `GET /api/gems/scan-days`·`scan-log/{day}` 를 먼저, PC 사설 `GET /api/v1/swing/scan-log/{day}/{group}` 을 다음으로 부른다. 이력 화면에는 주문·취소·검토 제출 버튼이 없다
 
+## v5.0.6 변경 (versionCode 58) — 업무판 방 카드 「AI 오피스」 WebView 연동 · `/office/command` 지시
+
+태콩 측 `TAEKYEONG0425/aigit` **PR #32**(`feat/ai-office-view`)의 AI 오피스 임베드 화면을 업무판 방 카드 가운데에 붙인 빌드입니다. `applicationId("com.taekyeong.phonelink")`와 고정 서명(`KEYSTORE_*`, `CN=Linkong`) 설정은 그대로라 기존 앱 위에 덮어쓰기 설치됩니다.
+
+- **방 카드 미리보기 교체 (`item_room_card.xml`의 `roomOfficeHost`, 208dp)**: 기존 대화 미리보기 상자를 그대로 이어받아 카드마다 `https://<host>/office?room=<roomId>&embed=1&k=<ownerKey>`를 WebView로 띄웁니다(JS·DOM storage·쿠키 허용, `?k=`→세션 쿠키 303 리다이렉트 유지). WebView는 홈허브처럼 코드가 만들며(`MainActivity.createCardOfficeWeb`), 비서실과 같은 origin 밖으로 나가지 않고 위험한 스킴(`javascript:`·`file:`·`data:` 등)은 열지 않습니다. 주소가 같으면 다시 불러오지 않고(`OfficeWeb.shouldLoad`), SSL·HTTP·네트워크 오류 때는 깔끔한 안내 문구(`tvOfficeFallback`)를 보여 줍니다.
+- **기존 요소 100% 유지**: 상단 바·방 칩·피클/AI별 한도 게이지·방 카드 머리(`↻`·`↗` 전체화면 채팅방 진입)·담당 업무 줄·참여자 배지·아래 `보내기 ↑` 입력창은 그대로입니다. 카드가 열을 다시 나누거나 탭을 옮길 때 WebView를 정리·일시정지하고(`onPause`/`onResume`, 쿠키 flush), 사라진 방·화면 종료 때 `destroy()`로 누수를 막습니다.
+- **카드 입력창 → `/office/command` (best-effort)**: `보내기 ↑`는 기존 `POST /api/rooms/:id/messages`를 그대로 보내고, 이어서 `POST /api/rooms/:id/office/command` `{"text": "…"}`(`X-Mailbox-Key`)로 새 프로젝트·파이프라인을 시작합니다. 서버에 아직 PR #32가 없어 404 등이 와도 메시지 전송을 실패로 처리하지 않고 조용히 무시합니다. 성공(2xx)하면 그 방 카드의 오피스 WebView를 `refresh(true)`로 바로 갱신하고, 이후 폴링(2.5초)이 이어받습니다.
+- **새 파일 `OfficeWeb.kt` (`OfficeWebTest.kt`)**: 임베드 URL·명령 URL·본문 작성, 404/오류 내성 응답 해석(`CommandOutcome.ignored`), 같은 주소 재로드 방지, origin/same-site/차단 스킴 판정을 기기 없이 시험합니다. `LayoutStructureTest`에 카드 미리보기 208dp·WebView 컨테이너 구조 검증을 더했습니다.
+- **버전**: `versionName 5.0.6` / `versionCode 58`, `User-Agent` `Linkong/5.0.6 (Android)`, 설정 화면 하단 표기 `v5.0.6`.
+
 ## v5.0.5 변경 (versionCode 57) — GEMS PC 운영본(`GEMS_R3_CANDIDATE_20261221`) · 신규 심사 진단 API(`rule_diagnostics` v1)
 
 GEMS PC 운영본 업데이트와 태경 님 요청으로 추가된 **신규 심사 진단 API(`sections.system.rule_diagnostics`, version 1)**를 GEMS 탭에 통합한 빌드입니다. `applicationId("com.taekyeong.phonelink")`와 고정 서명(`KEYSTORE_*`, `CN=Linkong`) 설정은 그대로이며, v5.0.4의 GEMS·가계부 `↻` 새로고침 개선을 포함합니다.

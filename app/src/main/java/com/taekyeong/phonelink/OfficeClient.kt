@@ -588,6 +588,43 @@ object OfficeClient {
         return Sent(false, 0L, RoomJson.codeError(reply.code, reply.body))
     }
 
+    /**
+     * 카드 「보내기」가 기존 메시지 전송과 **함께** 부르는 AI 오피스 지시 한 번의 결과
+     * (v5.0.6). [ignored]는 서버에 `/office/command`가 아직 없거나(404 등) 실패한
+     * 경우로, 기존 메시지 전송 결과와는 상관없다(best-effort).
+     */
+    class OfficeCommand(
+        val ok: Boolean,
+        val created: Boolean,
+        val projectId: String,
+        val ignored: Boolean,
+        val error: String?
+    )
+
+    /**
+     * `POST /api/rooms/{room}/office/command` `{"text": "…"}` — aigit PR #32.
+     *
+     * 방 주인만 할 수 있고 `X-Mailbox-Key: <방 주인 열쇠>` 헤더는 기존 방 API와
+     * 같다. 아직 PR #32가 배포되지 않은 서버는 404를 주므로, 실패해도 예외를
+     * 던지지 않고 [OfficeCommand.ignored]로 조용히 넘긴다 — 기존 메시지 전송을
+     * 실패로 만들지 않는다.
+     */
+    fun officeCommand(ctx: Context, roomId: String, text: String): OfficeCommand {
+        val clean = text.trim()
+        val base = baseUrl(ctx)
+        val key = Prefs.officeKey(ctx).trim()
+        val url = OfficeWeb.commandUrl(base, roomId)
+            ?: return OfficeCommand(false, false, "", true, "주소·방 코드 없음")
+        if (clean.isEmpty() || OfficeKey.problem(key) != null) {
+            return OfficeCommand(false, false, "", true, null)
+        }
+        val body = OfficeWeb.commandBody(clean)
+        // call()은 연결 실패도 예외 없이 Reply(code=0)로 돌려준다.
+        val reply = call("POST", url, key, body, READ_TIMEOUT_MS)
+        val outcome = OfficeWeb.commandOutcome(reply.code, reply.body)
+        return OfficeCommand(outcome.ok, outcome.created, outcome.projectId, outcome.ignored, outcome.error)
+    }
+
     /** 「+ 새 방」이 고를 수 있는 세션 목록. 방 주인 열쇠가 필요하다. */
     fun listPeers(ctx: Context): Peers {
         val base = baseUrl(ctx)
