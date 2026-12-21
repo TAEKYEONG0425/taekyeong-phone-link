@@ -44,6 +44,17 @@ AI는 **Gemini API 직결**(`generativelanguage.googleapis.com`)로 동작하며
 - 시스템 프롬프트: `app/src/main/assets/ai_guide.txt`
 - **GEMS 검색 이력 (v4.8.1)**: `searchers.closing_scan`(종가 검색 **전체** 결과·검색기별 중복·제외 사유·최종 압축 후보) · `search_history.session`(장중 누적 포착·최초/최근 시각·가격·6호 뉴스·AI 판단 이력) · `system.system.live_scan`(지금 장중 포착, `ttl`·`authority`) · `system.system.funnel`(전체 포착 ↔ 유료 AI 분석 대상)을 화면에 붙였다. 큰 목록은 `zlib+base64` 를 앱에서 풀고 `bytes` 길이를 검증하며, 검색기·중복 수·종목·날짜로 조회한다. 날짜별 이력은 오라클 `GET /api/gems/scan-days`·`scan-log/{day}` 를 먼저, PC 사설 `GET /api/v1/swing/scan-log/{day}/{group}` 을 다음으로 부른다. 이력 화면에는 주문·취소·검토 제출 버튼이 없다
 
+## v5.0.4 변경 (versionCode 56) — GEMS·가계부 `↻` 새로고침 개선
+
+GEMS 탭과 가계부 탭의 `↻` 새로고침이 HTTP 캐시에 묶이지 않고 실제로 최신 값을 다시 읽도록 고친 빌드입니다. `applicationId("com.taekyeong.phonelink")`와 고정 서명(`KEYSTORE_*`, `CN=Linkong`) 설정은 그대로라 기존 앱 위에 덮어쓰기 설치됩니다.
+
+- **GEMS API 캐시 끄기 (`GemsApi.getWith`)**: `connection.useCaches = false`와 요청 헤더 `Cache-Control: no-cache`, `Pragma: no-cache`를 추가해 오라클 중계(`/api/gems/snapshot`)와 PC 게이트웨이 GET이 캐시된 응답을 다시 주지 않게 했습니다.
+- **진행 중 누른 ↻ 를 버리지 않음 (`GemsPanel.refresh`)**: `loading`을 `@Volatile`로 두고, 읽는 중에 `force=true` 새로고침이 들어오면 `pendingForceRefresh=true`를 남겨 지금 요청이 끝나자마자 한 번 더 `read(ctx)`를 실행합니다.
+- **새로고침 진행·결과 안내**: `force=true` 시작 시 `btnGemsRefresh`가 `…`로 바뀌고 상태줄에 `GEMS 새로고침 중…`을 띄웁니다. 완료 시 `GEMS 최신 상태를 불러왔습니다`(실패하면 `GEMS 새로고침 실패 · 사유`) 토스트를 보여 주며, 버튼을 원래 `↻`로 되돌립니다.
+- **가계부 ↻ (`BudgetTab.refreshFromButton`)**: `btnBudgetRefresh`가 WebView 캐시를 비우고(`clearCache(false)`) 현재 주소를 다시 불러오며(`reload()`, 주소가 없으면 기본 주소로 열기) `가계부를 새로고침합니다` 짧은 토스트를 띄웁니다.
+- **버전**: `versionName 5.0.4` / `versionCode 56`, `User-Agent` `Linkong/5.0.4 (Android)`, 설정 화면 하단 표기 `v5.0.4`.
+- **시험 (`GemsRefreshTest`)**: 수동 새로고침 성공·실패 문구, no-cache 설정, `pendingForceRefresh` 재시도, 가계부 `clearCache(false)`+`reload()` 경로를 확인합니다.
+
 ## v5.0.3 변경 (versionCode 55) — 카톡 공식 금융 채널 확장 · 카드·은행 SMS 수집
 
 카카오톡 **공식 금융 채널 알림톡**(카드·은행·간편결제)과 삼성·구글 메시지 앱으로 오는 **공식 금융 결제·입금 SMS**를 「태리 가계부」로 자동 수집하는 안전한 예외를 더한 빌드입니다. `applicationId("com.taekyeong.phonelink")`와 고정 서명(`KEYSTORE_*`, `CN=Linkong`) 설정은 그대로라 기존 앱 위에 덮어쓰기 설치됩니다.

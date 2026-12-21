@@ -702,9 +702,11 @@ class MainActivity : AppCompatActivity() {
         tabSettings.setOnClickListener { selectTab(Tab.SETTINGS) }
         btnBudgetRefresh.setOnClickListener {
             try {
-                budgetTab?.open(force = true)
+                // v5.0.4 — WebView 캐시를 비우고 현재 주소를 다시 불러온다.
+                budgetTab?.refreshFromButton()
             } catch (t: Throwable) {
                 CrashCatcher.note(this, "가계부 새로 고침 버튼", t)
+                toastLong("가계부를 새로고침하지 못했습니다")
             }
         }
         btnBudgetSettings.setOnClickListener { budgetTab?.openSettings() }

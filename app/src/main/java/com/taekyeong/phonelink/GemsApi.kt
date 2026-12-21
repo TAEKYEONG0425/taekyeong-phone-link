@@ -63,9 +63,13 @@ object GemsApi {
         return try {
             connection = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
+                // v5.0.4 — ↻ 새로고침이 HTTP 캐시에 묶여 예전 응답을 보여 주지 않게 한다.
+                useCaches = false
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
                 setRequestProperty("Accept", "application/json")
+                setRequestProperty("Cache-Control", "no-cache")
+                setRequestProperty("Pragma", "no-cache")
                 setRequestProperty("User-Agent", UA)
                 val bearer = token.trim()
                 if (bearer.isNotBlank()) setRequestProperty("Authorization", "Bearer $bearer")
