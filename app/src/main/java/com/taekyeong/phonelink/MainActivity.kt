@@ -2480,7 +2480,12 @@ class MainActivity : AppCompatActivity() {
         // 입력창을 누르면 키보드가 올라온다 — 그 순간 이미 맨 아래로 붙여 두면
         // 창이 줄어들 때 최근 글이 가려지지 않는다.
         etDetailDraft.setOnFocusChangeListener { _, hasFocus ->
-            if (hasFocus) pinDetailToBottom() else dismissMention(etDetailDraft)
+            if (hasFocus) {
+                pinDetailToBottom()
+                activeRoomId?.let { ensureMentionPeople(it) }
+            } else {
+                dismissMention(etDetailDraft)
+            }
         }
         bindMentionKeys(etDetailDraft)
         // 상세 입력창도 목록 카드와 **같은** 방별 초안 자리를 쓴다 — 어디서 쓰든
@@ -2968,6 +2973,7 @@ class MainActivity : AppCompatActivity() {
         // 입력창이 보이는 자리까지 스크롤해, 키보드 밑에 깔리지 않게 한다.
         card.etRoomDraft.setOnFocusChangeListener { v, hasFocus ->
             if (hasFocus) {
+                ensureMentionPeople(card.roomId)
                 v.requestRectangleOnScreen(
                     android.graphics.Rect(0, 0, v.width, v.height + dp(10)),
                     true
