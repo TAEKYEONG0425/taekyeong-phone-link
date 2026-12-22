@@ -36,6 +36,85 @@ class OfficeWebTest {
         assertEquals("https://office.example.com/office?room=room%2F1&embed=1&k=amk_a-b_c", url)
     }
 
+    // ---- v5.0.10: 열쇠 없는 오피스 주소 + WebView 세션 쿠키 ----
+
+    @Test
+    fun `오피스 주소는 방 주인 열쇠를 담지 않는다`() {
+        assertEquals(
+            "https://168-110-12-217.sslip.io/office?room=abcd1234&embed=1",
+            OfficeWeb.officeUrl(base, "abcd1234")
+        )
+        assertEquals(
+            "https://office.example.com/office?room=room%2F1&embed=1",
+            OfficeWeb.officeUrl("https://office.example.com/", "room/1")
+        )
+        val url = OfficeWeb.officeUrl(base, "abcd1234")!!
+        assertFalse("주소에 k=가 있으면 안 됩니다", url.contains("k="))
+        assertNull(OfficeWeb.officeUrl("http://168-110-12-217.sslip.io", "abcd1234"))
+        assertNull(OfficeWeb.officeUrl("https://", "abcd1234"))
+        assertNull(OfficeWeb.officeUrl(base, ""))
+        assertNull(OfficeWeb.officeUrl(base, "a b"))
+    }
+
+    @Test
+    fun `WebView 세션 주소와 본문은 https 비서실 주소와 기기 표식을 쓴다`() {
+        assertEquals("$base/api/auth/web-session", OfficeWeb.sessionUrl(base))
+        assertEquals("https://office.example.com/api/auth/web-session", OfficeWeb.sessionUrl("https://office.example.com/"))
+        assertNull(OfficeWeb.sessionUrl("http://office.example.com"))
+        assertNull(OfficeWeb.sessionUrl("https://"))
+
+        assertEquals("phone-a_1", JSONObject(OfficeWeb.sessionBody(" phone-a_1 ")).getString("client"))
+        assertEquals("abc123", JSONObject(OfficeWeb.sessionBody("a;b\"c 123")).getString("client"))
+        assertEquals("android", JSONObject(OfficeWeb.sessionBody("")).getString("client"))
+        assertEquals(32, JSONObject(OfficeWeb.sessionBody("x".repeat(80))).getString("client").length)
+    }
+
+    @Test
+    fun `세션 응답은 2xx이고 세션 값이 올바를 때만 받는다`() {
+        val tok = "A".repeat(43)
+        val s = OfficeWeb.sessionOutcome(200, """{"ok":true,"name":"ag_owner_s","token":"$tok","maxAge":2592000}""")
+        assertNotNull(s)
+        assertEquals(tok, s!!.token)
+        assertEquals(2592000, s.maxAge)
+        assertNotNull(OfficeWeb.sessionOutcome(200, """{"token":"$tok"}""").let { it?.maxAge })
+        assertEquals(OfficeWeb.DEFAULT_SESSION_MAX_AGE, OfficeWeb.sessionOutcome(200, """{"token":"$tok"}""")!!.maxAge)
+        assertEquals(OfficeWeb.MAX_SESSION_MAX_AGE, OfficeWeb.sessionOutcome(200, """{"token":"$tok","maxAge":999999999}""")!!.maxAge)
+        assertNull(OfficeWeb.sessionOutcome(404, """{"error":"없는 주소"}"""))
+        assertNull(OfficeWeb.sessionOutcome(401, """{"error":"권한 없음"}"""))
+        assertNull(OfficeWeb.sessionOutcome(200, """{"ok":false}"""))
+        assertNull(OfficeWeb.sessionOutcome(200, """{"token":"짧음"}"""))
+        assertNull(OfficeWeb.sessionOutcome(200, """{"token":"a;b"}"""))
+        assertNull(OfficeWeb.sessionOutcome(200, "<html>nope</html>"))
+        for (code in listOf(0, 400, 403, 405, 500, 501, 503)) {
+            assertNull(OfficeWeb.sessionOutcome(code, """{"ok":true,"token":"$tok"}"""))
+        }
+    }
+
+    @Test
+    fun `세션 쿠키는 ag_owner_s와 보안 속성으로 만들고 이상한 값은 거부한다`() {
+        val tok = "B".repeat(43)
+        val c = OfficeWeb.sessionCookie(tok, 2592000)!!
+        assertEquals("ag_owner_s=$tok; Path=/; Max-Age=2592000; HttpOnly; Secure; SameSite=Lax", c)
+        assertTrue(OfficeWeb.sessionCookie(tok, 999999999)!!.contains("Max-Age=${OfficeWeb.MAX_SESSION_MAX_AGE}"))
+        assertTrue(OfficeWeb.sessionCookie(tok, 1)!!.contains("Max-Age=60"))
+        assertNull(OfficeWeb.sessionCookie("", 100))
+        assertNull(OfficeWeb.sessionCookie("bad token", 100))
+        assertNull(OfficeWeb.sessionCookie("a;Path=/", 100))
+        assertNull(OfficeWeb.sessionCookie("short", 100))
+    }
+
+    @Test
+    fun `쿠키 주소는 origin과 끝 슬래시이고 기기 표식은 매번 다른 16자다`() {
+        assertEquals("https://168-110-12-217.sslip.io/", OfficeWeb.cookieUrl(base))
+        assertEquals("https://office.example.com:8443/", OfficeWeb.cookieUrl("https://office.example.com:8443/office"))
+        assertNull(OfficeWeb.cookieUrl("not a url"))
+        val a = OfficeWeb.newClientId()
+        val b = OfficeWeb.newClientId()
+        assertEquals(16, a.length)
+        assertTrue(a.matches(Regex("^[0-9a-f]{16}$")))
+        assertTrue(a != b)
+    }
+
     @Test
     fun `임베드 주소는 https가 아니거나 빈 값이면 만들지 않는다`() {
         assertNull(OfficeWeb.embedUrl("http://168-110-12-217.sslip.io", "abcd1234", key))

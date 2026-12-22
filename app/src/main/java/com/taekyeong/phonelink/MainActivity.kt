@@ -3450,32 +3450,85 @@ class MainActivity : AppCompatActivity() {
     // ------------------------------------- 방 카드 AI 오피스 WebView (v5.0.6)
 
     /**
-     * 방 카드 가운데 208dp 미리보기 상자에 aigit PR #32 의
-     * `https://<host>/office?room=<roomId>&embed=1&k=<ownerKey>` 를 띄운다.
+     * 방 카드 가운데 208dp 미리보기 상자에 AI 오피스 화면을 띄운다.
+     *
+     * v5.0.10부터는 방 주인 열쇠를 주소에 싣지 않는다 — 앱이 이미 가진 열쇠로
+     * WebView용 세션을 받아 쿠키에 직접 넣고, 열쇠 없는 `…/office?room=<id>&embed=1`
+     * 을 연다([openCardOffice]). 구형 서버·세션 실패에는 예전 `?k=` 주소로 폴백한다.
      *
      * - 주소가 같으면 다시 불러오지 않는다([OfficeWeb.shouldLoad]) — 열 재배치·
      *   방 목록 갱신마다 같은 화면을 새로 로드해 깜빡이지 않게.
+     * - [force]는 카드 ↻·설정 저장 — 쿠키를 새로 받아 다시 연다.
      * - 비서실 주소·열쇠가 없으면 WebView 를 만들지 않고 안내 문구만 보여 준다.
      */
-    private fun ensureCardOffice(card: RoomCard) {
+    private fun ensureCardOffice(card: RoomCard, force: Boolean = false) {
         if (!viewsReady) return
         try {
-            val url = OfficeWeb.embedUrl(Prefs.officeBase(this), card.roomId, Prefs.officeKey(this))
-            if (url == null) {
+            val base = Prefs.officeBase(this)
+            val plainUrl = OfficeWeb.officeUrl(base, card.roomId)
+            val legacyUrl = OfficeWeb.embedUrl(base, card.roomId, Prefs.officeKey(this))
+            if (plainUrl == null || legacyUrl == null) {
                 releaseCardWeb(card)
                 showCardOfficeFallback(card, "NORR 주소·방 주인 열쇠를 넣으면 AI 오피스가 여기 보입니다")
                 return
             }
-            if (card.officeWeb != null && !OfficeWeb.shouldLoad(card.officeUrl, url)) return
+            if (!force && card.officeWeb != null && !OfficeWeb.shouldLoad(card.officeUrl, plainUrl)) return
             val w = card.officeWeb ?: createCardOfficeWeb(card) ?: return
-            card.officeUrl = url
+            card.officeUrl = plainUrl
             card.officeFailed = false
             card.officeFallback.visibility = View.GONE
             w.visibility = View.VISIBLE
-            w.loadUrl(url)
+            openCardOffice(card, w, plainUrl, legacyUrl)
         } catch (t: Throwable) {
             CrashCatcher.note(this, "방 카드 AI 오피스", t)
             showCardOfficeFallback(card, "AI 오피스를 열지 못했습니다 · ↻로 다시 시도해 주세요")
+        }
+    }
+
+    /**
+     * 카드 오피스 WebView 한 번 열기 (v5.0.10) — 방 주인 열쇠를 주소에 싣지 않는다.
+     *
+     * 1. 앱이 이미 가진 방 주인 열쇠를 `X-Mailbox-Key` 헤더로 `POST /api/auth/web-session`
+     *    에 보내 WebView용 세션을 받는다.
+     * 2. 그 세션을 `CookieManager.setCookie` 로 WebView 쿠키(`ag_owner_s`)에 직접 넣는다 —
+     *    `?k=` 303 리다이렉트의 Set-Cookie 에 기대지 않는다(리로드로 `k`가 떨어진 주소를
+     *    다시 열면 로그인 화면이 뜨던 문제).
+     * 3. 열쇠 없는 `/office?room=<id>&embed=1` 을 연다.
+     * 세션 API 가 없는 구형 서버거나 연결 실패면 예전 `?k=` 주소로 폴백한다.
+     */
+    private fun openCardOffice(card: RoomCard, w: WebView, plainUrl: String, legacyUrl: String) {
+        Bg.start("ws-office-session-${card.roomId}") {
+            val session = try {
+                OfficeClient.webSession(applicationContext)
+            } catch (t: Throwable) {
+                CrashCatcher.note(applicationContext, "오피스 WebView 세션", t)
+                null
+            }
+            runOnUiThread {
+                if (!viewsReady || card.officeWeb !== w) return@runOnUiThread
+                val cookie = session?.let { OfficeWeb.sessionCookie(it.token, it.maxAge) }
+                val cookieUrl = OfficeWeb.cookieUrl(Prefs.officeBase(this))
+                if (cookie != null && cookieUrl != null) {
+                    try {
+                        CookieManager.getInstance().setCookie(cookieUrl, cookie, ValueCallback { ok ->
+                            try {
+                                CookieManager.getInstance().flush()
+                            } catch (ignored: Throwable) {
+                                // flush 실패해도 WebView 쿠키 저장소에는 들어간다
+                            }
+                            runOnUiThread {
+                                if (!viewsReady || card.officeWeb !== w) return@runOnUiThread
+                                // 쿠키가 저장됐으면 열쇠 없는 주소, 아니면 구형 ?k= 주소로
+                                w.loadUrl(if (ok == true) plainUrl else legacyUrl)
+                            }
+                        })
+                        return@runOnUiThread
+                    } catch (t: Throwable) {
+                        CrashCatcher.note(this, "오피스 WebView 쿠키", t)
+                    }
+                }
+                w.loadUrl(legacyUrl)
+            }
         }
     }
 
@@ -3648,10 +3701,9 @@ class MainActivity : AppCompatActivity() {
             val w = card.officeWeb
             if (w != null && card.officeUrl.isNotEmpty()) {
                 if (forceReload) {
-                    card.officeFailed = false
-                    card.officeFallback.visibility = View.GONE
-                    w.visibility = View.VISIBLE
-                    w.reload()
+                    // 카드 ↻ — 쿠키를 새로 받아 열쇠 없는 주소를 다시 연다(v5.0.10).
+                    // 예전처럼 w.reload() 를 부르면 `k`가 떨어진 주소라 세션이 밀려났을 때 로그인 화면이 떴다.
+                    ensureCardOffice(card, force = true)
                 } else if (!card.officeFailed) {
                     w.evaluateJavascript("try{window.refresh&&window.refresh(true)}catch(e){}", null)
                 }
@@ -3684,9 +3736,9 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** 설정에서 주소·열쇠를 바꾼 뒤 — 카드마다 새 주소면 다시 열고, 틀리면 안내로 바꾼다. */
+    /** 설정에서 주소·열쇠를 바꾼 뒤 — 카드마다 새 주소·새 세션으로 다시 열고, 틀리면 안내로 바꾼다. */
     private fun reloadCardOfficeUrls() {
-        for (card in roomCards.values) ensureCardOffice(card)
+        for (card in roomCards.values) ensureCardOffice(card, force = true)
     }
 
     /** 한도 소진 보고가 있는 방 수 — 워크스페이스 홈 요약 줄에만 쓴다. */

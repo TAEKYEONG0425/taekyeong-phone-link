@@ -287,6 +287,18 @@ object Prefs {
     /** Only the room key is stored (48자 hex or `amk_…`), never the pasted link around it. */
     fun officeKey(c: Context): String = sp(c).getString("office_key", "") ?: ""
 
+    /**
+     * 앱 내장 WebView 세션 표식(v5.0.10) — 기기마다 한 번 만드는 무작위 16자.
+     * 서버가 `app-webview:<표식>` 세션을 하나만 남기도록 정리하는 데만 쓴다(비밀값 아니다).
+     */
+    fun officeWebClientId(c: Context): String {
+        val cur = sp(c).getString("office_web_client", "") ?: ""
+        if (cur.length >= 8) return cur
+        val fresh = OfficeWeb.newClientId()
+        sp(c).edit().putString("office_web_client", fresh).apply()
+        return fresh
+    }
+
     fun setOfficeKey(c: Context, v: String) =
         sp(c).edit().putString("office_key", OfficeKey.parse(v)).apply()
 

@@ -30,13 +30,39 @@ object OfficeWeb {
     const val COMMAND_LIMIT = 2_000
 
     /**
+     * 카드 WebView가 여는 **열쇠 없는** 주소 (v5.0.10)
+     * `https://<host>/office?room=<roomId>&embed=1`.
+     *
+     * 방 주인 열쇠(`k=`)를 주소에 싣지 않는다. 앱이 방 주인 열쇠 헤더로
+     * `POST /api/auth/web-session` 에서 받은 세션을 WebView 쿠키(`ag_owner_s`)에
+     * 직접 넣은 뒤 이 주소를 연다. 구형 서버에는 [embedUrl]로 폴백한다.
+     */
+    fun officeUrl(base: String, roomId: String): String? {
+        val b = httpsBase(base) ?: return null
+        val room = roomId.trim()
+        if (room.isEmpty() || room.any { it.isWhitespace() }) return null
+        return "$b/office?room=" + enc(room) + "&embed=1"
+    }
+
+    /**
      * 방 카드 WebView가 열 주소
      * `https://<host>/office?room=<roomId>&embed=1&k=<ownerKey>`.
      *
+     * v5.0.6~5.0.9가 쓰던 구형 서버 폴백 — 새 서버는 [officeUrl]과 쿠키를 쓴다(열쇠를 주소에 싣지 않는다).
      * 비서실 주소가 `https://`가 아니거나 호스트·방 코드·열쇠가 비면 null이다
      * (`http://`·`javascript:` 같은 주소로 WebView를 열지 않는다).
      */
     fun embedUrl(base: String, roomId: String, ownerKey: String): String? {
+        val b = httpsBase(base) ?: return null
+        val room = roomId.trim()
+        if (room.isEmpty() || room.any { it.isWhitespace() }) return null
+        val key = ownerKey.trim()
+        if (key.isEmpty() || key.any { it.isWhitespace() }) return null
+        return "$b/office?room=" + enc(room) + "&embed=1&k=" + enc(key)
+    }
+
+    /** `https://` 비서실 주소의 기본형(끝 슬래시 정리, 호스트 확인). 아니면 null. */
+    private fun httpsBase(base: String): String? {
         val b = base.trim().trimEnd('/')
         if (!b.startsWith("https://")) return null
         val authority = b.removePrefix("https://")
@@ -44,12 +70,68 @@ object OfficeWeb {
             .substringBefore('?')
             .substringBefore('#')
         if (authority.isEmpty() || authority.startsWith(":") || authority.any { it.isWhitespace() }) return null
-        val room = roomId.trim()
-        if (room.isEmpty() || room.any { it.isWhitespace() }) return null
-        val key = ownerKey.trim()
-        if (key.isEmpty() || key.any { it.isWhitespace() }) return null
-        return "$b/office?room=" + enc(room) + "&embed=1&k=" + enc(key)
+        return b
     }
+
+    /**
+     * 앱 내장 WebView용 세션을 받는 주소 (v5.0.10)
+     * `https://<host>/api/auth/web-session` — 방 주인 열쇠는 `X-Mailbox-Key` 헤더로 보낸다.
+     */
+    fun sessionUrl(base: String): String? {
+        val b = httpsBase(base) ?: return null
+        return "$b/api/auth/web-session"
+    }
+
+    /** `{"client": "…"}` — 서버가 같은 기기의 옛 세션을 정리하는 데만 쓰는 표식. */
+    fun sessionBody(client: String): String {
+        val clean = client.trim().filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(32)
+        return JSONObject().put("client", clean.ifEmpty { "android" }).toString()
+    }
+
+    /** WebView 쿠키에 넣을 앱 세션 하나 — [token]은 서버가 준 세션 값, [maxAge]는 초. */
+    class WebSession(val token: String, val maxAge: Int)
+
+    /** 쿠키에 넣어도 되는 세션 값인지 — 영숫자·`_`·`-`만, 20~120자. */
+    fun validToken(token: String): Boolean = Regex("^[A-Za-z0-9_-]{20,120}$").matches(token.trim())
+
+    /**
+     * `POST /api/auth/web-session` 응답 해석. 2xx이고 세션 값이 올바를 때만 돌려준다 —
+     * 아니면 null(부르는 쪽이 `?k=` 주소로 폴백).
+     */
+    fun sessionOutcome(code: Int, body: String): WebSession? {
+        if (code !in 200..299) return null
+        val json = try {
+            JSONObject(body)
+        } catch (e: Exception) {
+            return null
+        }
+        if (json.has("ok") && !json.optBoolean("ok", false)) return null
+        val token = json.optString("token", "").trim()
+        if (!validToken(token)) return null
+        val maxAge = json.optInt("maxAge", DEFAULT_SESSION_MAX_AGE)
+        return WebSession(token, maxAge.coerceIn(60, MAX_SESSION_MAX_AGE))
+    }
+
+    /**
+     * WebView 쿠키에 넣을 Set-Cookie 값. 서버의 `ag_owner_s` 쿠키와 같은 속성
+     * (`Path=/; HttpOnly; Secure; SameSite=Lax`)이다 — 세션 값이 이상하면 null.
+     */
+    fun sessionCookie(token: String, maxAge: Int): String? {
+        val t = token.trim()
+        if (!validToken(t)) return null
+        val age = maxAge.coerceIn(60, MAX_SESSION_MAX_AGE)
+        return "ag_owner_s=$t; Path=/; Max-Age=$age; HttpOnly; Secure; SameSite=Lax"
+    }
+
+    /** `CookieManager.setCookie`에 넘길 주소 — origin + `/`. */
+    fun cookieUrl(base: String): String? = originOf(base)?.let { it + "/" }
+
+    /** 기기마다 한 번 만드는 WebView 세션 표식(무작위 16자). */
+    fun newClientId(): String =
+        java.util.UUID.randomUUID().toString().replace("-", "").take(16)
+
+    const val DEFAULT_SESSION_MAX_AGE = 30 * 86400
+    const val MAX_SESSION_MAX_AGE = 90 * 86400
 
     /**
      * `POST /api/rooms/<id>/office/command` 주소. 비서실 주소가 https가 아니거나
