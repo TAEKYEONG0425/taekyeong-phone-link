@@ -419,4 +419,146 @@ class BudgetFilterTest {
         assertTrue("com.samsung.android.messaging" in BudgetFilter.IGNORED_PACKAGES)
         assertTrue("com.google.android.apps.messaging" in BudgetFilter.IGNORED_PACKAGES)
     }
+
+    // ---- v5.0.9: NH콕뱅크 입출금 알림 · 국내 주요 은행 확장 · 거래 동반 잔액 통과 ----
+
+    @Test
+    fun `NH콕뱅크 입출금 알림은 감지한다`() {
+        assertTrue(
+            BudgetFilter.shouldCapture(
+                "nh.smart.nhcok",
+                "입출금 알림",
+                "농협 입금225,000원 12/22 13:47 302-****-8399-91 대구세명학교 잔...",
+            ),
+        )
+        assertTrue(
+            BudgetFilter.shouldCapture(
+                "nh.smart.nhcok",
+                "입출금 알림",
+                "농협 입금225,000원 12/22 13:47 302-****-8399-91 대구세명학교 잔액 1,234,567원",
+            ),
+        )
+        assertEquals("NH콕뱅크", BudgetFilter.appLabel("nh.smart.nhcok"))
+    }
+
+    @Test
+    fun `NH 앱은 패키지명에 bank 가 없어도 은행 앱으로 잡는다`() {
+        assertTrue(BudgetFilter.isPaymentApp("nh.smart.nhcok"))
+        assertTrue(BudgetFilter.isPaymentApp("nh.smart.allonebank"))
+        assertTrue(BudgetFilter.isPaymentApp("nh.smart.nhallonebank"))
+        assertTrue(BudgetFilter.isPaymentApp("nh.smart.banking"))
+        assertTrue(BudgetFilter.isPaymentApp("com.nonghyup.nhmall"))
+        assertEquals("NH올원뱅크", BudgetFilter.appLabel("nh.smart.nhallonebank"))
+        assertEquals("NH스마트뱅킹", BudgetFilter.appLabel("nh.smart.banking"))
+        // 엉뚱한 앱은 여전히 금융 앱이 아니다
+        assertFalse(BudgetFilter.isPaymentApp("com.example.nh.smart.calculator"))
+        assertFalse(BudgetFilter.isPaymentApp("com.baemin.order"))
+    }
+
+    @Test
+    fun `국내 주요 은행 앱 알림을 은행별로 감지한다`() {
+        val cases = listOf(
+            Triple("com.kbstar.kbbank", "KB국민은행", "입금 100,000원 홍길동 잔액 1,234,567원"),
+            Triple("com.kbstar.starbanking", "KB국민은행", "출금 50,000원 김철수 잔액 900,000원"),
+            Triple("com.shinhan.sbanking", "신한은행", "신한은행 입금 300,000원 박영희 잔액 1,000,000원"),
+            Triple("com.shinhan.global.sol", "SOL", "SOL페이 결제 12,000원"),
+            Triple("com.wooribank.smart.npib", "우리은행", "출금 30,000원 이몽룡 잔액 500,000원"),
+            Triple("com.wooribank.smart.mw", "우리은행", "우리은행 입금 20,000원 성춘향 잔액 500,000원"),
+            Triple("com.hanabank.ebk.channel.android.hananbank", "하나은행", "하나은행 입금 50,000원 홍길동 잔액 1,000,000원"),
+            Triple("com.kebhana.hanapush", "하나은행", "하나은행 출금 10,000원 홍길동 잔액 100,000원"),
+            Triple("com.ibk.android.omni", "기업은행", "IBK기업은행 입금 70,000원 회사명 잔액 2,000,000원"),
+            Triple("com.ibk.neobanking", "IBK기업은행", "IBK기업은행 출금 40,000원 홍길동 잔액 1,000,000원"),
+            Triple("com.kakaobank.channel", "카카오뱅크", "입금 30,000원 이영희 잔액 800,000원"),
+            Triple("com.kbankwith.smartbank", "케이뱅크", "출금 20,000원 홍길동 잔액 300,000원"),
+            Triple("com.kbank.app", "케이뱅크", "케이뱅크 입금 10,000원 홍길동 잔액 100,000원"),
+            Triple("viva.republica.toss", "토스뱅크", "토스뱅크 입금 15,000원 홍길동 잔액 200,000원"),
+            Triple("com.dgb.dgbank", "iM뱅크", "iM뱅크 입금 25,000원 홍길동 잔액 750,000원"),
+            Triple("com.bsnb.bsb", "BNK부산은행", "BNK부산은행 입금 50,000원 홍길동 잔액 1,000,000원"),
+            Triple("com.knbank.knbank", "BNK경남은행", "BNK경남은행 출금 20,000원 홍길동 잔액 500,000원"),
+            Triple("com.knb.psb", "BNK경남은행", "경남은행 입금 30,000원 홍길동 잔액 500,000원"),
+            Triple("com.kjbank.kjb", "광주은행", "광주은행 입금 40,000원 홍길동 잔액 400,000원"),
+            Triple("com.kwangjubank.smart", "광주은행", "광주은행 출금 10,000원 홍길동 잔액 400,000원"),
+            Triple("com.jbbank.jbbank", "전북은행", "전북은행 입금 5,000원 홍길동 잔액 50,000원"),
+            Triple("kr.co.jbbank.smart", "전북은행", "전북은행 출금 5,000원 홍길동 잔액 50,000원"),
+            Triple("com.jejubank.smart", "제주은행", "제주은행 입금 9,000원 홍길동 잔액 90,000원"),
+            Triple("com.suhyup.sbank", "Sh수협은행", "Sh수협은행 입금 60,000원 홍길동 잔액 600,000원"),
+            Triple("com.suhyup.pes", "Sh수협은행", "수협은행 출금 20,000원 홍길동 잔액 600,000원"),
+            Triple("com.kfcc.mg", "새마을금고", "MG새마을금고 입금 50,000원 홍길동 잔액 500,000원"),
+            Triple("kr.co.kfcc.mobilebank", "새마을금고", "새마을금고 출금 10,000원 홍길동 잔액 500,000원"),
+            Triple("kr.co.cu.onbank", "신협", "신협 입금 20,000원 홍길동 잔액 200,000원"),
+            Triple("com.shinhyup.smart", "신협", "신협 출금 10,000원 홍길동 잔액 200,000원"),
+            Triple("com.epost.psf.smartpostbank", "우체국예금", "우체국 입금 50,000원 홍길동 잔액 500,000원"),
+            Triple("com.sc.mobanking", "SC제일은행", "SC제일은행 입금 80,000원 홍길동 잔액 800,000원"),
+            Triple("com.standardchartered.smart", "SC제일은행", "SC제일은행 출금 20,000원 홍길동 잔액 800,000원"),
+            Triple("com.citibank.mobile", "씨티은행", "씨티은행 입금 50,000원 홍길동 잔액 500,000원"),
+            Triple("com.kdb.smart", "KDB산업은행", "KDB산업은행 입금 100,000원 회사명 잔액 1,000,000원"),
+        )
+        for ((pkg, title, text) in cases) {
+            assertTrue("$pkg $text", BudgetFilter.shouldCapture(pkg, title, text))
+            assertTrue("$pkg isPaymentApp", BudgetFilter.isPaymentApp(pkg))
+        }
+        assertEquals("KB국민은행", BudgetFilter.appLabel("com.kbstar.starbanking"))
+        assertEquals("iM뱅크", BudgetFilter.appLabel("com.dgb.dgbank"))
+        assertEquals("광주은행", BudgetFilter.appLabel("com.kwangjubank.smart"))
+        assertEquals("제주은행", BudgetFilter.appLabel("com.jejubank.smart"))
+        assertEquals("KDB산업은행", BudgetFilter.appLabel("com.kdb.smart"))
+    }
+
+    @Test
+    fun `단순 잔액 조회는 버리고 거래에 딸린 잔액은 통과시킨다`() {
+        assertFalse(BudgetFilter.shouldCapture("com.kbstar.kbbank", "KB국민은행", "현재 잔액 500,000원"))
+        assertFalse(BudgetFilter.shouldCapture("nh.smart.nhcok", "입출금 알림", "잔액 1,234,567원"))
+        assertFalse(
+            BudgetFilter.shouldCapture("com.kbstar.kbbank", "KB국민은행", "잔액 부족으로 출금 50,000원 실패"),
+        )
+        assertTrue(
+            BudgetFilter.shouldCapture(
+                "com.kbstar.kbbank",
+                "KB국민은행",
+                "KB국민은행 입금 50,000원 홍길동 잔액 1,000,000원",
+            ),
+        )
+        // 공식 알림톡도 거래 낱말이 있으면 잔액과 함께 통과한다
+        assertTrue(
+            BudgetFilter.shouldCapture(
+                "com.kakao.talk",
+                "KB국민은행",
+                "입금 100,000원 홍길동 잔액 1,000,000원",
+            ),
+        )
+        // 개인 카톡은 잔액·입금 낱말이 있어도 차단
+        assertFalse(
+            BudgetFilter.shouldCapture("com.kakao.talk", "김규리", "농협 입금 50,000원 잔액 1,000,000원"),
+        )
+    }
+
+    @Test
+    fun `KB·NH 같은 은행 줄임말이 들어간 금융 SMS 도 잔액과 함께 감지한다`() {
+        assertTrue(
+            BudgetFilter.shouldCapture(
+                "com.samsung.android.messaging",
+                "KB국민",
+                "[Web발신] KB국민은행 입금 100,000원 홍길동 잔액 1,234,567원",
+            ),
+        )
+        assertTrue(
+            BudgetFilter.shouldCapture(
+                "com.google.android.apps.messaging",
+                "NH농협",
+                "[Web발신] NH농협 입금225,000원 12/22 13:47 대구세명학교 잔액 1,234,567원",
+            ),
+        )
+        assertTrue(
+            BudgetFilter.shouldCapture(
+                "com.samsung.android.messaging",
+                "카뱅",
+                "[Web발신] 카뱅 입금 30,000원 홍길동 잔액 800,000원",
+            ),
+        )
+        // 영문 낱말 속 kb 는 은행 이름이 아니다
+        assertFalse(BudgetFilter.hasCardName("bookbag 12,000원 결제"))
+        assertTrue(BudgetFilter.hasCardName("KB국민은행 입금"))
+        assertTrue(BudgetFilter.hasCardName("NH농협 입금"))
+        assertTrue(BudgetFilter.hasCardName("토뱅 입금"))
+    }
 }
