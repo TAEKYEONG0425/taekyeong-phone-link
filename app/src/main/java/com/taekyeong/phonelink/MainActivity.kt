@@ -19,10 +19,13 @@ import android.speech.tts.TextToSpeech
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
+import android.view.Gravity
+import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.BaseInputConnection
 import android.webkit.CookieManager
 import android.webkit.HttpAuthHandler
 import android.webkit.JavascriptInterface
@@ -41,6 +44,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.PopupWindow
 import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.Switch
@@ -423,6 +427,21 @@ class MainActivity : AppCompatActivity() {
     /** 지금 보내는 중인 방들 — 방별로 따로 센다. */
     private val sending = HashSet<String>()
 
+    // ---- @이름 자동완성 (v5.0.8) — 방 상세·방 카드 입력창이 함께 쓰는 팝업 하나
+    private var mentionPopup: PopupWindow? = null
+    private var mentionPopupScroll: ScrollView? = null
+    private var mentionPopupRows: LinearLayout? = null
+    private var mentionAnchor: EditText? = null
+    private var mentionRoomId: String = ""
+    private var mentionStart: Int = 0
+    private var mentionEnd: Int = 0
+    private var mentionQueryKey: String = ""
+    private var mentionItems: List<MentionCandidate> = emptyList()
+    private var mentionIndex: Int = 0
+    private var mentionPicking: Boolean = false
+    private val mentionPeopleLoading = HashSet<String>()
+    private val mentionPeopleTriedAt = HashMap<String, Long>()
+
     private var roomListBusy = false
     private var lastRoomListAt = 0L
     private var lastRoomMessagesAt = 0L
@@ -759,6 +778,7 @@ class MainActivity : AppCompatActivity() {
     /** 셋 중 하나만 보이게 하고, 아래 탭과 헤더 제목을 그 상태에 맞춘다. */
     private fun selectTab(t: Tab) {
         if (!viewsReady) return
+        dismissMention()
         tab = t
         try {
             webHost.visibility = if (t == Tab.HOMEHUB) View.VISIBLE else View.GONE
@@ -2460,8 +2480,9 @@ class MainActivity : AppCompatActivity() {
         // 입력창을 누르면 키보드가 올라온다 — 그 순간 이미 맨 아래로 붙여 두면
         // 창이 줄어들 때 최근 글이 가려지지 않는다.
         etDetailDraft.setOnFocusChangeListener { _, hasFocus ->
-            if (hasFocus) pinDetailToBottom()
+            if (hasFocus) pinDetailToBottom() else dismissMention(etDetailDraft)
         }
+        bindMentionKeys(etDetailDraft)
         // 상세 입력창도 목록 카드와 **같은** 방별 초안 자리를 쓴다 — 어디서 쓰든
         // 그 방의 글이고, 나가도 초안이 남는다.
         etDetailDraft.addTextChangedListener(object : TextWatcher {
@@ -2472,6 +2493,7 @@ class MainActivity : AppCompatActivity() {
                 drafts.put(id, s?.toString().orEmpty())
                 ticker.removeCallbacks(saveDraftsSoon)
                 ticker.postDelayed(saveDraftsSoon, 400L)
+                updateMention(etDetailDraft, id)
             }
         })
         // 너비가 바뀌면(폴드 펼침·회전·태블릿) 열을 다시 나눈다. 카드 뷰는 그대로
@@ -2938,6 +2960,7 @@ class MainActivity : AppCompatActivity() {
                 drafts.put(card.roomId, s?.toString().orEmpty())
                 ticker.removeCallbacks(saveDraftsSoon)
                 ticker.postDelayed(saveDraftsSoon, 400L)
+                updateMention(card.etRoomDraft, card.roomId)
             }
         })
         // 목록 카드의 입력창을 누르면 키보드가 올라온다 (v4.4.10). 바깥
@@ -2949,8 +2972,11 @@ class MainActivity : AppCompatActivity() {
                     android.graphics.Rect(0, 0, v.width, v.height + dp(10)),
                     true
                 )
+            } else {
+                dismissMention(card.etRoomDraft)
             }
         }
+        bindMentionKeys(card.etRoomDraft)
         card.btnRoomSend.setOnClickListener { sendRoom(card) }
         renderCachedMessages(card)
     }
@@ -3272,6 +3298,7 @@ class MainActivity : AppCompatActivity() {
             val focusedId = roomCards.entries.firstOrNull { it.value.etRoomDraft.hasFocus() }?.key
             val selection = focusedId?.let { roomCards[it]?.etRoomDraft?.selectionStart ?: 0 } ?: 0
 
+            dismissMention()
             workspaceColumns.removeAllViews()
             val gap = dp(10)
             for (chunk in WorkspaceLayout.distribute(ids, columns)) {
@@ -3890,6 +3917,7 @@ class MainActivity : AppCompatActivity() {
         val id = roomId.trim()
         if (id.isEmpty()) return
         try {
+            dismissMention()
             activeRoomId = id
             workspaceList.visibility = View.GONE
             roomDetail.visibility = View.VISIBLE
@@ -3917,6 +3945,7 @@ class MainActivity : AppCompatActivity() {
             detailImeUp = false
             applyDetailChrome()
             refreshDetail(force = true)
+            ensureMentionPeople(id)
             pinDetailToBottom()
             renderSidebar()
         } catch (t: Throwable) {
@@ -3928,6 +3957,7 @@ class MainActivity : AppCompatActivity() {
     /** `← 방 목록`·Android 뒤로가기 — 대화방을 닫고 목록으로 돌아간다. */
     private fun closeRoom() {
         val id = activeRoomId ?: return
+        dismissMention()
         activeRoomId = null
         try {
             roomDetail.visibility = View.GONE
@@ -4347,6 +4377,323 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // ------------------------------------------------------ @이름 자동완성 (v5.0.8)
+
+    /**
+     * 입력창의 글·커서가 바뀔 때마다 `@질의`를 본다. 문장 첫머리·공백 뒤의 `@`면
+     * 이 방 참가자와 `전체·피클·all·모두·태경` 후보를 팝업으로 띄우고, 치는 대로
+     * 거른다. `@`를 지우거나 질의 뒤에 공백·줄바꿈이 오면 팝업을 닫는다.
+     */
+    private fun updateMention(edit: EditText, roomId: String) {
+        if (mentionPicking) return
+        try {
+            if (!edit.hasFocus()) {
+                dismissMention(edit)
+                return
+            }
+            val text = edit.text?.toString().orEmpty()
+            val selStart = edit.selectionStart.coerceAtLeast(0)
+            val selEnd = edit.selectionEnd.coerceAtLeast(0)
+            if (selStart != selEnd) {
+                dismissMention(edit)
+                return
+            }
+            val q = MentionAutocomplete.detect(text, selStart)
+            if (q == null) {
+                dismissMention(edit)
+                return
+            }
+            val rest = MentionAutocomplete.restOf(text, q.start, q.end)
+            val participants = MentionAutocomplete.participantNames(cachedPeople(roomId))
+            val items = MentionAutocomplete.candidates(q.query, participants, rest)
+            if (items.isEmpty()) {
+                dismissMention(edit)
+                return
+            }
+            val key = q.query.lowercase()
+            val same = mentionAnchor === edit && mentionQueryKey == key && mentionPopup?.isShowing == true
+            mentionAnchor = edit
+            mentionRoomId = roomId
+            mentionStart = q.start
+            mentionEnd = q.end
+            mentionQueryKey = key
+            mentionItems = items
+            mentionIndex = if (same) mentionIndex.coerceIn(0, items.size - 1) else 0
+            renderMentionPopup(edit)
+            ensureMentionPeople(roomId)
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "멘션 자동완성", t)
+        }
+    }
+
+    /**
+     * 방 참가자를 저장값으로 먼저 쓰고, 오래됐거나 비었으면 뒤에서 한 번 새로
+     * 읽는다(`GET /api/rooms/{id}`). 읽고 나면 열려 있는 팝업 후보를 곧바로 고친다.
+     */
+    private fun ensureMentionPeople(roomId: String) {
+        val id = roomId.trim()
+        if (id.isEmpty() || mentionPeopleLoading.contains(id)) return
+        val now = System.currentTimeMillis()
+        val cached = cachedPeople(id)
+        val fresh = now - (lastPeopleAt[id] ?: 0L) <= PEOPLE_GAP_MS
+        if (cached.isNotEmpty() && fresh) return
+        if (now - (mentionPeopleTriedAt[id] ?: 0L) <= PEOPLE_GAP_MS) return
+        mentionPeopleLoading.add(id)
+        mentionPeopleTriedAt[id] = now
+        Bg.start("ws-mention-people-$id") {
+            val r = try {
+                OfficeClient.roomPeople(applicationContext, id, ignoreGate = cached.isEmpty())
+            } catch (t: Throwable) {
+                CrashCatcher.note(applicationContext, "멘션 참가자 읽기: $id", t)
+                null
+            }
+            runOnUiThread {
+                mentionPeopleLoading.remove(id)
+                if (r == null || !r.ok) return@runOnUiThread
+                lastPeopleAt[id] = System.currentTimeMillis()
+                try {
+                    Prefs.setRoomPeople(this, id, RoomPeopleJson.encode(r.people))
+                } catch (t: Throwable) {
+                    CrashCatcher.note(this, "멘션 참가자 저장", t)
+                }
+                val anchor = mentionAnchor ?: return@runOnUiThread
+                if (mentionRoomId != id || mentionPopup?.isShowing != true) return@runOnUiThread
+                updateMention(anchor, id)
+            }
+        }
+    }
+
+    /** 팝업 하나를 처음 만들 때만 — 비포커스·바깥 터치 닫힘으로 입력칸과 키보드를 지킨다. */
+    private fun ensureMentionPopup(): PopupWindow {
+        mentionPopup?.let { return it }
+        val rowBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+        }
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            addView(rowBox)
+        }
+        val popup = PopupWindow(this).apply {
+            contentView = scroll
+            isFocusable = false
+            isTouchable = true
+            isOutsideTouchable = true
+            inputMethodMode = PopupWindow.INPUT_METHOD_NOT_NEEDED
+            elevation = dp(10).toFloat()
+            setBackgroundDrawable(rounded(0xFFFFFFFF.toInt(), 12).apply {
+                setStroke(dp(1), 0xFFE2E8F0.toInt())
+            })
+        }
+        popup.setOnDismissListener {
+            if (mentionAnchor != null && mentionPopup?.isShowing != true) clearMentionState()
+        }
+        mentionPopupScroll = scroll
+        mentionPopupRows = rowBox
+        mentionPopup = popup
+        return popup
+    }
+
+    private fun mentionPopupWidth(anchor: EditText): Int {
+        val screen = resources.displayMetrics.widthPixels
+        val avail = (screen - dp(16)).coerceAtLeast(dp(120))
+        val anchorW = if (anchor.width > 0) anchor.width else avail
+        return minOf(maxOf(anchorW, dp(180)), dp(320), avail)
+    }
+
+    /** 후보 목록을 다시 그리고, 입력칸 위(자리가 없으면 아래)에 붙인다. */
+    private fun renderMentionPopup(anchor: EditText) {
+        val items = mentionItems
+        if (items.isEmpty()) {
+            dismissMention(anchor)
+            return
+        }
+        val popup = ensureMentionPopup()
+        val width = mentionPopupWidth(anchor)
+        val rowHeight = dp(42)
+        val padV = dp(8)
+        val maxHeight = dp(252)
+        val height = (items.size * rowHeight + padV).coerceIn(rowHeight + padV, maxHeight)
+        val selected = fillMentionRows(items, mentionIndex)
+        popup.width = width
+        popup.height = height
+        val loc = IntArray(2)
+        anchor.getLocationOnScreen(loc)
+        val gap = dp(6)
+        val above = loc[1] >= height + gap + dp(8)
+        val yoff = if (above) -height - gap else dp(4)
+        if (popup.isShowing) {
+            popup.update(anchor, 0, yoff, width, height)
+        } else {
+            popup.showAsDropDown(anchor, 0, yoff)
+        }
+        mentionPopupScroll?.post {
+            val sv = mentionPopupScroll ?: return@post
+            val v = selected ?: return@post
+            if (v.top < sv.scrollY) sv.smoothScrollTo(0, v.top)
+            else if (v.bottom > sv.scrollY + sv.height) sv.smoothScrollTo(0, v.bottom - sv.height)
+        }
+    }
+
+    /** 후보 줄들을 채우고 고른 줄의 뷰를 돌려준다(목록 스크롤용). */
+    private fun fillMentionRows(items: List<MentionCandidate>, index: Int): View? {
+        val box = mentionPopupRows ?: return null
+        box.removeAllViews()
+        var selected: View? = null
+        for ((i, item) in items.withIndex()) {
+            val row = mentionRow(item, i == index)
+            box.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(42)))
+            if (i == index) selected = row
+        }
+        return selected
+    }
+
+    /** 후보 한 줄 — `@` · 이름 · (군집이면) 설명. 누르면 넣고 팝업을 닫는다. */
+    private fun mentionRow(item: MentionCandidate, selected: Boolean): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), 0, dp(10), 0)
+            background = if (selected) rounded(0xFFE0ECFF.toInt(), 8) else null
+            isFocusable = false
+            isClickable = true
+        }
+        row.addView(TextView(this).apply {
+            text = "@"
+            textSize = 12f
+            setTextColor(if (item.group) 0xFF2563EB.toInt() else 0xFF94A3B8.toInt())
+            setPadding(0, 0, dp(6), 0)
+        }, LinearLayout.LayoutParams(dp(18), ViewGroup.LayoutParams.WRAP_CONTENT))
+        row.addView(TextView(this).apply {
+            text = item.shown
+            textSize = 13.5f
+            setTypeface(
+                null,
+                if (selected) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL
+            )
+            setTextColor(0xFF0F172A.toInt())
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        if (item.note.isNotEmpty()) {
+            row.addView(TextView(this).apply {
+                text = item.note
+                textSize = 10.5f
+                setTextColor(0xFF64748B.toInt())
+                maxLines = 1
+                setPadding(dp(8), 0, 0, 0)
+            })
+        }
+        row.setOnClickListener { pickMention(item.handle) }
+        return row
+    }
+
+    /**
+     * 후보를 고른다 — `@질의` 자리만 `@<이름> `로 바꾼다(뒤에 공백이 이미 있으면
+     * 겹치지 않게 그 공백을 쓴다). IME 조합 구간을 먼저 풀고 필요한 자리만 바꿔
+     * 키보드와 포커스가 그대로 남으며, 커서는 공백 바로 뒤에 둔다.
+     */
+    private fun pickMention(handle: String) {
+        val edit = mentionAnchor ?: return
+        val editable = edit.text ?: return
+        val oldLen = editable.length
+        val start = mentionStart.coerceIn(0, oldLen)
+        val end = mentionEnd.coerceIn(start, oldLen)
+        val (from, to, ins) = MentionAutocomplete.replacement(editable.toString(), start, end, handle)
+        val safeFrom = from.coerceIn(0, oldLen)
+        val safeTo = to.coerceIn(safeFrom, oldLen)
+        mentionPicking = true
+        try {
+            try {
+                BaseInputConnection.removeComposingSpans(editable)
+            } catch (ignored: Throwable) {
+                // composing spans may already be gone
+            }
+            editable.replace(safeFrom, safeTo, ins)
+        } finally {
+            mentionPicking = false
+        }
+        val cursor = (safeFrom + ins.length).coerceIn(0, editable.length)
+        try {
+            edit.setSelection(cursor)
+        } catch (ignored: Throwable) {
+            // selection can fail if the view is detached mid-edit
+        }
+        dismissMention(edit)
+        if (!edit.hasFocus()) edit.requestFocus()
+    }
+
+    /** 하드웨어 키보드 — ↑↓로 고르고 Tab·Enter로 넣고 Escape로 닫는다. */
+    private fun bindMentionKeys(edit: EditText) {
+        edit.setOnKeyListener { _, keyCode, event ->
+            if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
+            if (mentionAnchor !== edit || mentionPopup?.isShowing != true || mentionItems.isEmpty()) {
+                return@setOnKeyListener false
+            }
+            val editable = edit.text
+            if (editable != null && isComposing(editable)) return@setOnKeyListener false
+            when (keyCode) {
+                KeyEvent.KEYCODE_DPAD_DOWN -> {
+                    mentionIndex = (mentionIndex + 1) % mentionItems.size
+                    renderMentionPopup(edit)
+                    true
+                }
+                KeyEvent.KEYCODE_DPAD_UP -> {
+                    mentionIndex = (mentionIndex - 1 + mentionItems.size) % mentionItems.size
+                    renderMentionPopup(edit)
+                    true
+                }
+                KeyEvent.KEYCODE_TAB -> {
+                    pickMention(mentionItems[mentionIndex.coerceIn(0, mentionItems.size - 1)].handle)
+                    true
+                }
+                KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                    if (event.isShiftPressed) {
+                        false
+                    } else {
+                        pickMention(mentionItems[mentionIndex.coerceIn(0, mentionItems.size - 1)].handle)
+                        true
+                    }
+                }
+                KeyEvent.KEYCODE_ESCAPE -> {
+                    dismissMention(edit)
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    /** 지금 한글을 조합하는 중인가 — 조합 중에는 Enter·화살표를 가로채지 않는다. */
+    private fun isComposing(editable: Editable): Boolean = try {
+        val start = BaseInputConnection.getComposingSpanStart(editable)
+        val end = BaseInputConnection.getComposingSpanEnd(editable)
+        start >= 0 && end > start
+    } catch (t: Throwable) {
+        false
+    }
+
+    private fun clearMentionState() {
+        mentionAnchor = null
+        mentionRoomId = ""
+        mentionStart = 0
+        mentionEnd = 0
+        mentionQueryKey = ""
+        mentionItems = emptyList()
+        mentionIndex = 0
+    }
+
+    /** 팝업을 닫는다. [anchor]를 주면 그 입력창이 지금 팝업의 주인일 때만 닫는다. */
+    private fun dismissMention(anchor: EditText? = null) {
+        if (anchor != null && mentionAnchor !== anchor) return
+        try {
+            if (mentionPopup?.isShowing == true) mentionPopup?.dismiss()
+        } catch (ignored: Throwable) {
+            // already gone
+        }
+        clearMentionState()
+    }
+
     /** 카드의 담당 업무 한 줄을 적는다(방별로 따로 저장). 대화방 제목줄도 같은 자리다. */
     private fun editRoomTask(roomId: String, label: String) {
         try {
@@ -4719,6 +5066,7 @@ class MainActivity : AppCompatActivity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         try {
+            dismissMention()
             applyColumns()
             applySidebarVisibility()
             onConfigurationChangedGems()
@@ -4731,6 +5079,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        dismissMention()
         ticker.removeCallbacks(tick)
         // 답하지 않은 웹 요청은 화면과 함께 닫는다 — 남겨 두면 웹이 그대로 멈춘다.
         pendingWebAudio?.let { denyWebPermission(it) }
