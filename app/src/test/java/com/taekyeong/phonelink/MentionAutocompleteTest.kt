@@ -44,9 +44,9 @@ class MentionAutocompleteTest {
         assertEquals(1, first?.end)
         assertEquals("", first?.query)
 
-        assertEquals(4, MentionAutocomplete.detect("안녕 @", 5)?.start)
-        assertEquals(4, MentionAutocomplete.detect("안녕 @태", 6)?.start)
-        assertEquals("태", MentionAutocomplete.detect("안녕 @태", 6)?.query)
+        assertEquals(3, MentionAutocomplete.detect("안녕 @", 4)?.start)
+        assertEquals(3, MentionAutocomplete.detect("안녕 @태", 5)?.start)
+        assertEquals("태", MentionAutocomplete.detect("안녕 @태", 5)?.query)
         assertEquals(1, MentionAutocomplete.detect("(@", 2)?.start)
         assertEquals(2, MentionAutocomplete.detect("앞\n@", 3)?.start)
 
@@ -195,7 +195,7 @@ class MentionAutocompleteTest {
 
     @Test
     fun `줄바꿈·문장 끝·빈 글에서도 같은 규칙`() {
-        assertEquals("@모두\n다음", MentionAutocomplete.insert("@모\n다음", 0, 2, "모두").text)
+        assertEquals("@모두 \n다음", MentionAutocomplete.insert("@모\n다음", 0, 2, "모두").text)
         assertEquals("@금콩 ", MentionAutocomplete.insert("", 0, 0, "금콩").text)
         assertEquals("안녕 @태경 ", MentionAutocomplete.insert("안녕 @태", 3, 6, "태경").text)
     }
