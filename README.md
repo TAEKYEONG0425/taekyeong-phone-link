@@ -45,6 +45,16 @@ AI는 **Gemini API 직결**(`generativelanguage.googleapis.com`)로 동작하며
 - 시스템 프롬프트: `app/src/main/assets/ai_guide.txt`
 - **GEMS 검색 이력 (v4.8.1)**: `searchers.closing_scan`(종가 검색 **전체** 결과·검색기별 중복·제외 사유·최종 압축 후보) · `search_history.session`(장중 누적 포착·최초/최근 시각·가격·6호 뉴스·AI 판단 이력) · `system.system.live_scan`(지금 장중 포착, `ttl`·`authority`) · `system.system.funnel`(전체 포착 ↔ 유료 AI 분석 대상)을 화면에 붙였다. 큰 목록은 `zlib+base64` 를 앱에서 풀고 `bytes` 길이를 검증하며, 검색기·중복 수·종목·날짜로 조회한다. 날짜별 이력은 오라클 `GET /api/gems/scan-days`·`scan-log/{day}` 를 먼저, PC 사설 `GET /api/v1/swing/scan-log/{day}/{group}` 을 다음으로 부른다. 이력 화면에는 주문·취소·검토 제출 버튼이 없다
 
+## v5.0.9 변경 (versionCode 61) — NH콕뱅크 `입출금 알림` · 국내 주요 은행 전체 수집 · 거래 동반 `잔액` 통과
+
+사용자가 보낸 실제 NH콕뱅크 캡처(`입출금 알림` / `농협 입금225,000원 12/22 13:47 302-****-8399-91 대구세명학교 잔...`)가 수집되지 않던 문제를 고치고, 국내 주요 은행 전체로 알림 수집을 넓힌 빌드입니다. `applicationId("com.taekyeong.phonelink")`와 고정 서명(`KEYSTORE_*`, `CN=Linkong`) 설정은 그대로라 기존 앱 위에 덮어쓰기 설치됩니다.
+
+- **은행 앱 목록 확장 (`KNOWN_APPS`·`KNOWN_PACKAGE_PREFIXES`·`isPaymentApp`)**: NH콕뱅크(`nh.smart.nhcok`)·NH올원뱅크(`nh.smart.allonebank`·`nh.smart.nhallonebank`)·NH스마트뱅킹(`nh.smart.banking`)처럼 패키지명에 `bank`/`card`/`pay`/`toss`가 없는 앱을 등록하고, `nh.smart.*`·`com.nonghyup.*` 접두사도 받습니다. KB국민(`com.kbstar.starbanking`·`kbbanksmart` 등)·신한(`com.shinhan.global.sol`·`o2o`)·우리(`com.wooribank.smart.mw`)·하나(`com.kebhana.hanapush`)·IBK(`com.ibk.neobanking`)·케이뱅크(`com.kbankwith.smartbank`)·iM뱅크·BNK부산·BNK경남(`com.knbank.knbank`·`com.knb.psb`)·광주(`com.kwangjubank.*`)·전북(`com.jbbank.jbbank`·`kr.co.jbbank.*`)·제주(`com.jejubank.*`)·수협(`com.suhyup.pes`·`psmb`·`sbank`)·새마을금고(`com.kfcc.mg`·`kr.co.kfcc.mobilebank`)·신협(`kr.co.cu.onbank`·`com.shinhyup.*`)·SC제일(`com.sc.mobanking`·`com.sc.scbank`·`com.standardchartered.*`)·씨티(`com.citibank.mobile`)·산업은행(`com.kdb.*`)까지 포함합니다.
+- **은행 줄임말 (`CARD_NAMES`)**: 은행 풀네임과 SMS·알림톡 본문의 줄임말(`KB국민`·`NH농협`·`IBK기업`·`BNK부산`·`BNK경남`·`MG새마을`·`KEB하나`·`농협`·`국민`·`신한`·`우리`·`하나`·`기업`·`카뱅`·`케뱅`·`토뱅`·`씨티`)을 더했습니다. 2~3글자 영문 약어(`KB`·`NH`·`IBK`·`BNK`·`KDB`·`MG`·`KEB`·`SC`)는 앞뒤가 영문자가 아닐 때만 맞춰 `bookbag` 같은 영문 낱말 속 글자에 오탐하지 않습니다. 맨몸 별칭은 알림톡 채널 제목 화이트리스트에서 빼 두었습니다.
+- **거래 동반 `잔액` 통과**: `잔액`은 계속 차단 낱말이지만, `입금`·`출금`·`이체`·`결제`·`승인`·`자동결제`·`인출`·`충전` 같은 거래 동작 낱말이 함께 있으면 통과시킵니다(`농협 입금225,000원 … 잔액 1,234,567원`). `현재 잔액 500,000원` 같은 단순 잔액 조회와 `잔액 부족`은 거래 낱말이 있어도 버립니다. 카카오톡 공식 알림톡 경로도 같은 규칙입니다.
+- **버전**: `versionName 5.0.9` / `versionCode 61`, `User-Agent` `Linkong/5.0.9 (Android)`, 설정 화면 하단 표기 `v5.0.9`.
+- **시험**: `BudgetFilterTest`가 NH콕뱅크 실제 캡처(잘린 문구·전체 문구), NH 앱 접두사, 국내 주요 은행 30여 패키지의 입출금 알림, 단순 잔액 차단·거래 동반 잔액 통과, KB·NH·카뱅 SMS, 영문 약어 오탐 방지를 확인합니다.
+
 ## v5.0.8 변경 (versionCode 60) — 네이티브 방 입력창 `@이름` 자동완성 · 고르면 자동 띄어쓰기
 
 NORR 웹(`TAEKYEONG0425/aigit` PR #38, `01f272d`)에 넣은 `@이름` 자동완성을 「금콩」 앱의 네이티브 NORR 대화 입력창 두 곳 — 방 상세 `etDetailDraft`와 방 카드 `etRoomDraft` — 에도 넣은 빌드입니다. `applicationId("com.taekyeong.phonelink")`와 고정 서명(`KEYSTORE_*`, `CN=Linkong`) 설정은 그대로라 기존 앱 위에 덮어쓰기 설치됩니다.
