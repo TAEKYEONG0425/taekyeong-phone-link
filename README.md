@@ -45,6 +45,18 @@ AI는 **Gemini API 직결**(`generativelanguage.googleapis.com`)로 동작하며
 - 시스템 프롬프트: `app/src/main/assets/ai_guide.txt`
 - **GEMS 검색 이력 (v4.8.1)**: `searchers.closing_scan`(종가 검색 **전체** 결과·검색기별 중복·제외 사유·최종 압축 후보) · `search_history.session`(장중 누적 포착·최초/최근 시각·가격·6호 뉴스·AI 판단 이력) · `system.system.live_scan`(지금 장중 포착, `ttl`·`authority`) · `system.system.funnel`(전체 포착 ↔ 유료 AI 분석 대상)을 화면에 붙였다. 큰 목록은 `zlib+base64` 를 앱에서 풀고 `bytes` 길이를 검증하며, 검색기·중복 수·종목·날짜로 조회한다. 날짜별 이력은 오라클 `GET /api/gems/scan-days`·`scan-log/{day}` 를 먼저, PC 사설 `GET /api/v1/swing/scan-log/{day}/{group}` 을 다음으로 부른다. 이력 화면에는 주문·취소·검토 제출 버튼이 없다
 
+## v5.0.10 변경 (versionCode 62) — 업무판 방 카드 AI 오피스 WebView 자동 로그인 (방 주인 열쇠를 주소에 싣지 않는다)
+
+업무판 방 카드의 AI 오피스 WebView가 `휴대폰·다른 컴퓨터의 QR로 로그인` 화면을 띄우던 문제를 고친 빌드입니다. 원인은 카드가 `/office?room=<id>&embed=1&k=<ownerKey>`로 열린 뒤 303 리다이렉트로 주소에서 `k`가 빠지고, 그 뒤로는 서버 세션 쿠키(`ag_owner_s`) 하나에만 기대던 구조였습니다. 서버 세션은 10개만 남기고 오래된 것을 밀어내므로 다른 로그인·`?k=` 방문이 세션을 밀어내면 카드 ↻(`w.reload()`)처럼 `k` 없는 주소를 다시 여는 순간 `/login`으로 보내져 QR 로그인 화면이 카드 안에 떴습니다. `applicationId("com.taekyeong.phonelink")`와 고정 서명(`KEYSTORE_*`, `CN=Linkong`) 설정은 그대로라 기존 앱 위에 덮어쓰기 설치됩니다.
+
+- **열쇠 없는 오피스 주소 (`OfficeWeb.officeUrl`)**: WebView는 이제 `https://<host>/office?room=<id>&embed=1`만 연다 — 영구 방 주인 열쇠가 주소·WebView 기록에 남지 않습니다.
+- **WebView 세션 쿠키 직접 주입 (`OfficeClient.webSession`·`OfficeWeb.sessionCookie`)**: 앱이 이미 가진 방 주인 열쇠를 `X-Mailbox-Key` 헤더로 `POST /api/auth/web-session`에 보내 WebView용 세션을 받고, `CookieManager.setCookie`로 `ag_owner_s=<세션>; Path=/; HttpOnly; Secure; SameSite=Lax`를 WebView 쿠키에 직접 넣은 뒤(저장 콜백을 기다린 뒤) 오피스를 연다. aigit 응답의 `maxAge`를 쓰고 60초~90일로 제한합니다.
+- **카드 ↻·설정 저장은 세션을 새로 받아 연다 (`ensureCardOffice(force=true)`·`openCardOffice`)**: `w.reload()`로 `k` 없는 주소를 다시 열지 않고, 새 세션을 받아 쿠키를 갈아 끼운 뒤 다시 연다. 서버 세션이 밀려났어도 ↻ 한 번으로 바로 열립니다.
+- **구형 서버 폴백**: `/api/auth/web-session`이 없는 서버(404·405)거나 세션 발급이 실패하면 예전 `?k=` 주소로 폴백합니다(기존 동작 그대로).
+- **같은 기기는 세션 한 자리만 (`Prefs.officeWebClientId`)**: 기기마다 한 번 만드는 무작위 16자 표식을 `{"client": "…"}`로 보내, 서버가 같은 기기의 옛 WebView 세션을 정리합니다(10개 세션 한도를 잡아먹지 않음).
+- **버전**: `versionName 5.0.10` / `versionCode 62`, `User-Agent` `Linkong/5.0.10 (Android)`, 설정 화면 하단 표기 `v5.0.10`.
+- **시험**: `OfficeWebTest`가 열쇠 없는 주소, 세션 주소·본문, 세션 응답 해석(2xx·올바른 값만), 쿠키 속성·이상 값 거부, 쿠키 주소·기기 표식을 확인합니다.
+
 ## v5.0.9 변경 (versionCode 61) — NH콕뱅크 `입출금 알림` · 국내 주요 은행 전체 수집 · 거래 동반 `잔액` 통과
 
 사용자가 보낸 실제 NH콕뱅크 캡처(`입출금 알림` / `농협 입금225,000원 12/22 13:47 302-****-8399-91 대구세명학교 잔...`)가 수집되지 않던 문제를 고치고, 국내 주요 은행 전체로 알림 수집을 넓힌 빌드입니다. `applicationId("com.taekyeong.phonelink")`와 고정 서명(`KEYSTORE_*`, `CN=Linkong`) 설정은 그대로라 기존 앱 위에 덮어쓰기 설치됩니다.

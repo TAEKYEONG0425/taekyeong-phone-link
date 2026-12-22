@@ -648,6 +648,25 @@ object OfficeClient {
         return CardSent(true, plan.refreshOffice, outcome.created, outcome.projectId, null)
     }
 
+    /**
+     * 앱 내장 WebView용 세션 한 번 (v5.0.10).
+     *
+     * `POST /api/auth/web-session` `{ "client": "<이 기기 표식>" }` — 방 주인 열쇠는
+     * 기존 방 API와 같은 `X-Mailbox-Key` 헤더로만 보낸다(주소에 싣지 않는다).
+     * 받은 세션 값은 카드 WebView 쿠키(`ag_owner_s`)에 넣는다.
+     * 구형 서버(404·405)·인증 실패·연결 실패이면 null — 부르는 쪽이 예전 `?k=` 주소로 폴백한다.
+     */
+    fun webSession(ctx: Context): OfficeWeb.WebSession? {
+        val base = baseUrl(ctx)
+        val key = Prefs.officeKey(ctx).trim()
+        baseProblem(base)?.let { return null }
+        OfficeKey.problem(key)?.let { return null }
+        val url = OfficeWeb.sessionUrl(base) ?: return null
+        val reply = call("POST", url, key, OfficeWeb.sessionBody(Prefs.officeWebClientId(ctx)), READ_TIMEOUT_MS)
+        if (reply.failure != null) return null
+        return OfficeWeb.sessionOutcome(reply.code, reply.body)
+    }
+
     /** 「+ 새 방」이 고를 수 있는 세션 목록. 방 주인 열쇠가 필요하다. */
     fun listPeers(ctx: Context): Peers {
         val base = baseUrl(ctx)
