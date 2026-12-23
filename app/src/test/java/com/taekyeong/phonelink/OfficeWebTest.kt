@@ -249,8 +249,77 @@ class OfficeWebTest {
         assertNull(OfficeWeb.originOf(""))
     }
 
+    // ---- v5.0.11: 펼친 화면에서 AI 오피스가 잘리지 않게 폭에 맞춰 높이를 정한다 ----
+
+    /** 임베드 장면(1000:365) + 흐름도(최대 117.8dp) + 구분선 1dp 를 다 보여 줄 높이. */
+    private fun neededDp(widthDp: Int): Double = widthDp * 365.0 / 1000.0 + 119.0
+
     @Test
-    fun `카드 미리보기 높이 상수는 208dp다`() {
-        assertEquals(208, OfficeWeb.HEIGHT_DP)
+    fun `임베드 장면 비율은 1000대 365다`() {
+        assertEquals(0.365, OfficeWeb.SCENE_RATIO, 0.0001)
+        assertEquals(120, OfficeWeb.PIPELINE_EXTRA_DP)
+        assertEquals(220, OfficeWeb.MIN_HEIGHT_DP)
+        assertEquals(420, OfficeWeb.MAX_HEIGHT_DP)
+    }
+
+    @Test
+    fun `접힌 폰 좁은 카드에서는 220dp 안팎으로 짧고 장면과 흐름도가 다 들어간다`() {
+        // 접힌 폴드7 1열 카드 폭 ~340dp
+        val h = OfficeWeb.cardHeightDp(340)
+        assertEquals(245, h)
+        assertTrue("좁은 카드도 흐름도까지 다 보여야 합니다: $h", h >= neededDp(340))
+    }
+
+    @Test
+    fun `펼친 폴드7 넓은 카드에서는 높이가 폭을 따라 커져 208dp 의 옛 잘림이 없다`() {
+        // 펼침+사이드바 1열(제보 화면): 카드 폭 ~490dp — 옛 208dp 에서는 장면만 179dp 로 차 흐름도가 잘렸다
+        val sidebar = OfficeWeb.cardHeightDp(490)
+        assertEquals(299, sidebar)
+        assertTrue("펼친 카드 높이는 208dp 보다 커야 합니다: $sidebar", sidebar > 208)
+        assertTrue("펼친 카드에서 장면+흐름도가 다 들어가야 합니다: $sidebar >= ${neededDp(490)}", sidebar >= neededDp(490))
+
+        // 펼침 1열(사이드바 없음): 카드 폭 ~690dp
+        val full = OfficeWeb.cardHeightDp(690)
+        assertEquals(372, full)
+        assertTrue("펼침 1열 카드에서 장면+흐름도가 다 들어가야 합니다: $full >= ${neededDp(690)}", full >= neededDp(690))
+    }
+
+    @Test
+    fun `2열과 3열 카드 폭에서도 장면과 흐름도가 다 들어간다`() {
+        // 펼친 폴드7 2열: 한 카드 ~300dp
+        val two = OfficeWeb.cardHeightDp(300)
+        assertEquals(230, two)
+        assertTrue(two >= neededDp(300))
+
+        // 태블릿 3열: 한 카드 ~230dp — 장면은 작아 최소 높이 220dp
+        val three = OfficeWeb.cardHeightDp(230)
+        assertEquals(220, three)
+        assertTrue(three >= neededDp(230))
+
+        // 3열 넓은 태블릿 카드 ~360dp
+        val wide3 = OfficeWeb.cardHeightDp(360)
+        assertEquals(252, wide3)
+        assertTrue(wide3 >= neededDp(360))
+    }
+
+    @Test
+    fun `높이는 최소 220dp 와 최대 420dp 사이로 자른다`() {
+        assertEquals(220, OfficeWeb.cardHeightDp(100))
+        assertEquals(220, OfficeWeb.cardHeightDp(230))
+        assertEquals(220, OfficeWeb.cardHeightDp(0))
+        assertEquals(220, OfficeWeb.cardHeightDp(-50))
+        assertEquals(420, OfficeWeb.cardHeightDp(830))
+        assertEquals(420, OfficeWeb.cardHeightDp(2000))
+    }
+
+    @Test
+    fun `폭 240dp 부터 820dp 까지 어느 폭에서도 잘리지 않는다`() {
+        var w = 240
+        while (w <= 820) {
+            val h = OfficeWeb.cardHeightDp(w)
+            assertTrue("폭 ${w}dp: 높이 $h 가 필요한 ${neededDp(w)} 보다 작습니다", h >= neededDp(w))
+            assertTrue("폭 ${w}dp: 높이 $h 가 220~420 밖입니다", h in 220..420)
+            w += 10
+        }
     }
 }

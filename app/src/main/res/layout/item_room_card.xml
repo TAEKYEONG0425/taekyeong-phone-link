@@ -152,16 +152,20 @@
     </LinearLayout>
 
     <!--
-        AI 오피스 미리보기 (v5.0.6) — 기존 대화 미리보기 상자(roomScroll, 208dp)를
+        AI 오피스 미리보기 (v5.0.6) — 기존 대화 미리보기 상자(roomScroll)를
         그대로 이어받아 WebView 로 채운다. WebView 는 홈허브처럼 코드가 만든다
         (화면을 만들다 죽어도 앱 전체가 같이 죽지 않게).
         주소: https://<host>/office?room=<roomId>&embed=1&k=<ownerKey>
         불러오는 중·실패 때는 이 안내 문구(tvOfficeFallback)만 보이고, 누르면 방으로 들어간다.
+
+        높이(v5.0.11): 아래 220dp 는 첫 레이아웃 전 기본값이다. 실제 폭이 정해지면
+        MainActivity.bindCardOfficeHeight 가 OfficeWeb.cardHeightDp(폭) 로 다시 맞춘다 —
+        임베드 장면(1000:365) + 흐름도(120dp)가 펼친 폴드7의 넓은 카드에서도 다 보이게.
     -->
     <FrameLayout
         android:id="@+id/roomOfficeHost"
         android:layout_width="match_parent"
-        android:layout_height="208dp"
+        android:layout_height="220dp"
         android:layout_marginTop="4dp"
         android:background="@drawable/bg_chat_area">
 

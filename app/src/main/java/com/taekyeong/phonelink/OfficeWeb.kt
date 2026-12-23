@@ -3,6 +3,7 @@ package com.taekyeong.phonelink
 import org.json.JSONObject
 import java.net.URI
 import java.net.URLEncoder
+import kotlin.math.ceil
 
 /**
  * 방 카드의 **AI 오피스 WebView** 주소·명령 규칙 (v5.0.6).
@@ -23,8 +24,45 @@ import java.net.URLEncoder
  */
 object OfficeWeb {
 
-    /** 카드 미리보기 상자의 높이(dp) — item_room_card.xml 의 roomOfficeHost 와 같은 값. */
-    const val HEIGHT_DP = 208
+    /**
+     * 임베드 장면(`.scene`)의 세로/가로 비율 — aigit `ui-office.html`의
+     * `html.embed .scene{aspect-ratio:1000/365}`. (전체 화면용 1000x400 이 아니다.)
+     */
+    const val SCENE_RATIO = 365.0 / 1000.0
+
+    /**
+     * 장면 아래 압축 흐름도(`.pipe-wrap`) 몫(dp).
+     *
+     * aigit `ui-office.html` 임베드 CSS 를 브라우저로 재어 보니: 흐름도 여백 13dp +
+     * `.eflow` 한 줄 44dp(대기) / 작업자 2명 진행 91.6dp / 수정까지 104.8dp →
+     * 흐름도 상자 57~117.8dp, 구분선 1dp. 가장 큰 117.8dp 를 넉넉히 덮는 값이다.
+     */
+    const val PIPELINE_EXTRA_DP = 120
+
+    /** 접힌 폰처럼 좁은 카드에서도 이 높이 아래로는 줄이지 않는다. */
+    const val MIN_HEIGHT_DP = 220
+
+    /** 아주 넓은 화면에서도 이 높이를 넘기지 않는다. */
+    const val MAX_HEIGHT_DP = 420
+
+    /** 레이아웃 전 기본 폭 — 접힌 폴드7 카드 폭 근처. */
+    const val DEFAULT_WIDTH_DP = 340
+
+    /**
+     * 카드의 실제 렌더 폭(dp)으로 AI 오피스 미리보기 상자(`roomOfficeHost`)의
+     * 높이(dp)를 정한다 (v5.0.11).
+     *
+     * 임베드 화면은 장면(1000:365)을 폭에 맞춰 키우고 그 아래 파이프라인 줄이 붙는다.
+     * 높이를 208dp 로 고정하면 펼친 폴드7(카드 폭 ~490dp)에서 장면(≈179dp)이 상자를
+     * 거의 다 채워 아래 흐름도·버튼이 반으로 잘린다(2026-12-23 제보). 폭 × [SCENE_RATIO]
+     * 를 올림한 장면 높이에 [PIPELINE_EXTRA_DP] 를 더하고 [MIN_HEIGHT_DP]~
+     * [MAX_HEIGHT_DP] 로 자른다. 폭이 0 이하면 [MIN_HEIGHT_DP].
+     */
+    fun cardHeightDp(widthDp: Int): Int {
+        if (widthDp <= 0) return MIN_HEIGHT_DP
+        val scene = ceil(widthDp * SCENE_RATIO).toInt()
+        return (scene + PIPELINE_EXTRA_DP).coerceIn(MIN_HEIGHT_DP, MAX_HEIGHT_DP)
+    }
 
     /** 서버가 받는 지시 글 상한(2000자, aigit `server.mjs`). */
     const val COMMAND_LIMIT = 2_000

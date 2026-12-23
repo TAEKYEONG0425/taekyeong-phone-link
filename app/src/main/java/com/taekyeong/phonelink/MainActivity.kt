@@ -509,7 +509,7 @@ class MainActivity : AppCompatActivity() {
         val tvRoomState: TextView,
         val tvRoomTask: TextView,
         val roomBadges: LinearLayout,
-        /** 카드 가운데 208dp AI 오피스 미리보기 상자 — WebView 는 코드가 만든다 (v5.0.6). */
+        /** 카드 가운데 AI 오피스 미리보기 상자 — 폭에 맞춰 높이가 바뀐다(v5.0.11), WebView 는 코드가 만든다 (v5.0.6). */
         val officeHost: FrameLayout,
         val officeFallback: TextView,
         val etRoomDraft: EditText,
@@ -523,6 +523,10 @@ class MainActivity : AppCompatActivity() {
         var officeUrl: String = ""
         /** SSL·HTTP 오류로 안내 문구를 보여 주는 중인가. */
         var officeFailed: Boolean = false
+        /** 마지막으로 높이를 맞춘 상자 폭(dp). 같으면 다시 계산하지 않는다(v5.0.11). */
+        var officeWidthDp: Int = -1
+        /** 폭에 따른 높이 리스너를 이미 달았는가. */
+        var officeHeightBound: Boolean = false
     }
 
     private lateinit var modelAdapter: ArrayAdapter<String>
@@ -3450,7 +3454,8 @@ class MainActivity : AppCompatActivity() {
     // ------------------------------------- 방 카드 AI 오피스 WebView (v5.0.6)
 
     /**
-     * 방 카드 가운데 208dp 미리보기 상자에 AI 오피스 화면을 띄운다.
+     * 방 카드 가운데 미리보기 상자에 AI 오피스 화면을 띄운다. 높이는 상자 폭에
+     * 맞춰 [bindCardOfficeHeight]가 정한다(v5.0.11).
      *
      * v5.0.10부터는 방 주인 열쇠를 주소에 싣지 않는다 — 앱이 이미 가진 열쇠로
      * WebView용 세션을 받아 쿠키에 직접 넣고, 열쇠 없는 `…/office?room=<id>&embed=1`
@@ -3472,6 +3477,7 @@ class MainActivity : AppCompatActivity() {
                 showCardOfficeFallback(card, "NORR 주소·방 주인 열쇠를 넣으면 AI 오피스가 여기 보입니다")
                 return
             }
+            bindCardOfficeHeight(card)
             if (!force && card.officeWeb != null && !OfficeWeb.shouldLoad(card.officeUrl, plainUrl)) return
             val w = card.officeWeb ?: createCardOfficeWeb(card) ?: return
             card.officeUrl = plainUrl
@@ -3532,6 +3538,38 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * 카드 상자(`roomOfficeHost`)의 높이를 실제 폭에 맞춘다 (v5.0.11).
+     *
+     * 펼친 폴드7처럼 넓은 카드에서는 AI 오피스 장면이 폭을 따라 커져 208dp 상자
+     * 아래 흐름도·보내기 부분이 잘린다. 상자 폭이 바뀔 때만(접힘↔펼침·회전·열 변경)
+     * 높이를 다시 계산해 넣는다 — 높이를 바꿔도 폭은 그대로라 같은 폭으로는 두 번
+     * 일하지 않는다(무한 레이아웃 반복 없음).
+     */
+    private fun bindCardOfficeHeight(card: RoomCard) {
+        if (card.officeHeightBound) return
+        card.officeHeightBound = true
+        val host = card.officeHost
+        host.addOnLayoutChangeListener { v, l, _, r, _, _, _, _, _ ->
+            try {
+                val widthPx = r - l
+                if (widthPx <= 0) return@addOnLayoutChangeListener
+                val density = resources.displayMetrics.density
+                val widthDp = Math.ceil(widthPx / density.toDouble()).toInt()
+                if (widthDp == card.officeWidthDp) return@addOnLayoutChangeListener
+                card.officeWidthDp = widthDp
+                val targetPx = Math.ceil(OfficeWeb.cardHeightDp(widthDp) * density.toDouble()).toInt()
+                val lp = v.layoutParams
+                if (lp != null && lp.height != targetPx) {
+                    lp.height = targetPx
+                    v.layoutParams = lp
+                }
+            } catch (t: Throwable) {
+                CrashCatcher.note(this, "AI 오피스 높이", t)
+            }
+        }
+    }
+
     /** 카드 하나의 AI 오피스 WebView — 홈허브처럼 코드가 만든다(생성 실패도 앱을 죽이지 않는다). */
     @SuppressLint("SetJavaScriptEnabled")
     private fun createCardOfficeWeb(card: RoomCard): WebView? {
@@ -3577,7 +3615,7 @@ class MainActivity : AppCompatActivity() {
             }
             w.setBackgroundColor(0xFF0B1222.toInt())
             w.isVerticalScrollBarEnabled = false
-            // 카드 목록(workspaceScroll) 안에 들어 있는 상자라, 내용이 208dp 안에
+            // 카드 목록(workspaceScroll) 안에 들어 있는 상자라, 내용이 상자 높이 안에
             // 맞으면 부모 목록이 스크롤하게 두고 넘칠 때만 WebView 가 잡는다.
             w.setOnTouchListener { v, event ->
                 if (event.actionMasked == MotionEvent.ACTION_DOWN) {
