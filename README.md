@@ -45,6 +45,16 @@ AI는 **Gemini API 직결**(`generativelanguage.googleapis.com`)로 동작하며
 - 시스템 프롬프트: `app/src/main/assets/ai_guide.txt`
 - **GEMS 검색 이력 (v4.8.1)**: `searchers.closing_scan`(종가 검색 **전체** 결과·검색기별 중복·제외 사유·최종 압축 후보) · `search_history.session`(장중 누적 포착·최초/최근 시각·가격·6호 뉴스·AI 판단 이력) · `system.system.live_scan`(지금 장중 포착, `ttl`·`authority`) · `system.system.funnel`(전체 포착 ↔ 유료 AI 분석 대상)을 화면에 붙였다. 큰 목록은 `zlib+base64` 를 앱에서 풀고 `bytes` 길이를 검증하며, 검색기·중복 수·종목·날짜로 조회한다. 날짜별 이력은 오라클 `GET /api/gems/scan-days`·`scan-log/{day}` 를 먼저, PC 사설 `GET /api/v1/swing/scan-log/{day}/{group}` 을 다음으로 부른다. 이력 화면에는 주문·취소·검토 제출 버튼이 없다
 
+## v5.0.11 변경 (versionCode 63) — 업무판 방 카드 AI 오피스 펼침 화면 잘림 수정 (폭에 맞춰 높이 자동)
+
+갤럭시 Z 폴드7을 펼친 넓은 카드에서 방 카드 안 AI 오피스 화면의 아래쪽(흐름도·버튼)이 반으로 잘리던 문제를 고친 빌드입니다. `applicationId("com.taekyeong.phonelink")`와 고정 서명(`KEYSTORE_*`, `CN=Linkong`) 설정은 그대로라 기존 앱 위에 덮어쓰기 설치됩니다.
+
+- **원인**: `roomOfficeHost` 높이가 `208dp`로 고정돼 있었는데, aigit `ui-office.html`의 임베드 장면은 `aspect-ratio:1000/365`로 카드 폭을 따라 커지고 그 아래 `pipe-wrap` 흐름도(대기 57dp / 작업 중 117.8dp)가 붙습니다. 펼친 폴드7 카드(폭 ~490dp)에서는 장면만 179dp라 흐름도가 208dp 밖으로 밀려 잘렸습니다.
+- **폭에 맞춘 높이 (`OfficeWeb.cardHeightDp`)**: `ceil(폭 × 0.365) + 120dp`(흐름도 최대 117.8dp + 구분선 1dp)를 계산하고 `220dp`(최소)~`420dp`(최대)로 자릅니다. 접힘 340dp → 245dp, 펼침+사이드바 490dp → 299dp, 펼침 1열 690dp → 372dp, 2열 300dp → 230dp, 3열 230dp → 220dp.
+- **폭이 바뀔 때만 다시 계산 (`MainActivity.bindCardOfficeHeight`)**: `roomOfficeHost`의 `OnLayoutChangeListener`에서 실제 폭(dp)이 바뀐 경우(접힘↔펼침·회전·열 변경)만 높이를 다시 넣습니다. 높이를 바꿔도 폭은 그대로라 같은 폭으로 두 번 일하지 않아 레이아웃 반복·깜빡임이 없습니다. XML의 `220dp`는 첫 레이아웃 전 기본값입니다.
+- **버전**: `versionName 5.0.11` / `versionCode 63`, `User-Agent` `Linkong/5.0.11 (Android)`, 설정 화면 하단 표기 `v5.0.11`.
+- **시험**: `OfficeWebTest`가 장면 비율(1000:365), 접힌 폭·펼친 폴드7 폭·2열·3열 폭, 220~420dp 클램프, 240~820dp 모든 폭에서 장면+흐름도가 다 들어가는지 확인합니다. `OfficeCardLayoutTest`는 `roomOfficeHost` 기본 높이가 220dp인지 확인합니다.
+
 ## v5.0.10 변경 (versionCode 62) — 업무판 방 카드 AI 오피스 WebView 자동 로그인 (방 주인 열쇠를 주소에 싣지 않는다)
 
 업무판 방 카드의 AI 오피스 WebView가 `휴대폰·다른 컴퓨터의 QR로 로그인` 화면을 띄우던 문제를 고친 빌드입니다. 원인은 카드가 `/office?room=<id>&embed=1&k=<ownerKey>`로 열린 뒤 303 리다이렉트로 주소에서 `k`가 빠지고, 그 뒤로는 서버 세션 쿠키(`ag_owner_s`) 하나에만 기대던 구조였습니다. 서버 세션은 10개만 남기고 오래된 것을 밀어내므로 다른 로그인·`?k=` 방문이 세션을 밀어내면 카드 ↻(`w.reload()`)처럼 `k` 없는 주소를 다시 여는 순간 `/login`으로 보내져 QR 로그인 화면이 카드 안에 떴습니다. `applicationId("com.taekyeong.phonelink")`와 고정 서명(`KEYSTORE_*`, `CN=Linkong`) 설정은 그대로라 기존 앱 위에 덮어쓰기 설치됩니다.
@@ -94,7 +104,7 @@ v5.0.6에서 카드 「보내기 ↑」가 `POST /api/rooms/:id/messages`와 `PO
 
 태콩 측 `TAEKYEONG0425/aigit` **PR #32**(`feat/ai-office-view`)의 AI 오피스 임베드 화면을 업무판 방 카드 가운데에 붙인 빌드입니다. `applicationId("com.taekyeong.phonelink")`와 고정 서명(`KEYSTORE_*`, `CN=Linkong`) 설정은 그대로라 기존 앱 위에 덮어쓰기 설치됩니다.
 
-- **방 카드 미리보기 교체 (`item_room_card.xml`의 `roomOfficeHost`, 208dp)**: 기존 대화 미리보기 상자를 그대로 이어받아 카드마다 `https://<host>/office?room=<roomId>&embed=1&k=<ownerKey>`를 WebView로 띄웁니다(JS·DOM storage·쿠키 허용, `?k=`→세션 쿠키 303 리다이렉트 유지). WebView는 홈허브처럼 코드가 만들며(`MainActivity.createCardOfficeWeb`), 비서실과 같은 origin 밖으로 나가지 않고 위험한 스킴(`javascript:`·`file:`·`data:` 등)은 열지 않습니다. 주소가 같으면 다시 불러오지 않고(`OfficeWeb.shouldLoad`), SSL·HTTP·네트워크 오류 때는 깔끔한 안내 문구(`tvOfficeFallback`)를 보여 줍니다.
+- **방 카드 미리보기 교체 (`item_room_card.xml`의 `roomOfficeHost`, 폭에 맞춰 높이 자동 — v5.0.11)**: 기존 대화 미리보기 상자를 그대로 이어받아 카드마다 `https://<host>/office?room=<roomId>&embed=1&k=<ownerKey>`를 WebView로 띄웁니다(JS·DOM storage·쿠키 허용, `?k=`→세션 쿠키 303 리다이렉트 유지). WebView는 홈허브처럼 코드가 만들며(`MainActivity.createCardOfficeWeb`), 비서실과 같은 origin 밖으로 나가지 않고 위험한 스킴(`javascript:`·`file:`·`data:` 등)은 열지 않습니다. 주소가 같으면 다시 불러오지 않고(`OfficeWeb.shouldLoad`), SSL·HTTP·네트워크 오류 때는 깔끔한 안내 문구(`tvOfficeFallback`)를 보여 줍니다.
 - **기존 요소 100% 유지**: 상단 바·방 칩·피클/AI별 한도 게이지·방 카드 머리(`↻`·`↗` 전체화면 채팅방 진입)·담당 업무 줄·참여자 배지·아래 `보내기 ↑` 입력창은 그대로입니다. 카드가 열을 다시 나누거나 탭을 옮길 때 WebView를 정리·일시정지하고(`onPause`/`onResume`, 쿠키 flush), 사라진 방·화면 종료 때 `destroy()`로 누수를 막습니다.
 - **카드 입력창 → `/office/command` (best-effort)**: `보내기 ↑`는 기존 `POST /api/rooms/:id/messages`를 그대로 보내고, 이어서 `POST /api/rooms/:id/office/command` `{"text": "…"}`(`X-Mailbox-Key`)로 새 프로젝트·파이프라인을 시작합니다. 서버에 아직 PR #32가 없어 404 등이 와도 메시지 전송을 실패로 처리하지 않고 조용히 무시합니다. 성공(2xx)하면 그 방 카드의 오피스 WebView를 `refresh(true)`로 바로 갱신하고, 이후 폴링(2.5초)이 이어받습니다.
 - **새 파일 `OfficeWeb.kt` (`OfficeWebTest.kt`)**: 임베드 URL·명령 URL·본문 작성, 404/오류 내성 응답 해석(`CommandOutcome.ignored`), 같은 주소 재로드 방지, origin/same-site/차단 스킴 판정을 기기 없이 시험합니다. `LayoutStructureTest`에 카드 미리보기 208dp·WebView 컨테이너 구조 검증을 더했습니다.

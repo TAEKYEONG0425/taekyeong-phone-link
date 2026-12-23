@@ -12,8 +12,8 @@ import javax.xml.parsers.DocumentBuilderFactory
 /**
  * 업무판 방 카드 AI 오피스 미리보기 배치 시험 (v5.0.6).
  *
- * 카드 가운데 대화 미리보기(`roomScroll`, 208dp)가 AI 오피스 WebView 컨테이너
- * (`roomOfficeHost`)로 바뀌면서도 머리(`↻`·`↗`)와 아래 입력창(`보내기 ↑`)은
+ * 카드 가운데 대화 미리보기(`roomScroll`)가 AI 오피스 WebView 컨테이너
+ * (`roomOfficeHost`, 폭에 따라 높이가 바뀐다)로 바뀌면서도 머리(`↻`·`↗`)와 아래 입력창(`보내기 ↑`)은
  * 그대로 남았는지 XML에서 확인한다.
  */
 class OfficeCardLayoutTest {
@@ -68,12 +68,15 @@ class OfficeCardLayoutTest {
     private fun attr(e: Element, name: String): String = e.getAttributeNS(ns, name)
 
     @Test
-    fun `방 카드 가운데는 208dp AI 오피스 WebView 컨테이너로 바뀌었다`() {
+    fun `방 카드 가운데는 폭에 맞춰 키가 바뀌는 AI 오피스 WebView 컨테이너다`() {
         val root = load("item_room_card.xml")
         val host = findById(root, "roomOfficeHost")
         assertNotNull("roomOfficeHost 가 있어야 합니다", host)
         assertEquals("match_parent", attr(host!!, "layout_width"))
-        assertEquals("208dp", attr(host, "layout_height"))
+        // v5.0.11: 첫 레이아웃 전 기본값은 최소 높이 220dp — 실제 폭이 정해지면
+        // MainActivity.bindCardOfficeHeight 가 OfficeWeb.cardHeightDp(폭) 로 다시 맞춘다.
+        assertEquals("220dp", attr(host, "layout_height"))
+        assertEquals("기본 높이는 OfficeWeb.MIN_HEIGHT_DP 와 같아야 합니다", "${OfficeWeb.MIN_HEIGHT_DP}dp", attr(host, "layout_height"))
         assertEquals("roomOfficeHost 는 cardRoot 바로 아래에 있어야 합니다", root, parentOf(root, host))
 
         val fallback = findById(root, "tvOfficeFallback")
@@ -106,7 +109,7 @@ class OfficeCardLayoutTest {
     }
 
     @Test
-    fun `설정 화면 하단 표기는 v5_0_10 이고 버전 코드는 62다`() {
+    fun `설정 화면 하단 표기는 v5_0_11 이고 버전 코드는 63다`() {
         val root = load("activity_main.xml")
         val found = StringBuilder()
         fun walk(e: Element) {
@@ -116,8 +119,8 @@ class OfficeCardLayoutTest {
             for (c in childElements(e)) walk(c)
         }
         walk(root)
-        assertTrue("v5.0.10 · taekyeong-phone-link 표기가 있어야 합니다: $found", found.contains("v5.0.10 · taekyeong-phone-link"))
-        assertEquals(62, LinkongVersion.CODE)
-        assertEquals("5.0.10", LinkongVersion.NAME)
+        assertTrue("v5.0.11 · taekyeong-phone-link 표기가 있어야 합니다: $found", found.contains("v5.0.11 · taekyeong-phone-link"))
+        assertEquals(63, LinkongVersion.CODE)
+        assertEquals("5.0.11", LinkongVersion.NAME)
     }
 }
