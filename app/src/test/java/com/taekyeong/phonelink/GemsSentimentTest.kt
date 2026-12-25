@@ -10,6 +10,7 @@ import java.io.File
 
 /**
  * v5.0.12 — GEMS 시장 심리·타이밍 대시보드 API 해석 시험.
+ * v5.0.13 — 반원 계기판 각도·바늘 색, 한글 상태 라벨, 관심종목 빈 시세, 야후 종목 기호 시험 추가.
  *
  * 고정 계약(`GET /api/gems/market-sentiment?symbols=490470`)의 정상 응답, 부분 누락·null,
  * 모르는 `action`/`signal`, HTTP 404(미배포)·5xx·비-JSON·`ok:false`, URL 검증을 확인한다.
@@ -486,6 +487,137 @@ class GemsSentimentTest {
         assertEquals("", GemsSentiment.cacheLabel(0))
     }
 
+    // ------------------------------------------------------------ v5.0.13 반원 계기판 · 한글 상태
+
+    @Test
+    fun `계기판 각도는 0점 왼쪽 50점 위 100점 오른쪽이다`() {
+        assertEquals(180f, GemsSentiment.dialAngleDeg(0.0), 0.001f)
+        assertEquals(90f, GemsSentiment.dialAngleDeg(50.0), 0.001f)
+        assertEquals(0f, GemsSentiment.dialAngleDeg(100.0), 0.001f)
+        assertEquals(180f - 180f * 0.543f, GemsSentiment.dialAngleDeg(54.3), 0.01f)
+        assertEquals(180f - 180f * 0.586f, GemsSentiment.dialAngleDeg(58.6), 0.01f)
+        // 범위를 벗어나면 0~100으로 자른다.
+        assertEquals(180f, GemsSentiment.dialAngleDeg(-20.0), 0.001f)
+        assertEquals(0f, GemsSentiment.dialAngleDeg(150.0), 0.001f)
+        // 값이 없으면 NaN — 바늘을 그리지 않는다.
+        assertTrue(GemsSentiment.dialAngleDeg(null).isNaN())
+        assertTrue(GemsSentiment.dialAngleDeg(Double.NaN).isNaN())
+
+        assertEquals(-90f, GemsSentiment.dialRotationDeg(0.0), 0.001f)
+        assertEquals(0f, GemsSentiment.dialRotationDeg(50.0), 0.001f)
+        assertEquals(90f, GemsSentiment.dialRotationDeg(100.0), 0.001f)
+        assertEquals(180f * 0.543f - 90f, GemsSentiment.dialRotationDeg(54.3), 0.01f)
+        assertTrue(GemsSentiment.dialRotationDeg(null).isNaN())
+    }
+
+    @Test
+    fun `바늘 색은 탐욕 구간에서 빨강이고 중립은 어두운 남색이다`() {
+        // 시안: 미국 54.3 중립 → 남색, 한국 58.6 탐욕 → 빨강.
+        assertFalse(GemsSentiment.greedDial(54.3, "중립"))
+        assertTrue(GemsSentiment.greedDial(58.6, "탐욕"))
+        assertTrue(GemsSentiment.greedDial(56.0, "중립"))
+        assertFalse(GemsSentiment.greedDial(55.9, "중립"))
+        assertTrue(GemsSentiment.greedDial(80.0, "극단적 탐욕"))
+        assertTrue(GemsSentiment.greedDial(null, "탐욕"))
+        assertTrue(GemsSentiment.greedDial(null, "greed"))
+        assertFalse(GemsSentiment.greedDial(null, "데이터 없음"))
+        assertFalse(GemsSentiment.greedDial(Double.NaN, null))
+    }
+
+    @Test
+    fun `영문 등급은 한글 상태로만 보여 주고 영문을 그대로 내보내지 않는다`() {
+        // 서버가 영문 rating 을 주거나 label 이 영문이어도 화면에는 한글만.
+        assertEquals("중립", GemsSentiment.displayStatus("neutral", "neutral", 54.3))
+        assertEquals("탐욕", GemsSentiment.displayStatus("greed", "greed", 58.6))
+        assertEquals("중립", GemsSentiment.displayStatus("", "neutral", 54.3))
+        assertEquals("극단적 공포", GemsSentiment.displayStatus("extreme fear", "", 10.0))
+        assertEquals("극단적 탐욕", GemsSentiment.displayStatus("Extreme_Greed", "", 80.0))
+        assertEquals("공포", GemsSentiment.displayStatus("unknown", "fear", 30.0))
+        // 한글 라벨은 그대로, 모르는 영문은 점수로 고른다.
+        assertEquals("중립", GemsSentiment.displayStatus("중립", "neutral", 54.3))
+        assertEquals("중립", GemsSentiment.displayStatus("neutral", "", 50.0))
+        assertEquals("", GemsSentiment.displayStatus("unknown", "unknown", null))
+
+        val us = GemsSentiment.FearGreed(54.3, "중립", "neutral", "CNN Fear & Greed")
+        val kr = GemsSentiment.FearGreed(58.6, "탐욕", "greed", "KOSPI-USD/KRW-VIX 합성")
+        assertEquals("중립", GemsSentiment.fearGreedStatus(us))
+        assertEquals("탐욕", GemsSentiment.fearGreedStatus(kr))
+        assertEquals("CNN Fear & Greed", GemsSentiment.fearGreedSource(us, "fallback"))
+        assertEquals("fallback", GemsSentiment.fearGreedSource(null, "fallback"))
+        assertEquals("fallback", GemsSentiment.fearGreedSource(GemsSentiment.FearGreed(null, "", "", " "), "fallback"))
+        // 영문이 섞여 나오면 안 된다.
+        for (fg in listOf(us, kr, GemsSentiment.FearGreed(null, "unknown", "unknown", ""))) {
+            val status = GemsSentiment.fearGreedStatus(fg)
+            assertFalse("영문 등급이 노출되면 안 됩니다: $status", status.any { it in 'a'..'z' || it in 'A'..'Z' })
+        }
+        assertEquals("데이터 없음", GemsSentiment.fearGreedStatus(null))
+        assertEquals("데이터 없음", GemsSentiment.fearGreedStatus(GemsSentiment.FearGreed(null, "", "unknown", "")))
+        // 빈 점수는 `-`.
+        assertEquals("54.3", GemsSentiment.fearGreedScoreText(54.3))
+        assertEquals("54", GemsSentiment.fearGreedScoreText(54.0))
+        assertEquals("-", GemsSentiment.fearGreedScoreText(null))
+        assertEquals("-", GemsSentiment.fearGreedScoreText(Double.NaN))
+    }
+
+    @Test
+    fun `ma_trend 지표 키는 이평선 추세로 이름을 붙인다`() {
+        assertEquals("이평선 추세", GemsSentiment.defaultIndicatorLabel("ma_trend"))
+        assertEquals("이평선 추세", GemsSentiment.defaultIndicatorLabel(" MA_TREND "))
+        val r = GemsSentiment.parse(
+            """{"ok":true,"indicators":[{"key":"ma_trend","value":"상승","signal":"good"}]}"""
+        )
+        assertEquals("이평선 추세", r.snapshot!!.indicators.single().label)
+    }
+
+    // ------------------------------------------------------------ v5.0.13 관심종목 빈 시세
+
+    @Test
+    fun `관심종목 시세를 못 받으면 0원 대신 데이터 없음으로 보여 준다`() {
+        val missing = GemsSentiment.Watch("^VIX", "VIX", 0.0, 0.0, null, "", GemsSentiment.Signal.UNKNOWN)
+        assertTrue(GemsSentiment.watchMissing(missing))
+        assertEquals("-", GemsSentiment.watchChangeLabel(missing))
+        assertEquals("데이터 없음", GemsSentiment.watchDetailLabel(missing))
+        // 가격이 아예 없어도(parse 가 null 로 둔 경우) 같은 안내.
+        val nullPrice = GemsSentiment.Watch("490470", "세미파이브", null, null, null, "", GemsSentiment.Signal.UNKNOWN)
+        assertTrue(GemsSentiment.watchMissing(nullPrice))
+        assertEquals("-", GemsSentiment.watchChangeLabel(nullPrice))
+        assertEquals("데이터 없음", GemsSentiment.watchDetailLabel(nullPrice))
+
+        // 정상 시세는 그대로 보여 준다.
+        val ok = GemsSentiment.Watch("490470", "세미파이브", 12345.0, -1.24, 47.6, "정배열", GemsSentiment.Signal.GOOD)
+        assertFalse(GemsSentiment.watchMissing(ok))
+        assertEquals("-1.24%", GemsSentiment.watchChangeLabel(ok))
+        assertEquals("현재가 12,345원  ·  RSI 47.6  ·  이평선 정배열  ·  좋음", GemsSentiment.watchDetailLabel(ok))
+        // 신호는 있는데 가격이 0 인 경우처럼 애매하면 기존 표시를 유지한다.
+        val goodZero = ok.copy(price = 0.0)
+        assertFalse(GemsSentiment.watchMissing(goodZero))
+    }
+
+    // ------------------------------------------------------------ v5.0.13 야후 종목 기호
+
+    @Test
+    fun `야후 종목 기호를 허용하고 위험한 기호는 거절한다`() {
+        for (sym in listOf("^VIX", "^KS11", "^GSPC", "005930.KS", "BRK-B", "KRW=X", "CL=F", "AAPL", "490470")) {
+            assertTrue("허용해야 합니다: $sym", GemsSentiment.validSymbol(sym))
+        }
+        for (sym in listOf(
+            "", "   ", "../secret", "a/b", "a?b", "a#b", "a b", "a\nb", "a..b", "..", "/", "?", "#",
+            "a".repeat(21), "=", "..=..", "a;b", "a&b", "a%b", "a+b"
+        )) {
+            assertFalse("거절해야 합니다: $sym", GemsSentiment.validSymbol(sym))
+        }
+        // 경로에는 UTF-8 로 인코딩되어 들어가고, 인코딩된 결과에 위험 문자가 없다.
+        assertEquals("/api/gems/market-sentiment?symbols=%5EVIX,005930.KS", GemsSentiment.path("^VIX, 005930.KS"))
+        assertEquals("/api/gems/market-sentiment?symbols=KRW%3DX,BRK-B,CL%3DF", GemsSentiment.path("KRW=X,BRK-B,CL=F"))
+        val p = GemsSentiment.path("^VIX,../secret,a/b,005930")
+        assertEquals("/api/gems/market-sentiment?symbols=%5EVIX,005930", p)
+        assertFalse(p.contains(".."))
+        assertFalse(p.contains("#"))
+        assertFalse(p.contains(" "))
+        // 기존 동작 유지.
+        assertEquals("/api/gems/market-sentiment?symbols=490470", GemsSentiment.path("  ,, .. "))
+    }
+
     // ------------------------------------------------------------ 화면 연결
 
     private fun source(relative: String): String {
@@ -520,5 +652,20 @@ class GemsSentimentTest {
         for (heading in listOf("공포·탐욕 지수", "종합 타이밍", "핵심 지표 신호등", "뉴스 심리", "관심종목 미니 체크")) {
             assertTrue("카드 구성 '$heading' 이 있어야 합니다", ui.contains(heading))
         }
+        // v5.0.13 — 반원 계기판과 옛 글자 제거
+        assertTrue("반원 계기판 뷰가 있어야 합니다", ui.contains("GemsSentimentDialView"))
+        assertTrue("대한민국/미국 2열 배치", ui.contains("\"미국\"") && ui.contains("\"한국\""))
+        assertFalse("옛 하단 0/100 글자가 남으면 안 됩니다", ui.contains("극단적 탐욕 · 100"))
+        assertFalse("옛 영문 rating 표시가 남으면 안 됩니다", ui.contains("bits.add(fg.rating)"))
+        assertTrue("관심종목 빈 시세 안내를 써야 합니다", ui.contains("watchDetailLabel"))
+        val layoutFile = listOf(
+            File("src/main/res/layout/activity_main.xml"),
+            File("app/src/main/res/layout/activity_main.xml")
+        ).firstOrNull { it.isFile } ?: error("activity_main.xml 을 찾지 못했습니다")
+        val layout = layoutFile.readText(Charsets.UTF_8)
+        val statusBlock = layout.substringAfter("@+id/tvGemsStatus").substringBefore("/>")
+        assertTrue("상태 알약은 wrap_content 여야 합니다", statusBlock.contains("layout_height=\"wrap_content\""))
+        assertFalse("상태 알약에 maxLines 고정이 없어야 합니다", statusBlock.contains("maxLines"))
+        assertTrue("상태 알약에 줄 간격이 있어야 합니다", statusBlock.contains("lineSpacingExtra"))
     }
 }

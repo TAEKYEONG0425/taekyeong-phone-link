@@ -255,8 +255,19 @@ class GemsPanel(private val host: GemsHost) {
         appCtx = status.context.applicationContext
         // 화면을 붙이는 일 자체가 터져도 앱을 죽이지 않는다(v4.7.2).
         try {
-            status.maxLines = 1
-            status.ellipsize = TextUtils.TruncateAt.END
+            // v5.0.13 — 좁은 폰에서 두 줄로 넘친 상태 글이 아래 줄이 잘리지 않게 줄 제한을 풀고
+            // 위아래 여백·줄 간격을 넉넉히 준다.
+            status.setSingleLine(false)
+            status.maxLines = Int.MAX_VALUE
+            status.ellipsize = null
+            val density = status.resources.displayMetrics.density
+            status.setLineSpacing(3f * density, 1f)
+            status.setPadding(
+                status.paddingLeft,
+                (10f * density).toInt().coerceAtLeast(status.paddingTop),
+                status.paddingRight,
+                (10f * density).toInt().coerceAtLeast(status.paddingBottom)
+            )
         } catch (t: Throwable) {
             CrashCatcher.note(status.context.applicationContext, "GEMS 상태줄 붙이기", t)
         }

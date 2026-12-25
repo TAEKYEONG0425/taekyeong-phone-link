@@ -45,6 +45,25 @@ AI는 **Gemini API 직결**(`generativelanguage.googleapis.com`)로 동작하며
 - 시스템 프롬프트: `app/src/main/assets/ai_guide.txt`
 - **GEMS 검색 이력 (v4.8.1)**: `searchers.closing_scan`(종가 검색 **전체** 결과·검색기별 중복·제외 사유·최종 압축 후보) · `search_history.session`(장중 누적 포착·최초/최근 시각·가격·6호 뉴스·AI 판단 이력) · `system.system.live_scan`(지금 장중 포착, `ttl`·`authority`) · `system.system.funnel`(전체 포착 ↔ 유료 AI 분석 대상)을 화면에 붙였다. 큰 목록은 `zlib+base64` 를 앱에서 풀고 `bytes` 길이를 검증하며, 검색기·중복 수·종목·날짜로 조회한다. 날짜별 이력은 오라클 `GET /api/gems/scan-days`·`scan-log/{day}` 를 먼저, PC 사설 `GET /api/v1/swing/scan-log/{day}/{group}` 을 다음으로 부른다. 이력 화면에는 주문·취소·검토 제출 버튼이 없다
 
+## v5.0.13 변경 (versionCode 65) — GEMS 반원 계기판(눈금형) 게이지 UI · 실폰 버그 수정
+
+GEMS 탭 맨 위 시장 심리 카드의 공포·탐욕 표시를 시안 2(자동차 속도계·연료계처럼 생긴 **반원 눈금형 계기판**)로 바꾸고, 실폰 화면에서 보이던 잘림·빈 값을 고친 빌드입니다. `applicationId("com.taekyeong.phonelink")`와 고정 서명(`KEYSTORE_*`, `CN=Linkong`) 설정은 그대로라 기존 앱 위에 덮어쓰기 설치됩니다.
+
+- **미국 · 한국 2열 반원 계기판 (`GemsSentimentDialView`)**: 기존 가로 막대 2개를 없애고, 둥근 모서리·옅은 테두리의 따뜻한 오프화이트 카드 두 장(왼쪽 `미국`, 오른쪽 `한국`)으로 나란히 배치합니다.
+  - 카드 머리: 왼쪽 굵은 나라 이름, 오른쪽 작은 회색 출처(`CNN Fear & Greed` · `KOSPI·환율·VIX 합성`, 서버 `source`가 있으면 그 값). 출처는 좁은 폰 폭에서 한 줄 말줄임(`ellipsize`)으로 겹치지 않게 처리합니다.
+  - 반원 아크: 0~100을 180°(왼쪽→오른쪽)로 펴고 파랑 → 하늘 → 연회색 → 주황 → 빨강 그라데이션.
+  - 눈금: `0 · 25 · 50 · 75 · 100` 큰 눈금(진한 남색 선 + 작은 숫자)과 5단위 잔눈금(옅은 회색).
+  - 바늘: 값에 맞춰 도는 가운데 뾰족 바늘 + 아래 빈 원 허브. 탐욕 구간(56 이상 또는 탐욕 상태)은 빨강, 그 외는 짙은 남색(시안: 미국 54.3 남색 `중립`, 한국 58.6 빨강 `탐욕`).
+  - 아래 큰 점수(`54.3`)와 한글 상태(`중립`·`탐욕` …)만 적습니다. 옛 하단 `0 · 극단적 공포 … 극단적 탐욕 · 100` 글자와 영문 등급(`neutral · 출처 …`, `greed · 출처 …`, `unknown`)은 완전히 제거했습니다. 영문 `rating`/`label`이 와도 한글 상태로만 바꿔 보여 줍니다(`GemsSentiment.displayStatus`).
+  - 점수가 없거나 자료가 없으면 바늘을 0에 두지 않고 `-` · `데이터 없음`으로 표시합니다. 로딩·일부 누락·404(미배포)·오류·토큰 없음·직전 값(이전 값 표시) 상태는 기존과 같이 안전합니다.
+- **상단 상태 알약 세로 잘림 수정 (`tvGemsStatus`)**: 좁은 폰에서 `오라클 연결됨 · 실행 상태 확인 불가 · PC 자료 연결 끊김 …`이 두 줄로 넘칠 때 둘째 줄이 잘리던 문제를 고쳤습니다. XML의 `maxLines="1"`·`ellipsize="end"`를 풀고(`wrap_content`), 위아래 여백(10dp)과 줄 간격(2dp)을 주며, `GemsPanel.bind`도 한 줄 고정을 해제합니다.
+- **PR #54 검토 정리 (`GemsSentiment.kt`)**:
+  - `ma_trend` 지표 키의 기본 이름을 `이평선 추세`로 추가.
+  - 관심종목 시세 실패(`signal == unknown`이고 가격이 없거나 0 이하)는 `0원 · +0.00%` 대신 `-` · `데이터 없음`으로 표시(`watchMissing`·`watchChangeLabel`·`watchDetailLabel`).
+  - 야후 파이낸스 종목 기호(`^VIX`·`005930.KS`·`BRK-B`·`KRW=X`·`CL=F`)의 `^ . - =`를 허용하되 `/ ? # 공백 ..`·과도한 길이는 거절하고, 경로에는 각 기호를 UTF-8 URL 인코딩해서 넣습니다(`validSymbol`).
+- **버전**: `versionName 5.0.13` / `versionCode 65`, `User-Agent` `Linkong/5.0.13 (Android)`, 설정 화면 하단 표기 `v5.0.13`.
+- **시험**: `gradle :app:testDebugUnitTest --offline --no-daemon` — **753 tests, 0 fail, 0 error, 1 skip(기존)**. `GemsSentimentTest`에 계기판 각도·바늘 색, 한글 상태 라벨(영문 등급 비노출), `ma_trend` 라벨, 관심종목 빈 시세, 야후 종목 기호 허용·거절·인코딩, 반원 계기판 연결·옛 글자 제거·상태 알약 레이아웃 시험 6개를 추가했습니다.
+
 ## v5.0.12 변경 (versionCode 64) — GEMS 시장 심리·타이밍 대시보드 (공포·탐욕 · 종합 타이밍 · 핵심 지표 · 뉴스 · 관심종목)
 
 금콩 측 요청으로 GEMS 탭 **맨 위**에 시장 심리·타이밍 카드를 추가한 빌드입니다. 태콩(`@taekong4`) 백엔드와 맞춘 `GET /api/gems/market-sentiment?symbols=490470`을 오라클 중계 주소와 기존 `GEMS_RELAY_TOKEN` Bearer로 **읽기만** 합니다. `applicationId("com.taekyeong.phonelink")`와 고정 서명(`KEYSTORE_*`, `CN=Linkong`) 설정은 그대로라 기존 앱 위에 덮어쓰기 설치됩니다. 아래의 기존 GEMS 화면(시장 한눈에 · 원격 상태 · 실거래/스냅샷/게이트웨이 카드)은 그대로 유지합니다.

@@ -5,10 +5,10 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
-import android.graphics.Shader
+import android.graphics.SweepGradient
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -23,6 +23,8 @@ import java.util.Locale
 
 /**
  * v5.0.12 — GEMS 탭 맨 위 **시장 심리·타이밍 대시보드** 카드.
+ * v5.0.13 — 공포·탐욕을 미국·한국 2열 반원 계기판([GemsSentimentDialView])으로 바꾸고,
+ *            영문 등급·하단 0/100 글자 제거, 관심종목 빈 시세는 `-` · `데이터 없음`.
  *
  * 기존 GEMS 화면(시장 한눈에 · 원격 상태 · 운용 현황 · 실거래/스냅샷/게이트웨이 카드)은
  * 그대로 두고, 그 위에 시장 심리 API(`GET /api/gems/market-sentiment`)에서 읽은
@@ -279,51 +281,56 @@ internal class GemsSentimentUi {
         }
     }
 
-    /** 1. 공포·탐욕 게이지 — 미국 · 한국. */
+    /** 1. 공포·탐욕 — v5.0.13 미국 · 한국 2열 반원 계기판(눈금형 게이지) 카드. */
     private fun drawFearGreed(ui: GemsDeskUi, card: LinearLayout, snap: GemsSentiment.Snapshot) {
         with(ui) {
             card.txt("공포·탐욕 지수", 13, GemsD.INK, true)
-            for ((label, fg) in listOf("미국" to snap.us, "한국" to snap.kr)) {
-                val score = fg?.score
+            val row = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL }
+            val entries = listOf(
+                Triple("미국", snap.us, "CNN Fear & Greed"),
+                Triple("한국", snap.kr, "KOSPI·환율·VIX 합성")
+            )
+            for ((index, entry) in entries.withIndex()) {
+                val country = entry.first
+                val fg = entry.second
+                val fallbackSource = entry.third
+                val status = GemsSentiment.fearGreedStatus(fg)
+                val score = fg?.score?.takeIf { it.isFinite() }
+                val cell = column().apply {
+                    background = bg(GemsD.TRACK_WARM, 16, GemsD.BORDER, 1)
+                    setPadding(dp(8), dp(8), dp(8), dp(2))
+                }
                 val head = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
                 head.addView(TextView(a).apply {
-                    text = label; textSize = 12.5f; setTextColor(GemsD.INK); setTypeface(typeface, Typeface.BOLD)
+                    text = country
+                    textSize = 13.5f
+                    setTextColor(GemsD.INK)
+                    setTypeface(typeface, Typeface.BOLD)
+                    maxLines = 1
+                }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    marginEnd = dp(4)
+                })
+                head.addView(TextView(a).apply {
+                    text = GemsSentiment.fearGreedSource(fg, fallbackSource)
+                    textSize = 9.5f
+                    setTextColor(GemsD.SUB)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    gravity = Gravity.END
                 }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-                head.addView(TextView(a).apply {
-                    text = GemsSentiment.formatScore(score)
-                    textSize = 16f
-                    setTextColor(fearGreedColor(score))
-                    setTypeface(typeface, Typeface.BOLD)
-                }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) })
-                head.addView(TextView(a).apply {
-                    text = when {
-                        fg == null -> "미수신"
-                        fg.label.isNotBlank() -> fg.label
-                        else -> ""
+                cell.addView(head, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+                cell.addView(
+                    GemsSentimentDialView(a, score, status, fearGreedColor(score)),
+                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = dp(1)
                     }
-                    textSize = 12f
-                    setTextColor(if (fg == null) GemsD.SUB else fearGreedColor(score))
-                    setTypeface(typeface, Typeface.BOLD)
+                )
+                row.addView(cell, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
+                    if (index == 0) marginEnd = dp(7)
                 })
-                card.addView(head, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                    topMargin = dp(8)
-                })
-                card.addView(GemsSentimentGauge(a, score), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(16)).apply {
-                    topMargin = dp(1)
-                })
-                val bits = ArrayList<String>()
-                if (fg != null && fg.rating.isNotBlank() && fg.rating != fg.label) bits.add(fg.rating)
-                if (fg != null && fg.source.isNotBlank()) bits.add("출처 " + fg.source)
-                if (bits.isNotEmpty()) card.txt(bits.joinToString(" · "), 10, GemsD.SUB)
             }
-            val scale = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL }
-            scale.addView(TextView(a).apply { text = "0 · 극단적 공포"; textSize = 10f; setTextColor(GemsD.SUB_LIGHT) },
-                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            scale.addView(TextView(a).apply { text = "중립"; textSize = 10f; setTextColor(GemsD.SUB_LIGHT) })
-            scale.addView(TextView(a).apply { text = "극단적 탐욕 · 100"; textSize = 10f; setTextColor(GemsD.SUB_LIGHT) },
-                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { gravity = Gravity.END })
-            card.addView(scale, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(2)
+            card.addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(6)
             })
         }
     }
@@ -509,21 +516,19 @@ internal class GemsSentimentUi {
                     text = title; textSize = 14f; setTextColor(GemsD.INK); setTypeface(typeface, Typeface.BOLD)
                     maxLines = 1; ellipsize = TextUtils.TruncateAt.END
                 }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
+                val missing = GemsSentiment.watchMissing(w)
                 top.addView(TextView(a).apply {
-                    text = GemsSentiment.formatChange(w.changePct)
+                    text = GemsSentiment.watchChangeLabel(w)
                     textSize = 13f
-                    setTextColor(changeColor(w.changePct))
+                    setTextColor(if (missing) GemsD.SUB else changeColor(w.changePct))
                     setTypeface(typeface, Typeface.BOLD)
                 })
                 cell.addView(top)
-                val bits = ArrayList<String>()
-                bits.add("현재가 " + GemsSentiment.formatPrice(w.price))
-                bits.add("RSI " + GemsSentiment.formatDecimal(w.rsi14))
-                if (w.maStatus.isNotBlank()) bits.add("이평선 " + w.maStatus)
-                bits.add(w.signal.label)
                 cell.addView(TextView(a).apply {
-                    text = bits.joinToString("  ·  ")
-                    textSize = 11.5f; setTextColor(GemsD.MID); setPadding(0, dp(3), 0, 0)
+                    text = GemsSentiment.watchDetailLabel(w)
+                    textSize = 11.5f
+                    setTextColor(if (missing) GemsD.SUB else GemsD.MID)
+                    setPadding(0, dp(3), 0, 0)
                 })
                 card.addView(cell, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                     topMargin = dp(6)
@@ -572,59 +577,158 @@ internal class GemsSentimentUi {
 }
 
 /**
- * 공포·탐욕 게이지 막대 — 0(공포·파랑) → 50(중립·회색) → 100(탐욕·빨강) 그라데이션 위에
- * 점수 위치를 흰 점으로 표시한다. 점수가 없으면 빈 회색 트랙.
+ * v5.0.13 — 공포·탐욕 반원 계기판(눈금형 게이지).
+ *
+ * 0(왼쪽) → 100(오른쪽) 반원 아크를 파랑 → 하늘 → 연회색 → 주황 → 빨강 그라데이션으로 그리고,
+ * 안쪽에 0·25·50·75·100 큰 눈금과 숫자, 5단위 잔눈금을 그린다. 값에 맞춰 가운데 바늘을 돌리고
+ * 아래에 큰 점수와 한글 상태를 적는다. 점수가 없으면 바늘 없이 `-` · `데이터 없음`.
  */
-internal class GemsSentimentGauge(context: Context, private val score: Double?) : View(context) {
+internal class GemsSentimentDialView(
+    context: Context,
+    private val score: Double?,
+    private val status: String,
+    private val statusColor: Int
+) : View(context) {
 
-    private val d = resources.displayMetrics.density
-    private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val markerFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
-    private val markerStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val dm = resources.displayMetrics
+    private val d = dm.density
+    private val sp = dm.scaledDensity
+
+    private val arcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 2f * d
-        color = GemsD.INK
+        strokeCap = Paint.Cap.BUTT
     }
+    private val majorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = GemsD.INK
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val minorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = 0xFFB9B7C2.toInt()
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val numberPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = GemsD.SOFT
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    private val needlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val hubFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.WHITE
+    }
+    private val hubRing = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val scorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = GemsD.INK
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    private val statusPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    private val needlePath = Path()
+    private val arcRect = RectF()
+
+    private val shown: Boolean get() = score != null && score.isFinite()
+
+    private fun sidePad(): Float = 5f * d
+    private val topPad: Float get() = 6f * d
+    private val arcStroke: Float get() = 8f * d
+
+    private fun radiusFor(widthPx: Int): Float =
+        ((widthPx - 2f * sidePad() - arcStroke) / 2f).coerceAtLeast(1f)
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec)
-        val h = resolveSize((16f * d).toInt(), heightMeasureSpec)
+        val r = radiusFor(w)
+        val want = (topPad + arcStroke + r + 49f * d).toInt()
+        val h = resolveSize(want, heightMeasureSpec)
         setMeasuredDimension(w, h)
     }
 
     override fun onDraw(canvas: Canvas) {
-        if (width <= 0) return
-        val barHeight = 8f * d
-        val top = (height - barHeight) / 2f
-        val radius = barHeight / 2f
-        val rect = RectF(0f, top, width.toFloat(), top + barHeight)
-        barPaint.style = Paint.Style.FILL
+        val w = width.toFloat()
+        if (w <= 0f) return
+        val r = radiusFor(width)
+        val cx = w / 2f
+        val cy = topPad + arcStroke / 2f + r
+        val accent = if (shown && GemsSentiment.greedDial(score, status)) GemsD.UP else GemsD.NAVY
 
-        val value = score
-        if (value == null || !value.isFinite()) {
-            barPaint.color = GemsD.TRACK
-            canvas.drawRoundRect(rect, radius, radius, barPaint)
-            return
-        }
-        val fraction = (value.coerceIn(0.0, 100.0) / 100.0).toFloat()
-        barPaint.shader = LinearGradient(
-            0f, 0f, width.toFloat(), 0f,
+        // 1) 반원 아크 — 왼쪽(0) 파랑 → 위(50) 연회색 → 오른쪽(100) 빨강.
+        arcRect.set(cx - r, cy - r, cx + r, cy + r)
+        arcPaint.strokeWidth = arcStroke
+        arcPaint.shader = SweepGradient(
+            cx, cy,
             intArrayOf(
-                0xFF3B82F6.toInt(), // 공포 — 파랑
-                0xFF9EC5FF.toInt(),
-                0xFFD8D5DE.toInt(), // 중립 — 회색
-                0xFFFFB36B.toInt(),
-                0xFFF04452.toInt()  // 탐욕 — 빨강
+                0xFF4A90E2.toInt(), // 0 — 파랑 (왼쪽)
+                0xFF4A90E2.toInt(),
+                0xFF9CC7F2.toInt(), // 25 — 하늘
+                0xFFD9D6D2.toInt(), // 50 — 연회색 (위)
+                0xFFF59A4A.toInt(), // 75 — 주황
+                0xFFE8453C.toInt()  // 100 — 빨강 (오른쪽)
             ),
-            floatArrayOf(0f, 0.25f, 0.5f, 0.75f, 1f),
-            Shader.TileMode.CLAMP
+            floatArrayOf(0f, 0.5f, 0.625f, 0.75f, 0.875f, 1f)
         )
-        canvas.drawRoundRect(rect, radius, radius, barPaint)
-        barPaint.shader = null
+        canvas.drawArc(arcRect, 180f, 180f, false, arcPaint)
+        arcPaint.shader = null
 
-        val cx = (width * fraction).coerceIn(6f * d, (width - 6f * d).coerceAtLeast(6f * d))
-        val markerRadius = 5.5f * d
-        canvas.drawCircle(cx, height / 2f, markerRadius, markerFill)
-        canvas.drawCircle(cx, height / 2f, markerRadius, markerStroke)
+        // 2) 눈금 — 5단위 잔눈금, 25단위 큰 눈금(0·25·50·75·100)과 숫자.
+        val tickOuter = r - arcStroke / 2f - 3f * d
+        majorPaint.strokeWidth = 1.8f * d
+        minorPaint.strokeWidth = 1.1f * d
+        numberPaint.textSize = 8.5f * sp
+        for (v in 0..100 step 5) {
+            val theta = Math.toRadians((180f + 1.8f * v).toDouble())
+            val cos = kotlin.math.cos(theta).toFloat()
+            val sin = kotlin.math.sin(theta).toFloat()
+            val major = v % 25 == 0
+            val len = (if (major) 9f else 5f) * d
+            val paint = if (major) majorPaint else minorPaint
+            val r0 = tickOuter - len
+            canvas.drawLine(cx + r0 * cos, cy + r0 * sin, cx + tickOuter * cos, cy + tickOuter * sin, paint)
+            if (major) {
+                val rNum = (r0 - 9f * d).coerceAtLeast(7f * d)
+                val tx = cx + rNum * cos
+                val ty = cy + rNum * sin + numberPaint.textSize * 0.36f
+                canvas.drawText(v.toString(), tx, ty, numberPaint)
+            }
+        }
+
+        // 3) 가운데 바늘 + 빈 원 허브. 점수가 없으면 바늘을 그리지 않는다.
+        val hubRadius = 5.2f * d
+        if (shown) {
+            val tip = tickOuter.coerceAtLeast(hubRadius + 3f * d)
+            val halfBase = 2.9f * d
+            needlePaint.color = accent
+            needlePath.reset()
+            needlePath.moveTo(cx, cy - tip)
+            needlePath.lineTo(cx - halfBase, cy + 1.5f * d)
+            needlePath.lineTo(cx + halfBase, cy + 1.5f * d)
+            needlePath.close()
+            canvas.save()
+            canvas.rotate(GemsSentiment.dialRotationDeg(score), cx, cy)
+            canvas.drawPath(needlePath, needlePaint)
+            canvas.restore()
+            canvas.drawCircle(cx, cy, hubRadius, hubFill)
+            hubRing.strokeWidth = 2.4f * d
+            hubRing.color = accent
+            canvas.drawCircle(cx, cy, hubRadius, hubRing)
+        } else {
+            canvas.drawCircle(cx, cy, hubRadius, hubFill)
+            hubRing.strokeWidth = 2f * d
+            hubRing.color = GemsD.SUB_LIGHT
+            canvas.drawCircle(cx, cy, hubRadius, hubRing)
+        }
+
+        // 4) 아래 큰 점수 · 한글 상태.
+        val scoreText = GemsSentiment.fearGreedScoreText(score)
+        scorePaint.textSize = ((width / d) / 5.2f).coerceIn(18f, 28f) * sp
+        val scoreY = cy + 26f * d
+        canvas.drawText(scoreText, cx, scoreY, scorePaint)
+        statusPaint.textSize = 12f * sp
+        statusPaint.color = if (shown) statusColor else GemsD.SUB
+        canvas.drawText(status.ifBlank { "데이터 없음" }, cx, scoreY + 17f * d, statusPaint)
     }
 }
