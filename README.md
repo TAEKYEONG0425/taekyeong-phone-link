@@ -45,6 +45,27 @@ AI는 **Gemini API 직결**(`generativelanguage.googleapis.com`)로 동작하며
 - 시스템 프롬프트: `app/src/main/assets/ai_guide.txt`
 - **GEMS 검색 이력 (v4.8.1)**: `searchers.closing_scan`(종가 검색 **전체** 결과·검색기별 중복·제외 사유·최종 압축 후보) · `search_history.session`(장중 누적 포착·최초/최근 시각·가격·6호 뉴스·AI 판단 이력) · `system.system.live_scan`(지금 장중 포착, `ttl`·`authority`) · `system.system.funnel`(전체 포착 ↔ 유료 AI 분석 대상)을 화면에 붙였다. 큰 목록은 `zlib+base64` 를 앱에서 풀고 `bytes` 길이를 검증하며, 검색기·중복 수·종목·날짜로 조회한다. 날짜별 이력은 오라클 `GET /api/gems/scan-days`·`scan-log/{day}` 를 먼저, PC 사설 `GET /api/v1/swing/scan-log/{day}/{group}` 을 다음으로 부른다. 이력 화면에는 주문·취소·검토 제출 버튼이 없다
 
+## v5.0.12 변경 (versionCode 64) — GEMS 시장 심리·타이밍 대시보드 (공포·탐욕 · 종합 타이밍 · 핵심 지표 · 뉴스 · 관심종목)
+
+금콩 측 요청으로 GEMS 탭 **맨 위**에 시장 심리·타이밍 카드를 추가한 빌드입니다. 태콩(`@taekong4`) 백엔드와 맞춘 `GET /api/gems/market-sentiment?symbols=490470`을 오라클 중계 주소와 기존 `GEMS_RELAY_TOKEN` Bearer로 **읽기만** 합니다. `applicationId("com.taekyeong.phonelink")`와 고정 서명(`KEYSTORE_*`, `CN=Linkong`) 설정은 그대로라 기존 앱 위에 덮어쓰기 설치됩니다. 아래의 기존 GEMS 화면(시장 한눈에 · 원격 상태 · 실거래/스냅샷/게이트웨이 카드)은 그대로 유지합니다.
+
+- **공포·탐욕 게이지 (`GemsSentimentGauge`)**: `fearGreed.us`·`fearGreed.kr`의 0~100 점수 바(파랑 공포 → 회색 중립 → 빨강 탐욕) + 점수·라벨·`rating`·`source`. 서버가 `label`을 비우면 점수로 `극단적 공포 · 공포 · 중립 · 탐욕 · 극단적 탐욕`을 고릅니다. 점수는 0~100으로 자릅니다.
+- **종합 타이밍 배지**: `verdict.action` `buy` → **분할매수 구간**(초록) · `watch` → **관망**(주황) · `caution` → **과열·주의**(빨강) · 그 밖/모르는 값 → 판단 대기(회색). 점수(`verdict.score`)가 있으면 `OO점`, 한줄 근거(`verdict.reason`)와 서버 라벨(`verdict.label`)을 함께 보여 줍니다.
+- **핵심 지표 4종 신호등**: `indicators[]`를 2열 카드로 — 초록(`good`)·노랑(`neutral`)·빨강(`caution`)·회색(모름) 신호 점 + 이름·값·`note`. 서버가 `label`을 비우면 키(`vix`·`usdkrw`·`ma_alignment`·`rsi14`)로 `VIX 변동성 · 원/달러 · 이평선 배열 · RSI(14)`를 채웁니다.
+- **뉴스 심리 요약**: 톤 배지(`toneLabel`, 없으면 `tone`) + 한줄 요약(`summary`) + 헤드라인 최대 6건. 헤드라인의 `url`이 `http`/`https`이고 호스트가 있을 때만 파랗게 눌러 외부 브라우저로 열고, `javascript:`·`file:`·`data:`·`intent:`·상대 주소는 링크로 만들지 않습니다(`GemsSentiment.safeUrl`).
+- **관심종목 미니 체크**: `watchlist[]`의 이름·종목코드 · 현재가 · 등락률(국내 관례 빨강↑/파랑↓) · RSI(14) · 이평선 상태(`maStatus`) · 신호.
+- **새로고침**: 카드 머리의 `↻` 버튼과 기존 GEMS 상단 `↻`(`GemsPanel.refresh(force=true)`) 모두 시장 심리를 다시 읽습니다. 진행 중에 다시 누르면 끝난 뒤 한 번 더 읽고, 응답은 `cacheTtlSec`(기본 300초, 60~900초로 제한) 동안 재사용합니다.
+- **상태 처리 — 어떤 실패에도 크래시·빈 화면이 없습니다**:
+  - 로딩: `시장 심리를 불러오고 있어요…`
+  - HTTP 404(미배포): `시장 심리 API가 아직 서버에 배포되지 않았습니다(HTTP 404)` + 「다시 시도」
+  - HTTP 502·503·5xx·타임아웃·연결 실패·비-JSON·`{ok:false}`: 사유 안내 + 「다시 시도」
+  - 중계 토큰 미설정: 네트워크를 부르지 않고 `GEMS 중계 토큰이 비어 있습니다 · GEMS 탭 오른쪽 위 ⚙ 설정에서 중계 토큰을 넣어 주세요`
+  - 직전 성공 값이 있으면 실패해도 지우지 않고 `최신 갱신 실패 · 이전 값 표시` 배너와 함께 남깁니다
+  - 필드가 빠지거나 `null`·빈 배열·모르는 `action`/`signal`이어도 섹션별로 `미수신`/`판단 대기`로 안전하게 표시
+- **새 파일**: `GemsSentiment.kt`(순수 해석·경로·URL 검증·오류 문구·표시 숫자), `GemsSentimentUi.kt`(카드·게이지·상태), `GemsSentimentTest.kt`(18개 시험). `GemsPanel.kt`는 `sentiment.mount`를 「시장 한눈에」보다 먼저 두고 `detach()`·`refresh()`를 연결했습니다.
+- **버전**: `versionName 5.0.12` / `versionCode 64`, `User-Agent` `Linkong/5.0.12 (Android)`, 설정 화면 하단 표기 `v5.0.12`.
+- **시험**: `gradle :app:testDebugUnitTest --offline --no-daemon` — **747 tests, 0 fail, 0 error, 1 skip(기존)**. `GemsSentimentTest`가 정상 JSON, 부분 누락·null, 문자열/숫자/잘못된 타입, `action`/`signal` 매핑, 공포·탐욕 경계, 404(미배포)·5xx·401·연결 실패·비-JSON·`ok:false`, URL 검증, 경로·종목 코드, 표시 숫자, GEMS 탭 최상단 연결을 확인합니다.
+
 ## v5.0.11 변경 (versionCode 63) — 업무판 방 카드 AI 오피스 펼침 화면 잘림 수정 (폭에 맞춰 높이 자동)
 
 갤럭시 Z 폴드7을 펼친 넓은 카드에서 방 카드 안 AI 오피스 화면의 아래쪽(흐름도·버튼)이 반으로 잘리던 문제를 고친 빌드입니다. `applicationId("com.taekyeong.phonelink")`와 고정 서명(`KEYSTORE_*`, `CN=Linkong`) 설정은 그대로라 기존 앱 위에 덮어쓰기 설치됩니다.

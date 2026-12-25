@@ -204,6 +204,8 @@ class GemsPanel(private val host: GemsHost) {
     private var pendingForceRefresh = false
     private var menu: String = MENU_SYSTEM
     private val markets = GemsMarkets()
+    /** v5.0.12 — GEMS 탭 맨 위 시장 심리·타이밍 대시보드(오라클 중계 `/api/gems/market-sentiment`). */
+    private val sentiment = GemsSentimentUi()
     private var showFills = false
     private var lastActivity: Activity? = null
     /** v4.8.1 검색 이력 화면의 조회 조건(검색기·중복·종목·날짜) — 다시 그려도 남긴다. */
@@ -273,6 +275,8 @@ class GemsPanel(private val host: GemsHost) {
         }
         if (snapshot == null && !loading) render(activity)
         if (force && menu == MENU_SYSTEM && snapshot != null) markets.refresh()
+        // v5.0.12 — 상단 ↻ 를 누르면 시장 심리 카드도 함께 다시 읽는다.
+        if (force && menu == MENU_SYSTEM && snapshot != null) sentiment.refresh()
         if (loading) {
             // v5.0.4 — 읽는 중에 ↻ 를 눌러도 무시하지 않는다. 지금 요청이 끝나면 곧바로 한 번 더 읽는다.
             if (force) pendingForceRefresh = true
@@ -622,12 +626,16 @@ class GemsPanel(private val host: GemsHost) {
         guard(activity, "GEMS 메뉴") { renderNav(activity) }
         guard(activity, "실거래 스위치") { updateLiveControl(activity) }
         markets.detach()
+        sentiment.detach()
         val desk=deskData ?: GemsDeskData(snapshot?.relay, snapshot?.link ?: GemsLink.Info.UNKNOWN)
         val workspace=GemsHome(activity,box,desk,{menu=it;render(activity)},{render(activity)},diagUi)
         val scan=GemsScanUi(activity,box,desk,scanState){render(activity)}
         // v4.8.4 — 홈에서는 「시장 한눈에」를 맨 위에 둔다. 시세가 늦게 와도 이 카드만 다시 그리고
         //           (host 컨테이너) 아래 운용 현황 카드는 그대로 남는다.
         if (menu == MENU_SYSTEM && box.isShown) {
+            // v5.0.12 — GEMS 탭 맨 위에 시장 심리·타이밍 대시보드(공포·탐욕 · 타이밍 · 지표 · 뉴스 · 관심종목).
+            // 아래 「시장 한눈에」·원격 상태·운용 현황 카드는 그대로 유지한다.
+            guard(activity, "시장 심리") { sentiment.mount(activity, box) }
             guard(activity, "시장 한눈에") {
                 markets.mount(activity, box, true) {
                     menu = MENU_MARKET
