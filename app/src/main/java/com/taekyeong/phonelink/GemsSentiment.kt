@@ -137,16 +137,34 @@ internal object GemsSentiment {
     // ------------------------------------------------------------ 경로·URL
 
     /**
+     * v5.0.13 — 종목 코드 검증. 국내 코드·미국 티커(`AAPL`)에 더해 야후 파이낸스 기호
+     * (`^VIX`·`^KS11`·`005930.KS`·`BRK-B`·`KRW=X`·`CL=F`)의 `^`, `.`, `-`, `=` 를 허용한다.
+     * `/`, `?`, `#`, 공백, `..` 같은 경로 이동·주입 기호는 거절한다.
+     */
+    private val SYMBOL_RE = Regex("[0-9A-Za-z^.=_-]{1,20}")
+
+    /** 종목 코드 하나가 안전한 모양인가 — 알파벳·숫자를 최소 하나 품고 `..` 가 없어야 한다. */
+    fun validSymbol(raw: String): Boolean {
+        val code = raw.trim()
+        if (code.isEmpty() || code.length > 20) return false
+        if (code.contains("..")) return false
+        if (!SYMBOL_RE.matches(code)) return false
+        return code.any { it.isLetterOrDigit() }
+    }
+
+    /**
      * `GET /api/gems/market-sentiment?symbols=490470`.
-     * 종목 코드는 영숫자 1~12자만 받고, 비거나 이상값뿐이면 기본 관심종목으로 돌아간다.
+     * 종목 코드는 [validSymbol] 을 통과한 것만 받고, 비거나 이상값뿐이면 기본 관심종목으로 돌아간다.
+     * 기호는 각각 UTF-8 URL 인코딩해서 보낸다(`^VIX` → `%5EVIX`, `KRW=X` → `KRW%3DX`).
      */
     fun path(symbols: String = DEFAULT_SYMBOLS): String {
         val clean = symbols.split(',')
             .map { it.trim() }
-            .filter { it.matches(Regex("[0-9A-Za-z]{1,12}")) }
+            .filter { validSymbol(it) }
             .distinct()
             .ifEmpty { listOf(DEFAULT_SYMBOLS) }
-        return PATH + "?symbols=" + clean.joinToString(",")
+        val encoded = clean.map { java.net.URLEncoder.encode(it, "UTF-8") }
+        return PATH + "?symbols=" + encoded.joinToString(",")
     }
 
     /**
@@ -391,6 +409,7 @@ internal object GemsSentiment {
         "vix", "vix_volatility", "vix_vol", "volatility" -> "VIX 변동성"
         "usdkrw", "usd_krw", "usd/krw", "usdkrw_rate", "fx", "exchange", "won_dollar" -> "원/달러"
         "ma", "ma_status", "ma_alignment", "moving_average", "moving_averages" -> "이평선 배열"
+        "ma_trend", "ma_direction", "ma_slope" -> "이평선 추세"
         "rsi", "rsi14", "rsi_14" -> "RSI(14)"
         else -> ""
     }
@@ -431,6 +450,97 @@ internal object GemsSentiment {
         value == null || !value.isFinite() -> "--"
         abs(value - value.roundToInt()) < 0.005 -> value.roundToInt().toString()
         else -> BigDecimal(value).setScale(2, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
+    }
+
+    // ------------------------------------------------------------ v5.0.13 반원 계기판 · 한글 상태
+
+    /** 글자에 한글이 들어 있는가 — 한글 라벨은 서버 문구를 그대로 보여 준다. */
+    fun hasHangul(text: String?): Boolean {
+        val s = text ?: return false
+        return s.any { (it in '가'..'힣') || (it in 'ㄱ'..'ㅣ') }
+    }
+    /** 영문 공포·탐욕 등급(`neutral`·`greed`·`extreme fear` …)을 한글 상태로 바꾼다. 모르면 null. */
+    fun koreanRating(raw: String?): String? {
+        val key = raw?.trim()?.lowercase(Locale.ROOT)
+            ?.replace('_', ' ')?.replace('-', ' ')
+            ?.replace(Regex(" +"), " ")
+            ?: return null
+        return when (key) {
+            "extreme fear", "extremefear", "panic" -> "극단적 공포"
+            "fear" -> "공포"
+            "neutral", "average", "fair" -> "중립"
+            "greed" -> "탐욕"
+            "extreme greed", "extremegreed", "euphoria" -> "극단적 탐욕"
+            else -> null
+        }
+    }
+
+    /**
+     * 화면에 보여 줄 한글 상태 한 마디 — 영문 등급(`neutral`·`greed`·`unknown`)은 절대 그대로 내보내지 않는다.
+     * 서버 `label` 이 한글이면 그대로, 영문이면 [koreanRating], 모르면 점수로 [fearGreedLabel].
+     */
+    fun displayStatus(label: String?, rating: String?, score: Double?): String {
+        for (raw in listOf(label, rating)) {
+            val text = raw?.trim().orEmpty()
+            if (text.isEmpty()) continue
+            if (hasHangul(text)) return text
+            koreanRating(text)?.let { return it }
+        }
+        return fearGreedLabel(score)
+    }
+
+    /** 공포·탐욕 카드의 상태 한 줄 — 자료가 없으면 `데이터 없음`. */
+    fun fearGreedStatus(fg: FearGreed?): String {
+        if (fg == null) return "데이터 없음"
+        return displayStatus(fg.label, fg.rating, fg.score).ifBlank { "데이터 없음" }
+    }
+
+    /** 공포·탐욕 점수 글자 — 없으면 `-`. */
+    fun fearGreedScoreText(score: Double?): String =
+        if (score == null || !score.isFinite()) "-" else formatScore(score)
+
+    /** 카드 머리의 출처 — 서버 `source` 가 비면 기본 출처를 쓴다. */
+    fun fearGreedSource(fg: FearGreed?, fallback: String): String =
+        fg?.source?.trim()?.takeIf { it.isNotEmpty() } ?: fallback
+
+    /** 계기판 바늘을 탐욕 색(빨강)으로 그릴 구간인가 — 점수 56 이상이거나 상태가 탐욕·greed. */
+    fun greedDial(score: Double?, status: String?): Boolean {
+        if (score != null && score.isFinite() && score >= 56.0) return true
+        val text = status?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        return text.contains("탐욕") || text.contains("greed")
+    }
+
+    /** 반원 계기판 각도 — 0점은 왼쪽(180°), 50점은 위(90°), 100점은 오른쪽(0°). 없으면 NaN. */
+    fun dialAngleDeg(score: Double?): Float {
+        if (score == null || !score.isFinite()) return Float.NaN
+        val fraction = score.coerceIn(0.0, 100.0).toFloat() / 100f
+        return 180f - 180f * fraction
+    }
+
+    /** 바늘 회전각 — 위쪽(50점)이 0°, 왼쪽(0점) -90°, 오른쪽(100점) +90°. 없으면 NaN. */
+    fun dialRotationDeg(score: Double?): Float {
+        val angle = dialAngleDeg(score)
+        return if (angle.isNaN()) Float.NaN else 90f - angle
+    }
+
+    // ------------------------------------------------------------ v5.0.13 관심종목 빈 값
+
+    /** 관심종목 시세를 못 받았는가 — 신호 모름(`unknown`)이고 가격이 없거나 0 이하. */
+    fun watchMissing(w: Watch): Boolean =
+        w.signal == Signal.UNKNOWN && (w.price == null || !w.price.isFinite() || w.price <= 0.0)
+
+    /** 관심종목 등락률 글자 — 시세 실패면 `-`. */
+    fun watchChangeLabel(w: Watch): String = if (watchMissing(w)) "-" else formatChange(w.changePct)
+
+    /** 관심종목 아랫줄 — 시세 실패면 `데이터 없음`, 아니면 현재가·RSI·이평선·신호. */
+    fun watchDetailLabel(w: Watch): String {
+        if (watchMissing(w)) return "데이터 없음"
+        val bits = ArrayList<String>()
+        bits.add("현재가 " + formatPrice(w.price))
+        bits.add("RSI " + formatDecimal(w.rsi14))
+        if (w.maStatus.isNotBlank()) bits.add("이평선 " + w.maStatus)
+        bits.add(w.signal.label)
+        return bits.joinToString("  ·  ")
     }
 
     /** RSI 같은 소수 지표 — `41.5`, 없으면 `--`. */

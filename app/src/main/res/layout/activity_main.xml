@@ -1077,6 +1077,7 @@
                         android:textSize="14sp" />
                 </LinearLayout>
 
+                <!-- v5.0.13: 좁은 폰에서 두 줄로 넘칠 때 아래 줄이 잘리지 않게 maxLines/ellipsize 고정을 풀고 여백·줄 간격을 준다. -->
                 <TextView
                     android:id="@+id/tvGemsStatus"
                     android:layout_width="match_parent"
@@ -1085,9 +1086,11 @@
                     android:layout_marginTop="0dp"
                     android:layout_marginEnd="14dp"
                     android:background="@drawable/bg_gems_card"
-                    android:ellipsize="end"
-                    android:maxLines="1"
-                    android:padding="10dp"
+                    android:lineSpacingExtra="2dp"
+                    android:paddingStart="12dp"
+                    android:paddingTop="10dp"
+                    android:paddingEnd="12dp"
+                    android:paddingBottom="10dp"
                     android:text="○ 연결 확인 중 · 최신 -- · 실거래 --"
                     android:textColor="#8A8FA3"
                     android:textIsSelectable="true"
@@ -1870,7 +1873,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="14dp"
-                        android:text="v5.0.12 · taekyeong-phone-link"
+                        android:text="v5.0.13 · taekyeong-phone-link"
                         android:textColor="#94A3B8"
                         android:textSize="10.5sp" />
                 </LinearLayout>
