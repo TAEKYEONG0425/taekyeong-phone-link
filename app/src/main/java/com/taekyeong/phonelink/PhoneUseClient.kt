@@ -1,0 +1,433 @@
+package com.taekyeong.phonelink
+
+import android.content.Context
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.net.ConnectException
+import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
+import java.net.URL
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
+
+/**
+ * 원격 폰유즈 **수신기** (v5.0.14).
+ *
+ * 금콩 채팅이 서버(`aigit` `/api/phone-use/…`)에 넣어 둔 폰 조작 단계를 4초마다
+ * 가져와, 기존 [ToolExecutor] 로 실행하고 결과를 돌려준다. 새 실행 도구는 없다 —
+ * 일시정지·금융가드·자기창 보호가 [ToolExecutor.execute] 안에서 그대로 걸린다.
+ *
+ * - `GET {주소}/api/phone-use/next?device=z-fold7` — 다음 단계
+ * - `POST {주소}/api/phone-use/result` — 결과 · 승인 대기
+ *
+ * 도는 자리: [PhoneLinkAccessibilityService]가 켜져 있는 동안([start]) — 지시를
+ * 실행하는 손이 접근성 서비스다. 끄는 조건: 스위치가 꺼졌거나([Prefs.phoneUseOn],
+ * 기본 꺼짐), 토큰이 없거나 다른 열쇠와 겹치거나, ⏸ 일시정지 중이거나, 이미 다른
+ * 일(주인의 명령·홈허브 릴레이)을 하고 있을 때. 그때는 `GET` 자체를 보내지 않는다.
+ *
+ * 안전:
+ * - 단계는 [PhoneUseRelay.stepToTool] 화이트리스트만 도구로 옮긴다(좌표·제스처·방
+ *   메시지 읽기는 거절).
+ * - `tap_text`는 서버 필드와 무관하게 승인을 거친다([PhoneUseRelay.requiresApproval]).
+ *   실행 전 `{status:"awaiting_approval"}`을 2초 간격으로 다시 보내(최대 120초)
+ *   `approval:"approved"`가 왔을 때만 누른다. `denied`는 `denied`, 시간 초과는
+ *   `failed`로 보고한다.
+ * - `type_text` 전에는 화면을 새로 읽어 `ScreenReader.lastProtected` 또는 대상 노드의
+ *   `protected`를 확인하고, 보호된 칸이면 넣지 않는다.
+ * - 토큰은 폰에만 있고 로그·상태 줄·결과 본문에 남기지 않는다.
+ *
+ * 순수한 부분(주소·매핑·승인·파싱·결과·상태)은 [PhoneUseRelay]에 있고 기기 없이
+ * `gradle test`로 검증한다. 여기에는 안드로이드·네트워크·스레드만 둔다.
+ */
+object PhoneUseClient {
+
+    /** 다음 확인까지의 간격. */
+    private const val POLL_MS = 4_000L
+
+    /** 꺼져 있거나 설정이 덜 된 동안의 잠자기. 스위치를 켜면 다음 차례에 바로 붙는다. */
+    private const val IDLE_MS = 15_000L
+
+    private const val CONNECT_MS = 8_000
+    private const val READ_MS = 20_000
+
+    /** 승인 대기 중 다시 물어보는 간격과 전체 기다림. */
+    private const val APPROVAL_POLL_MS = 2_000L
+    private const val APPROVAL_WAIT_MS = 120_000L
+
+    private const val MAX_BYTES = 256 * 1024
+
+    private data class Reply(val code: Int, val body: String, val failure: String?) {
+        val ok: Boolean get() = failure == null && code in 200..299
+    }
+
+    private enum class Approval { APPROVED, DENIED, TIMED_OUT, CANCELLED }
+
+    @Volatile
+    private var started = false
+
+    /** 이 스레드는 접근성 서비스보다 오래 산다 — 서비스가 다시 붙으면 그대로 이어 쓴다. */
+    @Volatile
+    private var service: PhoneLinkAccessibilityService? = null
+
+    private var worker: Thread? = null
+
+    /** 마지막으로 적은 상태의 앞부분(시각 제외). 같은 내용이면 다시 쓰지 않는다. */
+    private var lastCore = ""
+    private var lastMinute = -1L
+
+    // ------------------------------------------------------------- 수명
+
+    /** 접근성 서비스가 붙을 때 부른다. 살아 있는 스레드가 있으면 서비스 참조만 갈아 끼운다. */
+    fun start(svc: PhoneLinkAccessibilityService) {
+        service = svc
+        started = true
+        if (worker?.isAlive == true) return
+        worker = Bg.start("phone-use") { loop() }
+    }
+
+    /** 서비스가 사라질 때. 스레드는 남겨 두고 [alive]가 거짓이 되어 곧바로 멈춘다. */
+    fun stop() {
+        service = null
+    }
+
+    // ------------------------------------------------------------- 루프
+
+    /** 접근성 서비스가 살아 있는가. */
+    private fun alive(): Boolean =
+        started && service != null && PhoneLinkAccessibilityService.instance != null
+
+    private fun loop() {
+        while (true) {
+            var wait = IDLE_MS
+            try {
+                val svc = service
+                val ctx = svc?.applicationContext
+                if (svc != null && ctx != null && ready(ctx)) {
+                    tick(ctx, svc)
+                    wait = POLL_MS
+                }
+            } catch (t: Throwable) {
+                CrashCatcher.noteGlobal("원격 폰유즈", t)
+            }
+            try {
+                Thread.sleep(wait)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return
+            }
+        }
+    }
+
+    /** 지금 단계를 가져가도 되는가 — 스위치·토큰·일시정지·다른 작업·접근성. */
+    private fun ready(ctx: Context): Boolean {
+        if (!Prefs.phoneUseOn(ctx)) return false
+        if (tokenOf(ctx) == null) return false
+        if (Prefs.isPaused(ctx)) return false
+        if (AgentEngine.isRunning()) return false
+        if (PhoneLinkAccessibilityService.instance == null) return false
+        return true
+    }
+
+    /** 저장된 폰유즈 토큰 — 다른 열쇠와 겹치거나 형식이 틀리면 null. */
+    private fun tokenOf(ctx: Context): String? = PhoneUseRelay.token(
+        Prefs.phoneUseToken(ctx),
+        listOf(
+            Prefs.gemsRelayToken(ctx),
+            Prefs.gemsControlToken(ctx),
+            Prefs.gemsSingleReviewToken(ctx),
+            Prefs.homehubRelayKey(ctx),
+            Prefs.officeKey(ctx)
+        )
+    )
+
+    /** 한 번: 다음 단계를 가져와 있으면 실행하고 결과를 돌려준다. */
+    private fun tick(ctx: Context, svc: PhoneLinkAccessibilityService) {
+        val base = GemsRelay.base(ctx)
+        val token = tokenOf(ctx) ?: return
+        val reply = http("GET", PhoneUseRelay.nextUrl(base), token, null)
+        if (!reply.ok) {
+            publish(ctx, failureLine(reply))
+            return
+        }
+        val next = PhoneUseRelay.parseNext(reply.body)
+        if (next.error != null) {
+            publish(ctx, "⚠️ " + next.error)
+            return
+        }
+        val step = next.step
+        if (step == null) {
+            publish(ctx, "● 연결됨 · 대기 0건")
+            return
+        }
+        handleStep(ctx, svc, base, token, next.stepId, step)
+    }
+
+    /** 단계 하나 — 매핑 → (필요하면) 승인 → 실행 → 결과 보고. */
+    private fun handleStep(
+        ctx: Context,
+        svc: PhoneLinkAccessibilityService,
+        base: String,
+        token: String,
+        stepId: String,
+        step: JSONObject
+    ) {
+        val action = step.optString("action", "").trim()
+        val label = PhoneUseRelay.actionLabel(action)
+        note(svc, "📱 원격 폰유즈 · " + label)
+        svc.flashBadge()
+        publish(ctx, "📱 $label 실행 중")
+
+        val mapping = PhoneUseRelay.stepToTool(step)
+        if (mapping == null) {
+            val why = "허용되지 않은 동작입니다: " + action.ifEmpty { "(빈 동작)" }
+            report(ctx, base, token, PhoneUseRelay.resultBody(stepId, PhoneUseRelay.STATUS_DENIED, why))
+            note(svc, "⛔ 원격 폰유즈 · " + why)
+            publish(ctx, "⛔ 거절 · " + label)
+            return
+        }
+        val (tool, args) = mapping
+
+        if (PhoneUseRelay.requiresApproval(step)) {
+            when (awaitApproval(ctx, svc, base, token, stepId, label)) {
+                Approval.APPROVED -> {}
+                Approval.DENIED -> {
+                    val why = "주인이 승인하지 않아 실행하지 않았습니다."
+                    report(ctx, base, token, PhoneUseRelay.resultBody(stepId, PhoneUseRelay.STATUS_DENIED, why))
+                    note(svc, "⛔ 원격 폰유즈 · " + why)
+                    publish(ctx, "⛔ 승인 거절 · " + label)
+                    return
+                }
+                Approval.TIMED_OUT -> {
+                    val why = "승인 시간이 초과되어 실행하지 않았습니다."
+                    report(ctx, base, token, PhoneUseRelay.resultBody(stepId, PhoneUseRelay.STATUS_FAILED, why))
+                    note(svc, "⚠️ 원격 폰유즈 · " + why)
+                    publish(ctx, "⚠️ 승인 시간 초과 · " + label)
+                    return
+                }
+                Approval.CANCELLED -> {
+                    publish(ctx, "⚠️ 중단됨 · " + label)
+                    return
+                }
+            }
+        }
+
+        // type_text 전 — 화면을 새로 읽어 보호된 칸인지 본다(비밀번호·OTP는 대신 넣지 않는다).
+        if (tool == "edit_text") {
+            val nodeId = args.optInt("node_id", -1)
+            val screen = try {
+                svc.readScreen().first
+            } catch (t: Throwable) {
+                ""
+            }
+            if (ScreenReader.lastProtected || PhoneUseRelay.isProtectedNode(screen, nodeId)) {
+                val why = "비밀번호·OTP 등 보호된 입력칸에는 대신 입력하지 않습니다."
+                report(ctx, base, token, PhoneUseRelay.resultBody(stepId, PhoneUseRelay.STATUS_DENIED, why))
+                note(svc, "⛔ 원격 폰유즈 · " + why)
+                publish(ctx, "⛔ 보호 입력칸 거절 · " + label)
+                return
+            }
+        }
+
+        val out = try {
+            ToolExecutor.execute(svc, tool, args, fromRelay = true)
+        } catch (t: Throwable) {
+            CrashCatcher.noteGlobal("원격 폰유즈 실행", t)
+            val why = "실행 중 오류: " + t.javaClass.simpleName
+            report(ctx, base, token, PhoneUseRelay.resultBody(stepId, PhoneUseRelay.STATUS_FAILED, why))
+            publish(ctx, "⚠️ " + why)
+            return
+        }
+        val ok = isOk(out)
+        val status = if (ok) PhoneUseRelay.STATUS_DONE else PhoneUseRelay.STATUS_FAILED
+        val message = out.short.trim().ifEmpty { if (ok) "실행했습니다." else "실행하지 못했습니다." }
+        report(ctx, base, token, PhoneUseRelay.resultBody(stepId, status, message, out.json, out.shot))
+        note(svc, (if (ok) "✅ " else "⚠️ ") + "원격 폰유즈 · " + oneLine(message, 70))
+        publish(ctx, (if (ok) "✅ " else "⚠️ ") + oneLine(message, 50))
+    }
+
+    /**
+     * 주인 승인을 기다린다 — `{status:"awaiting_approval"}`을 2초 간격으로 다시 보내고
+     * 응답의 `approval`이 `"approved"`면 [Approval.APPROVED], `"denied"`면 거절,
+     * 120초를 넘기면 [Approval.TIMED_OUT].
+     */
+    private fun awaitApproval(
+        ctx: Context,
+        svc: PhoneLinkAccessibilityService,
+        base: String,
+        token: String,
+        stepId: String,
+        label: String
+    ): Approval {
+        val deadline = System.currentTimeMillis() + APPROVAL_WAIT_MS
+        note(svc, "⏳ 원격 폰유즈 · 주인 승인 대기 · " + label)
+        while (alive()) {
+            if (System.currentTimeMillis() >= deadline) return Approval.TIMED_OUT
+            if (Prefs.isPaused(ctx) || AgentEngine.isRunning()) return Approval.CANCELLED
+            val body = PhoneUseRelay.resultBody(
+                stepId,
+                PhoneUseRelay.STATUS_AWAITING,
+                "주인 승인을 기다리는 중: " + label
+            )
+            val reply = http("POST", PhoneUseRelay.resultUrl(base), token, body)
+            if (reply.ok) {
+                when (PhoneUseRelay.parseApproval(reply.body)) {
+                    PhoneUseRelay.APPROVAL_APPROVED -> return Approval.APPROVED
+                    PhoneUseRelay.APPROVAL_DENIED -> return Approval.DENIED
+                }
+            } else if (reply.code == 401 || reply.code == 403 || reply.code == 404 ||
+                reply.code == 409 || reply.code == 410
+            ) {
+                // 토큰이 틀렸거나 단계가 이미 사라졌다 — 더 물어봐야 소용없다.
+                publish(ctx, failureLine(reply))
+                return Approval.CANCELLED
+            }
+            publish(ctx, "⏳ 승인 대기 중 · " + label)
+            try {
+                Thread.sleep(APPROVAL_POLL_MS)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return Approval.CANCELLED
+            }
+        }
+        return Approval.CANCELLED
+    }
+
+    /** 도구 결과가 성공인가 — JSON `ok` 값(해석하지 못하면 치명적 오류가 아닐 때만 성공). */
+    private fun isOk(out: ToolExecutor.Out): Boolean = try {
+        JSONObject(out.json).optBoolean("ok", false)
+    } catch (e: Exception) {
+        !out.fatal
+    }
+
+    private fun report(ctx: Context, base: String, token: String, body: String) {
+        val reply = http("POST", PhoneUseRelay.resultUrl(base), token, body)
+        if (!reply.ok) publish(ctx, "⚠️ 결과를 서버에 보내지 못했습니다: " + failureLine(reply))
+    }
+
+    // ------------------------------------------------------------- 표시
+
+    private fun publish(ctx: Context, core: String) {
+        val minute = System.currentTimeMillis() / 60_000L
+        if (core == lastCore && minute == lastMinute) return
+        lastCore = core
+        lastMinute = minute
+        try {
+            Prefs.setPhoneUseStatus(
+                ctx,
+                core + " · " + HomeHubRelay.clock(System.currentTimeMillis())
+            )
+        } catch (t: Throwable) {
+            CrashCatcher.noteGlobal("폰유즈 상태 저장", t)
+        }
+    }
+
+    private fun failureLine(reply: Reply): String = "⚠️ " + (reply.failure ?: httpProblem(reply.code, reply.body))
+
+    private fun httpProblem(code: Int, body: String): String {
+        val said = try {
+            JSONObject(body).optString("message", "").trim()
+        } catch (e: Exception) {
+            ""
+        }
+        val why = when (code) {
+            0 -> "폰유즈 서버에 연결하지 못했습니다."
+            401, 403 -> "폰유즈 토큰이 맞지 않습니다($code). 서버의 PHONE_USE_TOKEN과 같은지 확인해 주세요."
+            404 -> "폰유즈 주소를 찾지 못했습니다(404)."
+            413 -> "폰유즈 요청이 너무 큽니다(413)."
+            429 -> "폰유즈 서버가 잠시 쉬라고 합니다(429). 잠시 뒤 다시 확인합니다."
+            else -> "폰유즈 서버가 $code 로 답했습니다."
+        }
+        return if (said.isEmpty()) why else "$why · $said"
+    }
+
+    private fun note(svc: PhoneLinkAccessibilityService, line: String) {
+        try {
+            svc.overlayController()?.addLine(line)
+        } catch (t: Throwable) {
+            // 채팅이 닫혀 있을 수 있다 — 결과 보고에는 영향이 없다.
+        }
+    }
+
+    private fun oneLine(text: String, limit: Int): String {
+        val flat = text.replace('\n', ' ').trim()
+        return if (flat.length > limit) flat.take(limit) + "…" else flat
+    }
+
+    // ------------------------------------------------------------- HTTP
+
+    private fun http(method: String, url: String, token: String, body: String?): Reply {
+        var conn: HttpURLConnection? = null
+        return try {
+            val connection = URL(url).openConnection() as HttpURLConnection
+            conn = connection
+            connection.requestMethod = method
+            connection.connectTimeout = CONNECT_MS
+            connection.readTimeout = READ_MS
+            connection.useCaches = false
+            connection.instanceFollowRedirects = false
+            for ((name, value) in PhoneUseRelay.headers(token)) {
+                connection.setRequestProperty(name, value)
+            }
+            connection.setRequestProperty("User-Agent", LinkongVersion.UA)
+            if (body != null) {
+                connection.doOutput = true
+                connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                connection.outputStream.use { out ->
+                    out.write(body.toByteArray(Charsets.UTF_8))
+                    out.flush()
+                }
+            }
+            val code = connection.responseCode
+            val stream: InputStream? = if (code in 200..299) {
+                try {
+                    connection.inputStream
+                } catch (e: Exception) {
+                    null
+                }
+            } else {
+                connection.errorStream
+            }
+            val text = stream?.let { readCapped(it) } ?: ""
+            if (code in 200..299) Reply(code, text, null) else Reply(code, text, httpProblem(code, text))
+        } catch (t: Throwable) {
+            Reply(0, "", networkProblem(t))
+        } finally {
+            try {
+                conn?.disconnect()
+            } catch (e: Throwable) {
+                // already gone
+            }
+        }
+    }
+
+    private fun readCapped(input: InputStream): String {
+        val buf = ByteArrayOutputStream()
+        val chunk = ByteArray(8 * 1024)
+        var total = 0
+        input.use { stream ->
+            while (total < MAX_BYTES) {
+                val n = stream.read(chunk)
+                if (n <= 0) break
+                val take = minOf(n, MAX_BYTES - total)
+                buf.write(chunk, 0, take)
+                total += take
+            }
+        }
+        return buf.toString("UTF-8")
+    }
+
+    /** 연결이 안 될 때: 무엇을 확인하면 되는지 한 줄로. */
+    private fun networkProblem(t: Throwable): String = when (t) {
+        is UnknownHostException ->
+            "폰유즈 주소를 찾지 못했습니다. 인터넷 연결을 확인해 주세요."
+        is SocketTimeoutException ->
+            "폰유즈 서버가 제때 답하지 않았습니다. 잠시 뒤 다시 확인합니다."
+        is ConnectException ->
+            "폰유즈 서버에 연결하지 못했습니다. 잠시 뒤 다시 확인합니다."
+        is SSLException ->
+            "보안 연결(https)을 맺지 못했습니다. 주소를 확인해 주세요."
+        else ->
+            "폰유즈 서버에 연결하지 못했습니다(${t.javaClass.simpleName})."
+    }
+}

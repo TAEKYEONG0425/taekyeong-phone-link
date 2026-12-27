@@ -300,6 +300,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etLgTvHost: EditText
     private lateinit var etLgTvMac: EditText
     private lateinit var tvLgTvStatus: TextView
+    private lateinit var etPhoneUseToken: EditText
+    private lateinit var swPhoneUse: Switch
+    private lateinit var btnPhoneUseSave: Button
+    private lateinit var tvPhoneUseStatus: TextView
 
     private lateinit var tabHomehub: TextView
     private lateinit var tabWorkspace: TextView
@@ -724,6 +728,10 @@ class MainActivity : AppCompatActivity() {
         etLgTvHost = findViewById(R.id.etLgTvHost)
         etLgTvMac = findViewById(R.id.etLgTvMac)
         tvLgTvStatus = findViewById(R.id.tvLgTvStatus)
+        etPhoneUseToken = findViewById(R.id.etPhoneUseToken)
+        swPhoneUse = findViewById(R.id.swPhoneUse)
+        btnPhoneUseSave = findViewById(R.id.btnPhoneUseSave)
+        tvPhoneUseStatus = findViewById(R.id.tvPhoneUseStatus)
     }
 
     private fun wireTopBar() {
@@ -1820,6 +1828,36 @@ class MainActivity : AppCompatActivity() {
             refresh()
         }
 
+        // 원격 폰유즈 (v5.0.14) — 토큰이 없거나 다른 열쇠와 겹치면 스위치를 되돌린다.
+        btnPhoneUseSave.setOnClickListener { savePhoneUse() }
+        swPhoneUse.setOnCheckedChangeListener { _, checked ->
+            if (binding) return@setOnCheckedChangeListener
+            if (checked && !phoneUseReady()) {
+                val wasBinding = binding
+                binding = true
+                try {
+                    swPhoneUse.isChecked = false
+                } finally {
+                    binding = wasBinding
+                }
+                Toast.makeText(
+                    this,
+                    "폰유즈 토큰을 먼저 넣고 「폰유즈 저장」을 눌러 주세요",
+                    Toast.LENGTH_LONG
+                ).show()
+                refresh()
+                return@setOnCheckedChangeListener
+            }
+            Prefs.setPhoneUseOn(this, checked)
+            Toast.makeText(
+                this,
+                if (checked) "원격 폰유즈를 켰습니다 · 4초마다 지시를 확인합니다"
+                else "원격 폰유즈를 껐습니다",
+                Toast.LENGTH_SHORT
+            ).show()
+            refresh()
+        }
+
         btnBubble.setOnClickListener {
             val ov = PhoneLinkAccessibilityService.instance?.overlayController()
             if (ov == null) {
@@ -1981,6 +2019,16 @@ class MainActivity : AppCompatActivity() {
             }
             swHomehubRelay.isChecked = Prefs.homehubRelayOn(this)
             tvHomehubStatus.text = homehubStatusText()
+            // 원격 폰유즈 — 토큰은 방 열쇠처럼 화면에 되돌려 그리지 않는다(저장 여부만).
+            val puToken = Prefs.phoneUseToken(this)
+            etPhoneUseToken.setText("")
+            etPhoneUseToken.hint = if (puToken.isEmpty()) {
+                getString(R.string.phone_use_token_hint)
+            } else {
+                "저장됨 · 바꿀 때만 새로 붙여넣기"
+            }
+            swPhoneUse.isChecked = Prefs.phoneUseOn(this)
+            tvPhoneUseStatus.text = phoneUseStatusText()
             // LG TV — 주소·MAC 은 좌표라 그대로 보여 주고, 페어링 키는 저장 여부만.
             etLgTvHost.setText(Prefs.lgTvHost(this))
             etLgTvMac.setText(Prefs.lgTvMac(this))
@@ -2353,6 +2401,57 @@ class MainActivity : AppCompatActivity() {
             accessOn = PhoneLinkAccessibilityService.instance != null,
             paused = Prefs.isPaused(this),
             last = Prefs.homehubRelayStatus(this)
+        )
+    )
+
+    // ------------------------------------------------------------- 원격 폰유즈
+
+    /** 저장된 폰유즈 토큰이 있고 다른 열쇠와 겹치지 않는가 — 스위치를 켜도 되는 상태. */
+    private fun phoneUseReady(): Boolean =
+        PhoneUseRelay.token(Prefs.phoneUseToken(this), otherTokens()) != null
+
+    /** 폰유즈 토큰이 다른 열쇠와 같은 값이면 쓰지 않는다(한 열쇠가 새면 다른 기능까지 열린다). */
+    private fun otherTokens(): List<String> = listOf(
+        Prefs.gemsRelayToken(this),
+        Prefs.gemsControlToken(this),
+        Prefs.gemsSingleReviewToken(this),
+        Prefs.homehubRelayKey(this),
+        Prefs.officeKey(this)
+    )
+
+    /** 「폰유즈 저장」 — 새로 적었을 때만 바꾼다(빈 칸은 "지금 토큰 그대로"). */
+    private fun savePhoneUse() {
+        val typed = etPhoneUseToken.text?.toString().orEmpty().trim()
+        if (typed.isNotEmpty()) {
+            if (PhoneUseRelay.token(typed, otherTokens()) == null) {
+                Toast.makeText(
+                    this,
+                    "토큰 형식이 맞지 않거나 다른 열쇠와 같은 값입니다 · 공백 없는 새 토큰을 넣어 주세요",
+                    Toast.LENGTH_LONG
+                ).show()
+                return
+            }
+            Prefs.setPhoneUseToken(this, typed)
+            etPhoneUseToken.setText("")
+        }
+        loadPrefs()
+        refresh()
+        Toast.makeText(
+            this,
+            if (Prefs.phoneUseToken(this).isEmpty()) "저장했습니다 · 폰유즈 토큰은 아직 없습니다"
+            else "폰유즈 설정을 저장했습니다",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    /** 설정 화면의 「최근 폰유즈 상태」 — 왜 돌거나 왜 안 도는지 한 줄. */
+    private fun phoneUseStatusText(): String = PhoneUseRelay.statusText(
+        PhoneUseRelay.View(
+            on = Prefs.phoneUseOn(this),
+            hasToken = phoneUseReady(),
+            accessOn = PhoneLinkAccessibilityService.instance != null,
+            paused = Prefs.isPaused(this),
+            last = Prefs.phoneUseStatus(this)
         )
     )
 

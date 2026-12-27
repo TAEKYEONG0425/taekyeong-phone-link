@@ -79,6 +79,13 @@ class PhoneLinkAccessibilityService : AccessibilityService() {
         } catch (t: Throwable) {
             CrashCatcher.note(this, "홈허브 릴레이", t)
         }
+        // 원격 폰유즈 (v5.0.14): 금콩 채팅이 넣어 둔 폰 조작 단계를 4초마다 가져와
+        // 기존 도구로 실행한다. 스위치가 꺼져 있으면(기본) 조용히 잠자기만 한다.
+        try {
+            PhoneUseClient.start(this)
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "원격 폰유즈", t)
+        }
         try {
             registerScreenOff()
         } catch (t: Throwable) {
@@ -125,6 +132,11 @@ class PhoneLinkAccessibilityService : AccessibilityService() {
             HomeHubRelayClient.stop()
         } catch (t: Throwable) {
             CrashCatcher.note(this, "홈허브 릴레이 정리", t)
+        }
+        try {
+            PhoneUseClient.stop()
+        } catch (t: Throwable) {
+            CrashCatcher.note(this, "원격 폰유즈 정리", t)
         }
         try {
             AgentEngine.detach()
