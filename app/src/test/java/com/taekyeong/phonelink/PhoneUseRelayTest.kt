@@ -123,6 +123,49 @@ class PhoneUseRelayTest {
     }
 
     @Test
+    fun `tap_xy 는 x 와 y 를 tap_xy 도구로 옮긴다`() {
+        val m = PhoneUseRelay.stepToTool(step("""{"action":"tap_xy","x":540,"y":1200}"""))!!
+        assertEquals("tap_xy", m.first)
+        assertEquals(540, m.second.getInt("x"))
+        assertEquals(1200, m.second.getInt("y"))
+        // 서버가 숫자 문자열로 보내도 읽는다.
+        val s = PhoneUseRelay.stepToTool(step("""{"action":"tap_xy","x":"0","y":"5000"}"""))!!
+        assertEquals("tap_xy", s.first)
+        assertEquals(0, s.second.getInt("x"))
+        assertEquals(5000, s.second.getInt("y"))
+        // params 안에 넣어 보내는 꼴도 읽는다.
+        val p = PhoneUseRelay.stepToTool(step("""{"action":"tap_xy","params":{"x":100,"y":200}}"""))!!
+        assertEquals(100, p.second.getInt("x"))
+        assertEquals(200, p.second.getInt("y"))
+    }
+
+    @Test
+    fun `tap_xy 좌표는 0 부터 5000 까지의 정수만 받는다`() {
+        val okMin = PhoneUseRelay.stepToTool(step("""{"action":"tap_xy","x":0,"y":0}"""))
+        val okMax = PhoneUseRelay.stepToTool(step("""{"action":"tap_xy","x":5000,"y":5000}"""))
+        assertNotNull(okMin)
+        assertNotNull(okMax)
+        val out = listOf(
+            """{"action":"tap_xy","x":-1,"y":10}""",
+            """{"action":"tap_xy","x":10,"y":-1}""",
+            """{"action":"tap_xy","x":5001,"y":10}""",
+            """{"action":"tap_xy","x":10,"y":5001}""",
+            """{"action":"tap_xy","x":10}""",
+            """{"action":"tap_xy","y":10}""",
+            """{"action":"tap_xy"}""",
+            """{"action":"tap_xy","x":"abc","y":10}""",
+            """{"action":"tap_xy","x":10.5,"y":10}""",
+            """{"action":"tap_xy","x":10,"y":20.7}"""
+        )
+        for (raw in out) {
+            val s = step(raw)
+            assertNull(raw, PhoneUseRelay.stepToTool(s))
+            assertTrue(raw, PhoneUseRelay.rejectReason(s).contains("tap_xy"))
+        }
+        assertTrue(PhoneUseRelay.rejectReason(step("""{"action":"tap_xy","x":5001,"y":0}""")).contains("5000"))
+    }
+
+    @Test
     fun `scroll 은 네 방향만 받는다`() {
         for (dir in listOf("up", "down", "left", "right")) {
             val m = PhoneUseRelay.stepToTool(step("""{"action":"scroll","direction":"$dir"}"""))!!
@@ -163,7 +206,6 @@ class PhoneUseRelayTest {
     @Test
     fun `허용 밖 action 은 거절하고 이유를 남긴다`() {
         val rejected = listOf(
-            """{"action":"tap_xy","x":10,"y":20}""",
             """{"action":"swipe","x1":0,"y1":0,"x2":10,"y2":10}""",
             """{"action":"drag","x1":0,"y1":0,"x2":10,"y2":10}""",
             """{"action":"click_node","node_id":1}""",
@@ -189,6 +231,13 @@ class PhoneUseRelayTest {
         assertTrue(PhoneUseRelay.requiresApproval(step("""{"action":"tap_text","text":"확인"}""")))
         assertTrue(PhoneUseRelay.requiresApproval(step("""{"action":"tap_text","text":"확인","requires_approval":false}""")))
         assertTrue(PhoneUseRelay.requiresApproval(step("""{"action":"tap_text","text":"확인","approval":false}""")))
+    }
+
+    @Test
+    fun `tap_xy 는 서버가 승인 없음이라고 보내도 항상 승인을 요구한다`() {
+        assertTrue(PhoneUseRelay.requiresApproval(step("""{"action":"tap_xy","x":540,"y":1200}""")))
+        assertTrue(PhoneUseRelay.requiresApproval(step("""{"action":"tap_xy","x":540,"y":1200,"requires_approval":false}""")))
+        assertTrue(PhoneUseRelay.requiresApproval(step("""{"action":"tap_xy","x":540,"y":1200,"approval":false}""")))
     }
 
     @Test
@@ -467,6 +516,6 @@ class PhoneUseRelayTest {
         assertEquals("글자 입력", PhoneUseRelay.actionLabel("type_text"))
         assertEquals("누르기", PhoneUseRelay.actionLabel("tap_text"))
         assertEquals("앱 열기", PhoneUseRelay.actionLabel("open_app"))
-        assertEquals("tap_xy", PhoneUseRelay.actionLabel("tap_xy"))
+        assertEquals("좌표 누르기", PhoneUseRelay.actionLabel("tap_xy"))
     }
 }
