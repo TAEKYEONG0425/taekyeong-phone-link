@@ -30,8 +30,9 @@ import java.util.Locale
  *   - `tap_text` 단계를 승인 없이 `step`으로 보고하면 `409 phone_use_approval_required`
  *
  * 안전: 이 파일에는 토큰 값이 들어오지 않는다. 단계는 [stepToTool] 화이트리스트에
- * 있는 것만 도구로 옮겨지고, `tap_text`는 서버가 무엇이라 보내든 **항상 주인 승인**을
- * 거친다([requiresApproval]).
+ * 있는 것만 도구로 옮겨지고, `tap_text`와 `tap_xy`(v5.0.16 — WebView처럼 글자로 못 찾는
+ * 곳을 좌표로 누르기)는 서버가 무엇이라 보내든 **항상 주인 승인**을 거친다
+ * ([requiresApproval]).
  */
 object PhoneUseRelay {
 
@@ -57,6 +58,9 @@ object PhoneUseRelay {
 
     /** `tap_text`로 찾을 수 있는 이름 길이 상한. */
     const val TAP_LIMIT = 60
+
+    /** `tap_xy` 좌표 상한 — 실제 화면 픽셀(폴드7 최대 5000px 안)이며 0..[TAP_XY_MAX] 정수만 받는다. */
+    const val TAP_XY_MAX = 5000
 
     /** `wait`가 받는 범위(초) — 도구의 `wait_seconds`와 같은 범위. */
     const val WAIT_MIN = 0.3
@@ -122,15 +126,18 @@ object PhoneUseRelay {
      * - `type_text` (`node_id`: `screen_read`가 준 항목 번호, 숫자 또는 숫자 문자열;
      *   `text` ≤ [TEXT_LIMIT]) → `edit_text`
      * - `tap_text` (`text` ≤ 60자, `exact?`) → `click_by_text`
+     * - `tap_xy` (`x`·`y` 각각 0~[TAP_XY_MAX] 정수) → `tap_xy` (v5.0.16 — WebView의
+     *   `상품 리뷰`처럼 글자로 못 찾는 곳을 좌표로 누른다. 기존 도구 [ToolExecutor]의
+     *   `tap_xy`를 그대로 불러 `FinanceGuard`·자기 창 보호가 자동 적용된다)
      * - `scroll` (`direction` ∈ up|down|left|right) → `scroll`
      * - `wait` (`seconds` 0.3~5) → `wait_seconds`
      * - `back` → `go_back`
      * - `home` → `go_home`
      * - `open_app` (`package_name`, 형식 검사) → `open_app`
      *
-     * 거절(null): `tap_xy`·`swipe`·`drag`·`click_node`·`fetch_office_messages`와
-     * 모르는 action — 좌표·제스처는 화면을 보고 되돌릴 수 없고, 방 메시지 읽기는
-     * 폰 조작이 아니다. 이유는 [rejectReason].
+     * 거절(null): `swipe`·`drag`·`click_node`·`fetch_office_messages`와 모르는 action —
+     * 밀기·끌기 같은 제스처는 화면을 보고 되돌릴 수 없고, 방 메시지 읽기는 폰 조작이
+     * 아니다. 좌표가 0~[TAP_XY_MAX] 정수가 아닌 `tap_xy`도 거절한다. 이유는 [rejectReason].
      */
     fun stepToTool(step: JSONObject): Pair<String, JSONObject>? {
         val action = step.optString("action", "").trim().lowercase(Locale.US)
@@ -149,6 +156,12 @@ object PhoneUseRelay {
                 "click_by_text" to JSONObject()
                     .put("text", label)
                     .put("exact", boolOf(step, "exact") ?: false)
+            }
+            "tap_xy" -> {
+                val x = strictIntOf(step, "x") ?: return null
+                val y = strictIntOf(step, "y") ?: return null
+                if (x < 0 || x > TAP_XY_MAX || y < 0 || y > TAP_XY_MAX) return null
+                "tap_xy" to JSONObject().put("x", x).put("y", y)
             }
             "scroll" -> {
                 val dir = textOf(step, "direction")?.trim()?.lowercase(Locale.US).orEmpty()
@@ -193,6 +206,7 @@ object PhoneUseRelay {
                 }
             }
             "tap_text" -> "tap_text의 text가 1~${TAP_LIMIT}자가 아닙니다."
+            "tap_xy" -> "tap_xy의 x·y가 0~${TAP_XY_MAX} 정수가 아닙니다."
             "scroll" -> "scroll 방향이 up·down·left·right 밖입니다."
             "wait" -> "wait는 ${WAIT_MIN}~${WAIT_MAX}초만 됩니다."
             "open_app" -> "open_app의 package_name이 올바르지 않습니다."
@@ -203,13 +217,13 @@ object PhoneUseRelay {
     /**
      * 이 단계가 주인 승인을 거쳐야 하는가.
      *
-     * `tap_text`는 서버가 보낸 필드와 무관하게 **항상 true**(이중 방어) — 남의 앱에서
-     * 누르기는 되돌릴 수 없으므로 서버가 승인 플래그를 빠뜨려도 이 폰이 막아 선다.
+     * `tap_text`·`tap_xy`는 서버가 보낸 필드와 무관하게 **항상 true**(이중 방어) — 남의
+     * 앱에서 누르기는 되돌릴 수 없으므로 서버가 승인 플래그를 빠뜨려도 이 폰이 막아 선다.
      * 그 밖의 단계는 서버가 `requires_approval`(또는 `approval` 등)을 참으로 보냈을 때만.
      */
     fun requiresApproval(step: JSONObject): Boolean {
         val action = step.optString("action", "").trim().lowercase(Locale.US)
-        if (action == "tap_text") return true
+        if (action == "tap_text" || action == "tap_xy") return true
         val flag = field(step, "requires_approval")
             ?: field(step, "requiresApproval")
             ?: field(step, "needs_approval")
@@ -407,6 +421,7 @@ object PhoneUseRelay {
         "screen_read" -> "화면 읽기"
         "type_text" -> "글자 입력"
         "tap_text" -> "누르기"
+        "tap_xy" -> "좌표 누르기"
         "scroll" -> "스크롤"
         "wait" -> "기다리기"
         "back" -> "뒤로"
@@ -460,6 +475,18 @@ object PhoneUseRelay {
 
     private fun intOf(step: JSONObject, name: String): Int? = when (val v = field(step, name)) {
         is Number -> v.toInt()
+        is String -> v.trim().toIntOrNull()
+        else -> null
+    }
+
+    /** 정수만 받는다 — 소수(`10.5`)·문자가 섞인 값은 버림(`tap_xy` 좌표용). */
+    private fun strictIntOf(step: JSONObject, name: String): Int? = when (val v = field(step, name)) {
+        is Int -> v
+        is Long -> if (v in Int.MIN_VALUE..Int.MAX_VALUE) v.toInt() else null
+        is Number -> {
+            val d = v.toDouble()
+            if (d.isFinite() && d == Math.floor(d) && d >= Int.MIN_VALUE && d <= Int.MAX_VALUE) d.toInt() else null
+        }
         is String -> v.trim().toIntOrNull()
         else -> null
     }
