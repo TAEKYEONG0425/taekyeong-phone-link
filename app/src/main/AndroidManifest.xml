@@ -35,6 +35,11 @@
         <intent>
             <action android:name="android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS" />
         </intent>
+        <!-- 원격 폰유즈·AI 도구의 open_app(getLaunchIntentForPackage)이 런처 앱을 찾을 수 있도록 허용 -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
     </queries>
 
     <!--
