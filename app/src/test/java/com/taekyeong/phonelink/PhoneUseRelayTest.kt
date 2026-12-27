@@ -9,11 +9,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 원격 폰유즈 순수 로직 시험 (v5.0.14).
+ * 원격 폰유즈 순수 로직 시험 (v5.0.14) — 기준 계약은 `aigit` `docs/PHONE_USE_API.md`·
+ * `phone-use.mjs` (12-27 PR #48).
  *
  * 단계 → 도구 화이트리스트, 허용 밖 action 거절, `tap_text` 항상 승인 필수,
- * 토큰 분리, `GET /api/phone-use/next` 파싱, 결과 본문, 보호된 입력칸 거절, 상태 한 줄.
- * 기기·네트워크 없이 `gradle test`로 돈다.
+ * 토큰 분리, `GET /api/phone-use/next`(task·steps) 파싱, `POST /api/phone-use/result`
+ * 본문(step/awaiting_approval/done/failed/denied · data·image 상한), 보호된 입력칸
+ * 거절, 상태 한 줄. 기기·네트워크 없이 `gradle test`로 돈다.
  */
 class PhoneUseRelayTest {
 
@@ -71,18 +73,36 @@ class PhoneUseRelayTest {
     }
 
     @Test
+    fun `type_text 는 서버가 보내는 숫자 문자열 node_id 도 읽는다`() {
+        // aigit phone-use.mjs normalizeStep 은 node_id 를 1~120자 문자열로만 받는다.
+        val m = PhoneUseRelay.stepToTool(step("""{"action":"type_text","node_id":"7","text":"엄마 나 도착했어"}"""))!!
+        assertEquals("edit_text", m.first)
+        assertEquals(7, m.second.getInt("node_id"))
+        assertEquals("엄마 나 도착했어", m.second.getString("text"))
+    }
+
+    @Test
     fun `type_text 는 2000자까지 받고 그보다 길면 거절한다`() {
-        val ok = step(JSONObject().put("action", "type_text").put("node_id", 1).put("text", "가".repeat(2000)).toString())
+        val ok = step(JSONObject().put("action", "type_text").put("node_id", "1").put("text", "가".repeat(2000)).toString())
         assertNotNull(PhoneUseRelay.stepToTool(ok))
-        val tooLong = step(JSONObject().put("action", "type_text").put("node_id", 1).put("text", "가".repeat(2001)).toString())
+        val tooLong = step(JSONObject().put("action", "type_text").put("node_id", "1").put("text", "가".repeat(2001)).toString())
         assertNull(PhoneUseRelay.stepToTool(tooLong))
     }
 
     @Test
     fun `type_text 는 node_id 나 text 가 없으면 거절한다`() {
         assertNull(PhoneUseRelay.stepToTool(step("""{"action":"type_text","text":"a"}""")))
-        assertNull(PhoneUseRelay.stepToTool(step("""{"action":"type_text","node_id":0,"text":"a"}""")))
-        assertNull(PhoneUseRelay.stepToTool(step("""{"action":"type_text","node_id":3}""")))
+        assertNull(PhoneUseRelay.stepToTool(step("""{"action":"type_text","node_id":"0","text":"a"}""")))
+        assertNull(PhoneUseRelay.stepToTool(step("""{"action":"type_text","node_id":"3"}""")))
+    }
+
+    @Test
+    fun `type_text 의 node_id 가 숫자가 아니면 거절하고 이유를 남긴다`() {
+        val named = step("""{"action":"type_text","node_id":"msg_input","text":"안녕"}""")
+        assertNull(PhoneUseRelay.stepToTool(named))
+        val why = PhoneUseRelay.rejectReason(named)
+        assertTrue(why.contains("node_id"))
+        assertTrue(why.contains("숫자"))
     }
 
     @Test
@@ -133,25 +153,15 @@ class PhoneUseRelayTest {
 
     @Test
     fun `open_app 은 패키지 이름을 검사하고 옮긴다`() {
-        val m = PhoneUseRelay.stepToTool(step("""{"action":"open_app","package_name":"com.lgeha.nuts"}"""))!!
+        val m = PhoneUseRelay.stepToTool(step("""{"action":"open_app","package_name":"com.kakao.talk"}"""))!!
         assertEquals("open_app", m.first)
-        assertEquals("com.lgeha.nuts", m.second.getString("package_name"))
+        assertEquals("com.kakao.talk", m.second.getString("package_name"))
         assertNull(PhoneUseRelay.stepToTool(step("""{"action":"open_app","package_name":"not a package!"}""")))
         assertNull(PhoneUseRelay.stepToTool(step("""{"action":"open_app"}""")))
     }
 
     @Test
-    fun `params 안에 든 필드도 같은 이름으로 읽는다`() {
-        val m = PhoneUseRelay.stepToTool(
-            step("""{"action":"tap_text","params":{"text":"저장","exact":true}}""")
-        )!!
-        assertEquals("click_by_text", m.first)
-        assertEquals("저장", m.second.getString("text"))
-        assertTrue(m.second.getBoolean("exact"))
-    }
-
-    @Test
-    fun `허용 밖 action 은 거절한다`() {
+    fun `허용 밖 action 은 거절하고 이유를 남긴다`() {
         val rejected = listOf(
             """{"action":"tap_xy","x":10,"y":20}""",
             """{"action":"swipe","x1":0,"y1":0,"x2":10,"y2":10}""",
@@ -161,7 +171,15 @@ class PhoneUseRelayTest {
             """{"action":"launch_rocket"}""",
             """{}"""
         )
-        for (raw in rejected) assertNull(raw, PhoneUseRelay.stepToTool(step(raw)))
+        for (raw in rejected) {
+            val s = step(raw)
+            assertNull(raw, PhoneUseRelay.stepToTool(s))
+            assertTrue(raw, PhoneUseRelay.rejectReason(s).isNotEmpty())
+        }
+        assertTrue(PhoneUseRelay.rejectReason(step("""{"action":"tap_xy"}""")).contains("tap_xy"))
+        assertTrue(PhoneUseRelay.rejectReason(step("""{"action":"wait","seconds":9}""")).contains("wait"))
+        assertTrue(PhoneUseRelay.rejectReason(step("""{"action":"tap_text","text":""}""")).contains("tap_text"))
+        assertTrue(PhoneUseRelay.rejectReason(step("""{"action":"open_app","package_name":"x"}""")).contains("package_name"))
     }
 
     // --------------------------------------------------------------- 승인
@@ -176,8 +194,8 @@ class PhoneUseRelayTest {
     @Test
     fun `그 밖의 단계는 서버의 승인 필드를 따른다`() {
         assertFalse(PhoneUseRelay.requiresApproval(step("""{"action":"screen_read"}""")))
-        assertFalse(PhoneUseRelay.requiresApproval(step("""{"action":"type_text","requires_approval":false}""")))
-        assertTrue(PhoneUseRelay.requiresApproval(step("""{"action":"type_text","requires_approval":true}""")))
+        assertFalse(PhoneUseRelay.requiresApproval(step("""{"action":"type_text","node_id":"1","requires_approval":false}""")))
+        assertTrue(PhoneUseRelay.requiresApproval(step("""{"action":"type_text","node_id":"1","requires_approval":true}""")))
         assertTrue(PhoneUseRelay.requiresApproval(step("""{"action":"open_app","approval":true}""")))
         assertTrue(PhoneUseRelay.requiresApproval(step("""{"action":"scroll","params":{"requires_approval":true}}""")))
     }
@@ -206,71 +224,105 @@ class PhoneUseRelayTest {
     // --------------------------------------------------------------- 파싱
 
     @Test
-    fun `next 응답에서 단계와 id 를 읽는다`() {
+    fun `next 응답에서 작업 id 와 단계 목록을 읽는다`() {
         val n = PhoneUseRelay.parseNext(
-            """{"ok":true,"step":{"id":"s_1","action":"tap_text","text":"확인"}}"""
+            """{"ok":true,"task":{"id":"pu_a1b2c3d4e5f6","title":"카톡에 엄마한테 문자","status":"claimed","device":"z-fold7",""" +
+                """"expiresAt":"2026-12-27T08:40:00.000Z","steps":[{"action":"open_app","package_name":"com.kakao.talk"},{"action":"screen_read"},{"action":"tap_text","text":"보내기"}]},""" +
+                """"serverAt":"2026-12-27T08:30:04.120Z"}"""
         )
         assertNull(n.error)
-        assertEquals("s_1", n.stepId)
-        assertEquals("tap_text", n.step!!.getString("action"))
+        assertTrue(n.hasTask)
+        assertEquals("pu_a1b2c3d4e5f6", n.taskId)
+        assertEquals("카톡에 엄마한테 문자", n.title)
+        assertEquals(3, n.steps.size)
+        assertEquals("open_app", n.steps[0].getString("action"))
+        assertEquals("screen_read", n.steps[1].getString("action"))
+        assertEquals("보내기", n.steps[2].getString("text"))
+        assertEquals(1798360800000L, n.expiresAtMs)
     }
 
     @Test
-    fun `할 일이 없는 응답은 오류가 아니다`() {
-        val a = PhoneUseRelay.parseNext("""{"ok":true,"step":null}""")
+    fun `할 일이 없는 task null 응답은 오류가 아니다`() {
+        val a = PhoneUseRelay.parseNext("""{"ok":true,"task":null,"serverAt":"2026-12-27T08:30:04.120Z"}""")
         assertNull(a.error)
-        assertNull(a.step)
-        val b = PhoneUseRelay.parseNext("""{"ok":true}""")
-        assertNull(b.error)
-        assertNull(b.step)
+        assertFalse(a.hasTask)
+        assertNull(a.expiresAtMs)
     }
 
     @Test
-    fun `단계 객체가 그대로 온 경우와 step_id 도 읽는다`() {
-        val direct = PhoneUseRelay.parseNext("""{"ok":true,"id":"s_2","action":"home"}""")
-        assertEquals("s_2", direct.stepId)
-        assertEquals("home", direct.step!!.getString("action"))
-        val alias = PhoneUseRelay.parseNext("""{"ok":true,"step":{"step_id":"s_3","action":"back"}}""")
-        assertEquals("s_3", alias.stepId)
+    fun `단계 항목이 객체가 아니면 빈 객체로 두어 번호가 밀리지 않게 한다`() {
+        val n = PhoneUseRelay.parseNext(
+            """{"ok":true,"task":{"id":"pu_1","steps":[{"action":"screen_read"},null,{"action":"home"}]}}"""
+        )
+        assertNull(n.error)
+        assertEquals(3, n.steps.size)
+        assertNull(PhoneUseRelay.stepToTool(n.steps[1]))
+        assertEquals("go_home", PhoneUseRelay.stepToTool(n.steps[2])!!.first)
     }
 
     @Test
-    fun `실패 응답과 JSON 이 아닌 응답과 id 없는 단계는 이유를 남긴다`() {
+    fun `실패 응답과 JSON 이 아닌 응답과 id·단계 없는 작업은 이유를 남긴다`() {
         assertTrue(PhoneUseRelay.parseNext("").error!!.contains("빈 응답"))
         assertTrue(PhoneUseRelay.parseNext("<!doctype html>").error!!.contains("JSON"))
-        assertEquals("토큰이 틀립니다", PhoneUseRelay.parseNext("""{"ok":false,"message":"토큰이 틀립니다"}""").error)
-        assertTrue(PhoneUseRelay.parseNext("""{"ok":true,"step":{"action":"home"}}""").error!!.contains("id"))
+        assertEquals(
+            "폰유즈 토큰이 맞지 않습니다",
+            PhoneUseRelay.parseNext("""{"ok":false,"code":"phone_use_auth","error":"폰유즈 토큰이 맞지 않습니다"}""").error
+        )
+        assertEquals(
+            "토큰이 틀립니다",
+            PhoneUseRelay.parseNext("""{"ok":false,"message":"토큰이 틀립니다"}""").error
+        )
+        assertTrue(PhoneUseRelay.parseNext("""{"ok":true,"task":{"steps":[{"action":"home"}]}}""").error!!.contains("id"))
+        assertTrue(PhoneUseRelay.parseNext("""{"ok":true,"task":{"id":"pu_1","steps":[]}}""").error!!.contains("단계"))
+        assertTrue(PhoneUseRelay.parseNext("""{"ok":true,"task":{"id":"pu_1"}}""").error!!.contains("단계"))
     }
 
     @Test
     fun `승인 응답을 approved 와 denied 로 읽는다`() {
-        assertEquals(PhoneUseRelay.APPROVAL_APPROVED, PhoneUseRelay.parseApproval("""{"ok":true,"approval":"approved"}"""))
-        assertEquals(PhoneUseRelay.APPROVAL_DENIED, PhoneUseRelay.parseApproval("""{"ok":true,"approval":"denied"}"""))
+        assertEquals(
+            PhoneUseRelay.APPROVAL_APPROVED,
+            PhoneUseRelay.parseApproval("""{"ok":true,"id":"pu_1","status":"awaiting_approval","approval":"approved"}""")
+        )
+        assertEquals(
+            PhoneUseRelay.APPROVAL_DENIED,
+            PhoneUseRelay.parseApproval("""{"ok":true,"id":"pu_1","status":"awaiting_approval","approval":"denied"}""")
+        )
         assertEquals(PhoneUseRelay.APPROVAL_DENIED, PhoneUseRelay.parseApproval("""{"ok":true,"approval":"rejected"}"""))
-        assertEquals("", PhoneUseRelay.parseApproval("""{"ok":true,"approval":"pending"}"""))
-        assertEquals("", PhoneUseRelay.parseApproval("""{"ok":true}"""))
+        assertEquals(
+            "",
+            PhoneUseRelay.parseApproval("""{"ok":true,"id":"pu_1","status":"awaiting_approval","approval":"pending"}""")
+        )
+        assertEquals("", PhoneUseRelay.parseApproval("""{"ok":true,"status":"awaiting_approval"}"""))
         assertEquals("", PhoneUseRelay.parseApproval("not json"))
-        assertEquals(PhoneUseRelay.APPROVAL_DENIED, PhoneUseRelay.parseApproval("""{"ok":false,"message":"만료"}"""))
+        assertEquals(PhoneUseRelay.APPROVAL_DENIED, PhoneUseRelay.parseApproval("""{"ok":false,"error":"만료"}"""))
         assertEquals(PhoneUseRelay.APPROVAL_APPROVED, PhoneUseRelay.parseApproval("""{"ok":true,"status":"approved"}"""))
     }
 
     // --------------------------------------------------------------- 결과
 
     @Test
-    fun `결과 본문은 계약대로 조립된다`() {
+    fun `단계 결과 본문은 서버 계약대로 조립된다`() {
         val body = JSONObject(
             PhoneUseRelay.resultBody(
-                "s_1",
-                PhoneUseRelay.STATUS_DONE,
-                "화면 읽기 · 항목 3개",
-                """{"ok":true,"package":"com.android.settings","nodes":[]}""",
-                ScreenShot("QUJD", 512, 256)
+                "pu_a1b2c3d4e5f6",
+                PhoneUseRelay.STATUS_STEP,
+                stepIndex = 1,
+                ok = true,
+                tool = "get_screen_state",
+                short = "화면 읽기 · 항목 3개",
+                data = """{"ok":true,"package":"com.android.settings","nodes":[]}""",
+                shot = ScreenShot("QUJD", 512, 256)
             )
         )
-        assertEquals("s_1", body.getString("id"))
-        assertEquals("done", body.getString("status"))
-        assertEquals("화면 읽기 · 항목 3개", body.getString("message"))
-        assertEquals("com.android.settings", body.getJSONObject("result").getString("package"))
+        assertEquals("pu_a1b2c3d4e5f6", body.getString("id"))
+        assertEquals("step", body.getString("status"))
+        assertEquals(1, body.getInt("stepIndex"))
+        assertTrue(body.getBoolean("ok"))
+        assertEquals("get_screen_state", body.getString("tool"))
+        assertEquals("화면 읽기 · 항목 3개", body.getString("short"))
+        assertEquals("com.android.settings", body.getJSONObject("data").getString("package"))
+        assertFalse(body.has("message"))
+        assertFalse(body.has("result"))
         val img = body.getJSONObject("image")
         assertEquals("image/jpeg", img.getString("mime"))
         assertEquals("QUJD", img.getString("b64"))
@@ -279,30 +331,99 @@ class PhoneUseRelayTest {
     }
 
     @Test
-    fun `결과 본문은 사진과 결과가 없어도 되고 상태 글자만 싣는다`() {
-        val body = JSONObject(
-            PhoneUseRelay.resultBody("s_2", PhoneUseRelay.STATUS_FAILED, "화면에서 찾지 못함")
+    fun `실패 본문은 error 를 싣고 성공 본문에는 error 가 없다`() {
+        val failed = JSONObject(
+            PhoneUseRelay.resultBody(
+                "pu_1", PhoneUseRelay.STATUS_FAILED,
+                stepIndex = 2, ok = false, tool = "click_by_text",
+                short = "화면에서 찾지 못함", error = "화면에서 찾지 못함"
+            )
         )
-        assertEquals("failed", body.getString("status"))
-        assertFalse(body.has("image"))
-        assertFalse(body.has("result"))
-        assertEquals("화면에서 찾지 못함", body.getString("message"))
+        assertEquals("failed", failed.getString("status"))
+        assertEquals(2, failed.getInt("stepIndex"))
+        assertFalse(failed.getBoolean("ok"))
+        assertEquals("화면에서 찾지 못함", failed.getString("error"))
+        assertFalse(failed.has("image"))
+        val okStep = JSONObject(PhoneUseRelay.resultBody("pu_1", PhoneUseRelay.STATUS_STEP, stepIndex = 0, ok = true))
+        assertFalse(okStep.has("error"))
+        assertFalse(okStep.has("data"))
     }
 
     @Test
-    fun `결과 본문은 너무 긴 말과 JSON 이 아닌 결과를 자른다`() {
-        val long = "가".repeat(500)
-        val body = JSONObject(
-            PhoneUseRelay.resultBody("s_3", PhoneUseRelay.STATUS_DENIED, long, "<html>no</html>")
+    fun `done 본문은 stepIndex 없이 summary 만 싣는다`() {
+        val done = JSONObject(
+            PhoneUseRelay.resultBody(
+                "pu_1", PhoneUseRelay.STATUS_DONE, ok = true, summary = "5단계 완료 · 보내기 누름"
+            )
         )
-        assertEquals(PhoneUseRelay.MESSAGE_LIMIT, body.getString("message").length)
-        assertEquals("<html>no</html>", body.getString("result"))
+        assertEquals("done", done.getString("status"))
+        assertEquals("5단계 완료 · 보내기 누름", done.getString("summary"))
+        assertFalse(done.has("stepIndex"))
     }
 
     @Test
-    fun `승인 대기 본문은 awaiting_approval 상태다`() {
-        val body = JSONObject(PhoneUseRelay.resultBody("s_4", PhoneUseRelay.STATUS_AWAITING, "주인 승인 대기"))
+    fun `승인 대기 본문은 awaiting_approval 상태와 stepIndex 다`() {
+        val body = JSONObject(
+            PhoneUseRelay.resultBody(
+                "pu_1", PhoneUseRelay.STATUS_AWAITING,
+                stepIndex = 3, short = "주인 승인을 기다리는 중: 누르기"
+            )
+        )
         assertEquals("awaiting_approval", body.getString("status"))
+        assertEquals(3, body.getInt("stepIndex"))
+        assertEquals("주인 승인을 기다리는 중: 누르기", body.getString("short"))
+    }
+
+    @Test
+    fun `거절 본문은 denied 와 error 를 싣는다`() {
+        val body = JSONObject(
+            PhoneUseRelay.resultBody(
+                "pu_1", PhoneUseRelay.STATUS_DENIED,
+                stepIndex = 0, ok = false, tool = "tap_xy", short = "거절 · tap_xy",
+                error = "허용되지 않은 동작입니다: tap_xy"
+            )
+        )
+        assertEquals("denied", body.getString("status"))
+        assertEquals(0, body.getInt("stepIndex"))
+        assertEquals("허용되지 않은 동작입니다: tap_xy", body.getString("error"))
+    }
+
+    @Test
+    fun `결과 본문은 너무 긴 글을 서버 상한에 맞춰 자른다`() {
+        val body = JSONObject(
+            PhoneUseRelay.resultBody(
+                "pu_1", PhoneUseRelay.STATUS_FAILED,
+                tool = "가".repeat(100),
+                short = "나".repeat(500),
+                error = "다".repeat(500),
+                summary = "라".repeat(900)
+            )
+        )
+        assertEquals(PhoneUseRelay.TOOL_LIMIT, body.getString("tool").length)
+        assertEquals(PhoneUseRelay.SHORT_LIMIT, body.getString("short").length)
+        assertEquals(PhoneUseRelay.ERROR_LIMIT, body.getString("error").length)
+        assertEquals(PhoneUseRelay.SUMMARY_LIMIT, body.getString("summary").length)
+    }
+
+    @Test
+    fun `32KB 를 넘는 data 와 400KB 를 넘는 사진은 싣지 않는다`() {
+        val bigData = JSONObject().put("blob", "x".repeat(PhoneUseRelay.DATA_LIMIT_BYTES)).toString()
+        val body = JSONObject(
+            PhoneUseRelay.resultBody(
+                "pu_1", PhoneUseRelay.STATUS_STEP, stepIndex = 0, ok = true,
+                data = bigData, shot = ScreenShot("A".repeat(PhoneUseRelay.IMAGE_B64_LIMIT + 4), 512, 512)
+            )
+        )
+        assertFalse(body.has("data"))
+        assertFalse(body.has("image"))
+        val small = JSONObject(
+            PhoneUseRelay.resultBody(
+                "pu_1", PhoneUseRelay.STATUS_STEP, stepIndex = 0, ok = true,
+                data = """{"ok":true}""", shot = ScreenShot("QUJD", 512, 512)
+            )
+        )
+        assertTrue(small.getJSONObject("data").getBoolean("ok"))
+        assertTrue(small.has("image"))
     }
 
     // ----------------------------------------------------------- 보호 입력칸
