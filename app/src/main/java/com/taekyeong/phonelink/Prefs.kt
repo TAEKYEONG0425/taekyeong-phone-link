@@ -531,6 +531,33 @@ object Prefs {
     fun setHomehubRelayStatus(c: Context, v: String) =
         sp(c).edit().putString("homehub_relay_status", v.take(200)).apply()
 
+    // -------------------------------------------------- 원격 폰유즈 (v5.0.14)
+
+    /** 주인이 켜 둔 원격 폰유즈. **기본은 꺼짐** — 켜야만 서버에 단계를 물어본다. */
+    fun phoneUseOn(c: Context): Boolean = sp(c).getBoolean("phone_use_on", false)
+    fun setPhoneUseOn(c: Context, v: Boolean) =
+        sp(c).edit().putBoolean("phone_use_on", v).apply()
+
+    /**
+     * 폰유즈 토큰(`X-Phone-Use-Token`). 방 열쇠·릴레이 키와 마찬가지로 **폰에만**
+     * 저장하고 화면에도 로그에도 되돌려 그리지 않는다 — 설정 칸은 늘 비어 있고
+     * 힌트만 "저장됨"이다.
+     */
+    fun phoneUseToken(c: Context): String =
+        sp(c).getString("phone_use_token", "")?.trim().orEmpty()
+
+    fun setPhoneUseToken(c: Context, v: String) =
+        sp(c).edit().putString("phone_use_token", v.trim()).apply()
+
+    fun clearPhoneUseToken(c: Context) = sp(c).edit().remove("phone_use_token").apply()
+
+    /** 설정 화면에 보여 줄 마지막 확인 결과(예: "● 연결됨 · 대기 0건 · 14:03"). */
+    fun phoneUseStatus(c: Context): String =
+        sp(c).getString("phone_use_status", "") ?: ""
+
+    fun setPhoneUseStatus(c: Context, v: String) =
+        sp(c).edit().putString("phone_use_status", v.take(200)).apply()
+
     // ------------------------------------------- LG TV (v4.7.4)
 
     /**
