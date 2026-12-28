@@ -109,7 +109,7 @@ class OfficeCardLayoutTest {
     }
 
     @Test
-    fun `설정 화면 하단 표기는 v5_1_0 이고 버전 코드는 71다`() {
+    fun `설정 화면 하단 표기는 v5_1_1 이고 버전 코드는 72다`() {
         val root = load("activity_main.xml")
         val found = StringBuilder()
         fun walk(e: Element) {
@@ -119,8 +119,8 @@ class OfficeCardLayoutTest {
             for (c in childElements(e)) walk(c)
         }
         walk(root)
-        assertTrue("v5.1.0 · taekyeong-phone-link 표기가 있어야 합니다: $found", found.contains("v5.1.0 · taekyeong-phone-link"))
-        assertEquals(71, LinkongVersion.CODE)
-        assertEquals("5.1.0", LinkongVersion.NAME)
+        assertTrue("v5.1.1 · taekyeong-phone-link 표기가 있어야 합니다: $found", found.contains("v5.1.1 · taekyeong-phone-link"))
+        assertEquals(72, LinkongVersion.CODE)
+        assertEquals("5.1.1", LinkongVersion.NAME)
     }
 }
