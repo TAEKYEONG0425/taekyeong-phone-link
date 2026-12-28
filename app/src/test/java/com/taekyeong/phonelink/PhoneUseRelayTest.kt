@@ -495,6 +495,34 @@ class PhoneUseRelayTest {
         assertTrue(PhoneUseRelay.isProtectedNode("", 1))
     }
 
+    // --------------------------------------------------------------- 폴링
+
+    @Test
+    fun `유휴에는 1초 작업 뒤 15초 동안은 0점1초로 다음 동작을 확인한다`() {
+        val pacer = PhoneUseRelay.PollPacer()
+        assertEquals(PhoneUseRelay.POLL_IDLE_MS, pacer.delayMs(0L))
+        assertEquals(PhoneUseRelay.POLL_IDLE_MS, pacer.delayMs(10_000L))
+        // 작업을 받았거나 처리했다 — 지금부터 15초는 0.1초 폴링.
+        pacer.onTask(10_000L)
+        assertEquals(PhoneUseRelay.POLL_BURST_MS, pacer.delayMs(10_000L))
+        assertEquals(PhoneUseRelay.POLL_BURST_MS, pacer.delayMs(24_999L))
+        // 15초가 지나면 유휴 1초로 돌아간다.
+        assertEquals(PhoneUseRelay.POLL_IDLE_MS, pacer.delayMs(25_000L))
+        // 작업이 또 오면 15초가 다시 채워진다.
+        pacer.onTask(25_000L)
+        assertEquals(PhoneUseRelay.POLL_BURST_MS, pacer.delayMs(39_999L))
+        assertEquals(PhoneUseRelay.POLL_IDLE_MS, pacer.delayMs(40_000L))
+    }
+
+    @Test
+    fun `폴링 간격은 유휴 1초 버스트 0점1초 승인 0점2초 429 백오프 1초다`() {
+        assertEquals(1_000L, PhoneUseRelay.POLL_IDLE_MS)
+        assertEquals(100L, PhoneUseRelay.POLL_BURST_MS)
+        assertEquals(15_000L, PhoneUseRelay.POLL_BURST_WINDOW_MS)
+        assertEquals(200L, PhoneUseRelay.APPROVAL_POLL_MS)
+        assertEquals(1_000L, PhoneUseRelay.RATE_LIMIT_BACKOFF_MS)
+    }
+
     // --------------------------------------------------------------- 표시
 
     @Test
