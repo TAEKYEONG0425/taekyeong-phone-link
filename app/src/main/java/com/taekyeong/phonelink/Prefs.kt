@@ -558,6 +558,21 @@ object Prefs {
     fun setPhoneUseStatus(c: Context, v: String) =
         sp(c).edit().putString("phone_use_status", v.take(200)).apply()
 
+    // ------------------------------ 쿠팡 빈 리뷰 맞춤 문구 캐시 (v5.1.1)
+
+    /**
+     * 「쿠팡 빈 리뷰 채우기」가 쓸 상품명 키워드별 맞춤 문구 JSON(`{keyword:{summary,body}}`).
+     * 비어 있으면 기본 정형 문구로 채운다. AI 왕복 없이 폰 안에서 이 문구를 그대로 쓴다.
+     */
+    fun coupangRecipeDrafts(c: Context): String =
+        sp(c).getString("coupang_recipe_drafts", "")?.trim().orEmpty()
+
+    fun setCoupangRecipeDrafts(c: Context, v: String) =
+        sp(c).edit().putString("coupang_recipe_drafts", v.trim()).apply()
+
+    fun clearCoupangRecipeDrafts(c: Context) =
+        sp(c).edit().remove("coupang_recipe_drafts").apply()
+
     // ------------------------------------------- LG TV (v4.7.4)
 
     /**
