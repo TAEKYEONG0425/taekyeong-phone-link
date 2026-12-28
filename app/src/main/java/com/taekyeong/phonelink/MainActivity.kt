@@ -305,6 +305,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnPhoneUseSave: Button
     private lateinit var tvPhoneUseStatus: TextView
 
+    /** 금콩 내장 쿠팡 빈 리뷰 채우기 (v5.1.0) — 온디바이스 원탭 보조 레시피. */
+    private lateinit var btnCoupangRecipeStart: Button
+    private lateinit var btnCoupangRecipeStop: Button
+    private lateinit var tvCoupangRecipeStatus: TextView
+
     private lateinit var tabHomehub: TextView
     private lateinit var tabWorkspace: TextView
     private lateinit var tabGems: TextView
@@ -732,6 +737,9 @@ class MainActivity : AppCompatActivity() {
         swPhoneUse = findViewById(R.id.swPhoneUse)
         btnPhoneUseSave = findViewById(R.id.btnPhoneUseSave)
         tvPhoneUseStatus = findViewById(R.id.tvPhoneUseStatus)
+        btnCoupangRecipeStart = findViewById(R.id.btnCoupangRecipeStart)
+        btnCoupangRecipeStop = findViewById(R.id.btnCoupangRecipeStop)
+        tvCoupangRecipeStatus = findViewById(R.id.tvCoupangRecipeStatus)
     }
 
     private fun wireTopBar() {
@@ -1830,6 +1838,19 @@ class MainActivity : AppCompatActivity() {
 
         // 원격 폰유즈 (v5.0.14) — 토큰이 없거나 다른 열쇠와 겹치면 스위치를 되돌린다.
         btnPhoneUseSave.setOnClickListener { savePhoneUse() }
+        // 금콩 내장 쿠팡 빈 리뷰 채우기 (v5.1.0) — 앱 안에서 바로 도는 보조 레시피.
+        btnCoupangRecipeStart.setOnClickListener {
+            if (PhoneLinkAccessibilityService.instance == null) {
+                Toast.makeText(this, "접근성 서비스를 먼저 켜 주세요", Toast.LENGTH_SHORT).show()
+            } else {
+                CoupangReviewRecipe.start(this)
+            }
+            refresh()
+        }
+        btnCoupangRecipeStop.setOnClickListener {
+            CoupangReviewRecipe.stop()
+            refresh()
+        }
         swPhoneUse.setOnCheckedChangeListener { _, checked ->
             if (binding) return@setOnCheckedChangeListener
             if (checked && !phoneUseReady()) {
@@ -2451,7 +2472,8 @@ class MainActivity : AppCompatActivity() {
             hasToken = phoneUseReady(),
             accessOn = PhoneLinkAccessibilityService.instance != null,
             paused = Prefs.isPaused(this),
-            last = Prefs.phoneUseStatus(this)
+            last = Prefs.phoneUseStatus(this),
+            wsConnected = PhoneUseClient.isWsConnected()
         )
     )
 
@@ -5083,6 +5105,14 @@ class MainActivity : AppCompatActivity() {
         btnMic.text = if (VoiceInput.permitted(this)) "🎤 마이크 허용됨" else "🎤 마이크 권한"
         btnOfficeWeb.text = if (Prefs.officeWeb(this)) "홈허브 웹 화면 끄기 (문제 확인용)" else "홈허브 웹 화면 켜기"
         tvHomehubStatus.text = homehubStatusText()
+        // 원격 폰유즈 상태 줄은 WS 연결 여부가 바뀌므로 틱마다 갱신한다(같으면 그대로 둔다 — 글 선택이 풀리지 않게).
+        val puText = phoneUseStatusText()
+        if (tvPhoneUseStatus.text.toString() != puText) tvPhoneUseStatus.text = puText
+        // 쿠팡 빈 리뷰 채우기 상태·버튼.
+        val recipeText = CoupangReviewRecipe.statusLine()
+        if (tvCoupangRecipeStatus.text.toString() != recipeText) tvCoupangRecipeStatus.text = recipeText
+        btnCoupangRecipeStart.isEnabled = !CoupangReviewRecipe.isRunning()
+        btnCoupangRecipeStop.isEnabled = CoupangReviewRecipe.isRunning()
         updateWorkspaceUsage()
         // 워크스페이스가 보이는 동안만 방의 새 글을 다시 물어본다 — 다른 탭에서
         // 몇 초마다 방 API를 부르지 않게.

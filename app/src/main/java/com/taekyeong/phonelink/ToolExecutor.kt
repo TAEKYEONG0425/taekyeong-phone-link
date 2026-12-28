@@ -95,7 +95,10 @@ object ToolExecutor {
                 if (!okFlag) {
                     err("화면을 읽지 못했습니다. 잠금·권한을 확인해 주세요.", true)
                 } else {
-                    val shot = if (Prefs.visionMode(ctx) == Prefs.VISION_TEXT) null else svc.captureForVision()
+                    // v5.1.0 경량 노드 전용 — nodesOnly: true 면 사진 캡처·JPEG·Base64 를
+                    // 아예 하지 않고 접근성 노드 트리만 돌려준다.
+                    val nodesOnly = args.optBoolean("nodesOnly", false)
+                    val shot = if (nodesOnly || Prefs.visionMode(ctx) == Prefs.VISION_TEXT) null else svc.captureForVision()
                     val merged = if (shot == null) withPrivacyNote(json) else withVision(json, shot, svc)
                     val short = "화면 읽기 · 항목 ${result.second.size}개" +
                         (if (shot != null) " + 사진" else "")

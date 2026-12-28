@@ -38,6 +38,8 @@ object PhoneUseRelay {
 
     const val PATH_NEXT = "/api/phone-use/next"
     const val PATH_RESULT = "/api/phone-use/result"
+    /** 실시간 Push WebSocket 길 (v5.1.0). */
+    const val PATH_WS = "/api/phone-use/ws"
     const val HEADER_TOKEN = "X-Phone-Use-Token"
 
     /** 기기 이름 쿼리(`?device=`). 폰유즈 서버가 어느 폰의 단계인지 가릴 때 쓴다. */
@@ -86,6 +88,19 @@ object PhoneUseRelay {
 
     /** `POST /api/phone-use/result`. */
     fun resultUrl(base: String): String = base.trimEnd('/') + PATH_RESULT
+
+    /** `wss://{host}/api/phone-use/ws` — http 주소면 `ws://`. */
+    fun wsUrl(base: String): String {
+        val b = base.trim().trimEnd('/')
+        val lower = b.lowercase(Locale.US)
+        val root = when {
+            lower.startsWith("https://") -> "wss://" + b.substring(8)
+            lower.startsWith("http://") -> "ws://" + b.substring(7)
+            lower.startsWith("wss://") || lower.startsWith("ws://") -> b
+            else -> "wss://" + b
+        }
+        return root + PATH_WS
+    }
 
     /** 요청 헤더 — `X-Phone-Use-Token`과 `Authorization: Bearer`를 함께 보낸다. */
     fun headers(token: String): Map<String, String> {
@@ -142,7 +157,12 @@ object PhoneUseRelay {
     fun stepToTool(step: JSONObject): Pair<String, JSONObject>? {
         val action = step.optString("action", "").trim().lowercase(Locale.US)
         return when (action) {
-            "screen_read" -> "get_screen_state" to JSONObject()
+            "screen_read" -> {
+                // v5.1.0 경량 노드 전용 — nodesOnly: true 면 get_screen_state 가 사진을 찍지 않는다.
+                val args = JSONObject()
+                if (boolOf(step, "nodesOnly") == true) args.put("nodesOnly", true)
+                "get_screen_state" to args
+            }
             "type_text" -> {
                 val nodeId = intOf(step, "node_id") ?: return null
                 if (nodeId <= 0) return null
@@ -234,6 +254,78 @@ object PhoneUseRelay {
             is String -> flag.trim().lowercase(Locale.US) in setOf("true", "yes", "1", "required", "needed")
             else -> false
         }
+    }
+
+    // ------------------------------------------------- 자동 통과 (v5.1.0)
+
+    /** 서버가 `autoApprove: true` 를 내렸는가. `auto_approve` 꼴도 읽는다. */
+    fun autoApproveFlag(step: JSONObject): Boolean =
+        boolOf(step, "autoApprove") == true || boolOf(step, "auto_approve") == true
+
+    private val NO_AUTO_APPROVE_PREFIXES = listOf(
+        "com.android.settings",
+        "com.samsung.android.settings",
+        "com.android.providers.settings"
+    )
+
+    private const val PROTECTED_MARK = "[PROTECTED]"
+
+    /**
+     * 자동 통과를 절대 허용하지 않는 패키지인가 — 금융·결제·송금(FinanceGuard),
+     * 설정, 금콩 자신의 창, 이름을 모르는 패키지(빈 값)는 모두 막는다.
+     */
+    fun autoApprovePackageBlocked(pkg: String?): Boolean {
+        val p = pkg?.trim()?.lowercase(Locale.US).orEmpty()
+        if (p.isEmpty()) return true
+        if (p == "com.taekyeong.phonelink") return true
+        if (FinanceGuard.isBlocked(p)) return true
+        return NO_AUTO_APPROVE_PREFIXES.any { p == it || p.startsWith("$it.") }
+    }
+
+    /** 화면이 비밀번호·OTP·보안키패드 화면([PROTECTED])인가. 읽지 못했으면 막는다(true). */
+    fun isProtectedScreen(screenJson: String): Boolean {
+        val root = try {
+            JSONObject(screenJson.trim())
+        } catch (e: Exception) {
+            return true
+        }
+        if (!root.optBoolean("ok", false)) return true
+        if (root.optBoolean("protected", false)) return true
+        val nodes = root.optJSONArray("nodes") ?: return false
+        for (i in 0 until nodes.length()) {
+            val n = nodes.optJSONObject(i) ?: continue
+            if (n.optBoolean("protected", false)) return true
+            if (n.optString("text", "").contains(PROTECTED_MARK)) return true
+        }
+        return false
+    }
+
+    /**
+     * `tap_text`·`tap_xy` 단계를 주인 승인 왕복 없이 바로 실행해도 되는가 (v5.1.0).
+     *
+     * 모두 참일 때만 허용: 서버 `autoApprove: true`, 동작이 누르기(tap_text·tap_xy),
+     * 앞 앱과 화면의 패키지가 금융·설정·자기 창이 아님, 화면이 [PROTECTED] 비밀화면이
+     * 아님([lastProtected] 포함). 하나라도 아니면 false — 일반 승인 절차를 탄다.
+     */
+    fun canAutoApprove(
+        step: JSONObject,
+        pkg: String?,
+        screenJson: String,
+        lastProtected: Boolean = false
+    ): Boolean {
+        val action = step.optString("action", "").trim().lowercase(Locale.US)
+        if (action != "tap_text" && action != "tap_xy") return false
+        if (!autoApproveFlag(step)) return false
+        if (lastProtected) return false
+        if (autoApprovePackageBlocked(pkg)) return false
+        val screenPkg = try {
+            JSONObject(screenJson.trim()).optString("package", "").trim()
+        } catch (e: Exception) {
+            ""
+        }
+        if (screenPkg.isEmpty() || autoApprovePackageBlocked(screenPkg)) return false
+        if (isProtectedScreen(screenJson)) return false
+        return true
     }
 
     // ----------------------------------------------------------- 보호 입력칸
@@ -335,6 +427,69 @@ object PhoneUseRelay {
             else -> ""
         }
     }
+
+    // --------------------------------------------------- 실시간 Push (v5.1.0)
+
+    /**
+     * `/api/phone-use/ws` 가 보내는 한 줄을 뜻으로 옮긴 것.
+     * - [TaskReady] — 대기 중인 작업이 생겼다 → 잠자기를 깨워 `/next` 를 바로 확인한다
+     * - [ApprovalUpdated] — 주인이 승인/거부했다 → 승인 대기 루프를 깨운다
+     * - [Ping] — 서버의 살아 있음 확인 → [WS_PONG] 으로 답한다
+     */
+    sealed class WsEvent {
+        data class TaskReady(val taskId: String) : WsEvent()
+        data class ApprovalUpdated(val taskId: String, val decision: String) : WsEvent()
+        object Ping : WsEvent()
+        object Unknown : WsEvent()
+    }
+
+    /** 서버 메시지 한 줄 파싱 — 모르는 모양이나 깨진 JSON 은 [WsEvent.Unknown]. */
+    fun parseWsEvent(text: String): WsEvent {
+        val raw = text.trim()
+        if (raw.isEmpty()) return WsEvent.Unknown
+        val o = try {
+            JSONObject(raw)
+        } catch (e: Exception) {
+            return WsEvent.Unknown
+        }
+        return when (o.optString("type", "").trim().lowercase(Locale.US)) {
+            "task_ready" -> WsEvent.TaskReady(o.optString("taskId", "").trim())
+            "approval_updated" -> {
+                val decision = o.optString("decision", "").trim().lowercase(Locale.US)
+                if (decision == APPROVAL_APPROVED || decision == APPROVAL_DENIED) {
+                    WsEvent.ApprovalUpdated(o.optString("taskId", "").trim(), decision)
+                } else {
+                    WsEvent.Unknown
+                }
+            }
+            "ping" -> WsEvent.Ping
+            else -> WsEvent.Unknown
+        }
+    }
+
+    /** 서버의 `{"type":"ping"}` 에 대한 답. */
+    const val WS_PONG = "{\"type\":\"pong\"}"
+
+    /** 연결이 끊긴 뒤 다시 붙기까지의 기다림 — 2초 → 5초 → 15초 → 30초(그 뒤 고정). */
+    fun wsBackoffMs(attempt: Int): Long = when {
+        attempt <= 0 -> 2_000L
+        attempt == 1 -> 5_000L
+        attempt == 2 -> 15_000L
+        else -> 30_000L
+    }
+
+    /** WS 가 붙어 있을 때 HTTP 안전 폴링 간격 — 알림을 놓쳐도 이 간격 안에 한 번은 확인한다. */
+    const val WS_SAFETY_POLL_MS = 15_000L
+
+    /** 일시정지·다른 작업 때 집어온 작업을 조용히 버리지 않고 `failed` 로 끝낼 때의 `error` (v5.1.0). */
+    const val ERROR_PAUSED_BUSY = "paused_or_busy"
+
+    /** 일시정지·다른 작업 중에 집어온 작업을 `failed`(`paused_or_busy`)로 바로 보고하는 본문. */
+    fun pausedBusyBody(taskId: String, stepIndex: Int? = null): String = resultBody(
+        taskId, STATUS_FAILED, stepIndex = stepIndex, ok = false,
+        short = "일시정지·다른 작업 중이라 실행하지 않았습니다.",
+        error = ERROR_PAUSED_BUSY
+    )
 
     // --------------------------------------------------------------- 결과
 
@@ -475,20 +630,24 @@ object PhoneUseRelay {
         val accessOn: Boolean,
         val paused: Boolean,
         /** 지난 확인 결과(예: "● 연결됨 · 대기 0건 · 14:03"). 비어 있으면 아직 확인 전. */
-        val last: String
+        val last: String,
+        /** v5.1.0 — WebSocket 실시간 Push 가 붙어 있는가. */
+        val wsConnected: Boolean = false
     )
 
     /**
      * 설정 화면의 「최근 폰유즈 상태」. 왜 도는지/왜 안 도는지가 한 줄로 보이게 한다 —
      * 스위치만 켜 두고 토큰이 비어 조용히 아무것도 안 하는 상태가 가장 나쁘다.
+     * v5.1.0 — 도는 줄 앞에 `WS 연결됨` / `폴링 대기` 를 붙인다.
      */
     fun statusText(v: View): String {
         if (!v.on) return "꺼짐 · 스위치를 켜면 1초마다 금콩 채팅의 폰 조작 지시를 확인합니다."
         if (!v.hasToken) return "켜짐 · 폰유즈 토큰이 없습니다(서버의 PHONE_USE_TOKEN과 같은 값)."
         if (!v.accessOn) return "켜짐 · 접근성 서비스가 꺼져 있어 지시를 실행할 수 없습니다."
         if (v.paused) return "켜짐 · 일시정지 중입니다(▶를 누르면 다시 확인합니다)."
-        if (v.last.isBlank()) return "켜짐 · 아직 확인 전입니다(1초 안에 확인합니다)."
-        return v.last
+        val mode = if (v.wsConnected) "WS 연결됨" else "폴링 대기"
+        if (v.last.isBlank()) return "켜짐 · $mode · 아직 확인 전입니다(1초 안에 확인합니다)."
+        return "$mode · " + v.last
     }
 
     // ------------------------------------------------------------- 필드 읽기

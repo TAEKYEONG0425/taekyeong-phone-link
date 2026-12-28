@@ -533,9 +533,161 @@ class PhoneUseRelayTest {
         assertTrue(PhoneUseRelay.statusText(PhoneUseRelay.View(true, true, true, true, "")).contains("일시정지"))
         assertTrue(PhoneUseRelay.statusText(PhoneUseRelay.View(true, true, true, false, "")).contains("아직 확인 전"))
         assertEquals(
-            "● 연결됨 · 대기 0건 · 14:03",
+            "폴링 대기 · ● 연결됨 · 대기 0건 · 14:03",
             PhoneUseRelay.statusText(PhoneUseRelay.View(true, true, true, false, "● 연결됨 · 대기 0건 · 14:03"))
         )
+        assertEquals(
+            "WS 연결됨 · ● 연결됨 · 대기 0건 · 14:03",
+            PhoneUseRelay.statusText(
+                PhoneUseRelay.View(true, true, true, false, "● 연결됨 · 대기 0건 · 14:03", wsConnected = true)
+            )
+        )
+        assertTrue(
+            PhoneUseRelay.statusText(PhoneUseRelay.View(true, true, true, false, "", wsConnected = true))
+                .contains("WS 연결됨")
+        )
+        assertTrue(
+            PhoneUseRelay.statusText(PhoneUseRelay.View(true, true, true, false, ""))
+                .contains("폴링 대기")
+        )
+    }
+
+    // ------------------------------------------------- v5.1.0 — 경량 노드 전용
+
+    @Test
+    fun `screen_read 의 nodesOnly true 는 get_screen_state 인자로 넘긴다`() {
+        val m = PhoneUseRelay.stepToTool(step("""{"action":"screen_read","nodesOnly":true}"""))!!
+        assertEquals("get_screen_state", m.first)
+        assertTrue(m.second.getBoolean("nodesOnly"))
+        // nodesOnly 가 없거나 false 면 예전과 똑같이 빈 인자다(사진 포함 그대로).
+        assertEquals(0, PhoneUseRelay.stepToTool(step("""{"action":"screen_read"}"""))!!.second.length())
+        assertEquals(0, PhoneUseRelay.stepToTool(step("""{"action":"screen_read","nodesOnly":false}"""))!!.second.length())
+        // params 안에 넣어 보내는 꼴도 읽는다.
+        val p = PhoneUseRelay.stepToTool(step("""{"action":"screen_read","params":{"nodesOnly":true}}"""))!!
+        assertTrue(p.second.getBoolean("nodesOnly"))
+    }
+
+    // ------------------------------------------------- v5.1.0 — WebSocket 실시간 Push
+
+    @Test
+    fun `ws 주소는 https 를 wss 로 http 를 ws 로 바꾼다`() {
+        assertEquals(
+            "wss://168-110-12-217.sslip.io/api/phone-use/ws",
+            PhoneUseRelay.wsUrl("https://168-110-12-217.sslip.io/")
+        )
+        assertEquals(
+            "ws://127.0.0.1:8080/api/phone-use/ws",
+            PhoneUseRelay.wsUrl("http://127.0.0.1:8080")
+        )
+    }
+
+    @Test
+    fun `WS 메시지 한 줄을 task_ready approval_updated ping 으로 읽는다`() {
+        val ready = PhoneUseRelay.parseWsEvent("""{"type":"task_ready","taskId":"pu_1"}""")
+        assertTrue(ready is PhoneUseRelay.WsEvent.TaskReady)
+        assertEquals("pu_1", (ready as PhoneUseRelay.WsEvent.TaskReady).taskId)
+
+        val ok = PhoneUseRelay.parseWsEvent("""{"type":"approval_updated","taskId":"pu_2","decision":"approved"}""")
+        assertTrue(ok is PhoneUseRelay.WsEvent.ApprovalUpdated)
+        assertEquals("pu_2", (ok as PhoneUseRelay.WsEvent.ApprovalUpdated).taskId)
+        assertEquals(PhoneUseRelay.APPROVAL_APPROVED, ok.decision)
+
+        val no = PhoneUseRelay.parseWsEvent("""{"type":"approval_updated","taskId":"pu_2","decision":"DENIED"}""")
+        assertEquals(
+            PhoneUseRelay.APPROVAL_DENIED,
+            (no as PhoneUseRelay.WsEvent.ApprovalUpdated).decision
+        )
+
+        assertEquals(PhoneUseRelay.WsEvent.Ping, PhoneUseRelay.parseWsEvent("""{"type":"ping"}"""))
+        assertEquals(PhoneUseRelay.WsEvent.Unknown, PhoneUseRelay.parseWsEvent("""{"type":"pong"}"""))
+        assertEquals(PhoneUseRelay.WsEvent.Unknown, PhoneUseRelay.parseWsEvent("""{"type":"approval_updated","taskId":"pu_2","decision":"maybe"}"""))
+        assertEquals(PhoneUseRelay.WsEvent.Unknown, PhoneUseRelay.parseWsEvent("not json"))
+        assertEquals(PhoneUseRelay.WsEvent.Unknown, PhoneUseRelay.parseWsEvent(""))
+        // ping 에 답하는 pong 은 서버 계약 그대로다.
+        assertEquals("pong", JSONObject(PhoneUseRelay.WS_PONG).getString("type"))
+    }
+
+    @Test
+    fun `WS 재연결 간격은 2초 5초 15초 30초 이고 그 뒤 30초로 고정된다`() {
+        assertEquals(2_000L, PhoneUseRelay.wsBackoffMs(0))
+        assertEquals(5_000L, PhoneUseRelay.wsBackoffMs(1))
+        assertEquals(15_000L, PhoneUseRelay.wsBackoffMs(2))
+        assertEquals(30_000L, PhoneUseRelay.wsBackoffMs(3))
+        assertEquals(30_000L, PhoneUseRelay.wsBackoffMs(9))
+    }
+
+    // ------------------------------------------------- v5.1.0 — paused_or_busy 보고
+
+    @Test
+    fun `일시정지·다른 작업 때는 failed 와 paused_or_busy 를 즉시 보고한다`() {
+        val body = JSONObject(PhoneUseRelay.pausedBusyBody("pu_9", 2))
+        assertEquals("pu_9", body.getString("id"))
+        assertEquals("failed", body.getString("status"))
+        assertEquals(2, body.getInt("stepIndex"))
+        assertFalse(body.getBoolean("ok"))
+        assertEquals("paused_or_busy", body.getString("error"))
+        assertTrue(body.getString("short").isNotEmpty())
+        // stepIndex 없이도 계약을 지킨다.
+        val plain = JSONObject(PhoneUseRelay.pausedBusyBody("pu_9"))
+        assertEquals("failed", plain.getString("status"))
+        assertEquals("paused_or_busy", plain.getString("error"))
+        assertFalse(plain.has("stepIndex"))
+    }
+
+    // ------------------------------------------------- v5.1.0 — 허용 앱 자동 통과
+
+    private val coupangScreen =
+        """{"ok":true,"package":"com.coupang.mobile","nodes":[{"id":1,"text":"편집하기","clickable":true}]}"""
+
+    @Test
+    fun `autoApprove 는 tap_text 와 tap_xy 만 자동 통과 대상이다`() {
+        val tap = step("""{"action":"tap_text","text":"편집하기","autoApprove":true}""")
+        assertTrue(PhoneUseRelay.canAutoApprove(tap, "com.coupang.mobile", coupangScreen))
+        val xy = step("""{"action":"tap_xy","x":10,"y":20,"autoApprove":true}""")
+        assertTrue(PhoneUseRelay.canAutoApprove(xy, "com.coupang.mobile", coupangScreen))
+        // autoApprove 가 없으면 일반 승인 절차를 탄다.
+        assertFalse(PhoneUseRelay.canAutoApprove(step("""{"action":"tap_text","text":"편집하기"}"""), "com.coupang.mobile", coupangScreen))
+        assertFalse(PhoneUseRelay.canAutoApprove(step("""{"action":"tap_text","text":"확인","autoApprove":false}"""), "com.coupang.mobile", coupangScreen))
+        // 누르기가 아닌 단계는 대상이 아니다.
+        assertFalse(PhoneUseRelay.canAutoApprove(step("""{"action":"scroll","direction":"down","autoApprove":true}"""), "com.coupang.mobile", coupangScreen))
+        assertFalse(PhoneUseRelay.canAutoApprove(step("""{"action":"type_text","node_id":"1","text":"a","autoApprove":true}"""), "com.coupang.mobile", coupangScreen))
+        // auto_approve 꼴도 읽는다.
+        assertTrue(PhoneUseRelay.autoApproveFlag(step("""{"action":"tap_text","auto_approve":true}""")))
+    }
+
+    @Test
+    fun `금융·결제·송금·설정 패키지는 어떤 경우에도 자동 통과하지 않는다`() {
+        val tap = step("""{"action":"tap_text","text":"확인","autoApprove":true}""")
+        for (pkg in listOf(
+            "com.kakaopay.app", "com.kakaobank.channel", "com.kbstar.kb", "viva.republica.toss",
+            "com.nhn.android.pay", "com.android.settings", "com.samsung.android.settings",
+            "com.taekyeong.phonelink", ""
+        )) {
+            assertTrue(pkg, PhoneUseRelay.autoApprovePackageBlocked(pkg))
+            val screen = """{"ok":true,"package":"$pkg","nodes":[{"id":1,"text":"확인","clickable":true}]}"""
+            assertFalse(pkg, PhoneUseRelay.canAutoApprove(tap, pkg, screen))
+        }
+        // 앞 앱은 쿠팡인데 화면 JSON 의 패키지가 금융이어도 막는다.
+        val bankScreen = """{"ok":true,"package":"com.kbstar.kb","nodes":[]}"""
+        assertFalse(PhoneUseRelay.canAutoApprove(tap, "com.coupang.mobile", bankScreen))
+        // 화면을 읽지 못한(ok:false) JSON 도 막는다.
+        assertFalse(PhoneUseRelay.canAutoApprove(tap, "com.coupang.mobile", """{"ok":false,"error":"금융 앱이라 열 수 없습니다"}"""))
+        assertTrue(PhoneUseRelay.autoApprovePackageBlocked(null))
+        assertFalse(PhoneUseRelay.autoApprovePackageBlocked("com.coupang.mobile"))
+    }
+
+    @Test
+    fun `PROTECTED 비밀화면이나 보호 표시가 있으면 자동 통과하지 않는다`() {
+        val tap = step("""{"action":"tap_text","text":"다음","autoApprove":true}""")
+        val secret = """{"ok":true,"package":"com.coupang.mobile","protected":true,"nodes":[{"id":1,"text":"[PROTECTED]","protected":true}]}"""
+        assertTrue(PhoneUseRelay.isProtectedScreen(secret))
+        assertFalse(PhoneUseRelay.canAutoApprove(tap, "com.coupang.mobile", secret))
+        val marked = """{"ok":true,"package":"com.coupang.mobile","nodes":[{"id":1,"text":"[PROTECTED]","editable":true,"protected":true},{"id":2,"text":"다음","clickable":true}]}"""
+        assertTrue(PhoneUseRelay.isProtectedScreen(marked))
+        assertFalse(PhoneUseRelay.canAutoApprove(tap, "com.coupang.mobile", marked))
+        // 화면 JSON 은 보통이어도 ScreenReader.lastProtected 가 서 있으면 막는다.
+        assertFalse(PhoneUseRelay.canAutoApprove(tap, "com.coupang.mobile", coupangScreen, lastProtected = true))
+        assertTrue(PhoneUseRelay.isProtectedScreen("not json"))
     }
 
     @Test

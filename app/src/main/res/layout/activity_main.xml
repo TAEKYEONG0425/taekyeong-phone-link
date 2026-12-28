@@ -1726,6 +1726,47 @@
                         android:textIsSelectable="true"
                         android:textSize="11sp" />
 
+                    <!-- 금콩 내장 쿠팡 빈 리뷰 채우기 (v5.1.0) — 온디바이스 원탭 보조 레시피 -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/btnCoupangRecipeStart"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:backgroundTint="#3B82F6"
+                            android:text="쿠팡 빈 리뷰 채우기"
+                            android:textColor="#FFFFFF"
+                            android:textSize="12sp" />
+
+                        <Button
+                            android:id="@+id/btnCoupangRecipeStop"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="6dp"
+                            android:layout_weight="1"
+                            android:backgroundTint="#F1F5F9"
+                            android:text="중지"
+                            android:textColor="#0F172A"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/tvCoupangRecipeStatus"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:paddingStart="4dp"
+                        android:paddingEnd="4dp"
+                        android:text="꺼짐 · 쿠팡 작성한 리뷰 목록에서 별점만 있는 빈 리뷰를 앱 안에서 채웁니다."
+                        android:textColor="#64748B"
+                        android:textIsSelectable="true"
+                        android:textSize="11sp" />
+
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -1939,7 +1980,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="14dp"
-                        android:text="v5.0.18 · taekyeong-phone-link"
+                        android:text="v5.1.0 · taekyeong-phone-link"
                         android:textColor="#94A3B8"
                         android:textSize="10.5sp" />
                 </LinearLayout>
