@@ -14,7 +14,8 @@ import javax.net.ssl.SSLException
 /**
  * 원격 폰유즈 **수신기** (v5.0.14).
  *
- * 금콩 채팅이 서버(`aigit` `/api/phone-use/…`)에 넣어 둔 작업(task)을 1초마다 가져와,
+ * 금콩 채팅이 서버(`aigit` `/api/phone-use/…`)에 넣어 둔 작업(task)을 유휴에는 1초마다,
+ * 작업을 받은 뒤 15초 동안은 0.1초마다 가져와(연속 동작 버스트, v5.0.18),
  * `task.steps`를 0번부터 차례로 기존 [ToolExecutor] 로 실행하고 단계마다 결과를
  * 돌려준다. 새 실행 도구는 없다 — 일시정지·금융가드·자기창 보호가
  * [ToolExecutor.execute] 안에서 그대로 걸린다.
@@ -33,7 +34,7 @@ import javax.net.ssl.SSLException
  * - 단계는 [PhoneUseRelay.stepToTool] 화이트리스트만 도구로 옮긴다(좌표·제스처·방
  *   메시지 읽기는 거절).
  * - `tap_text`는 서버 필드와 무관하게 승인을 거친다([PhoneUseRelay.requiresApproval]).
- *   실행 전 `{status:"awaiting_approval"}`을 0.8초 간격으로 다시 보내 작업의
+ *   실행 전 `{status:"awaiting_approval"}`을 0.2초 간격으로 다시 보내 작업의
  *   `expiresAt`까지(없으면 120초) `approval:"approved"`가 왔을 때만 누른다.
  *   `denied`는 서버가 이미 작업을 `denied`로 마쳤으므로 그대로 멈춘다.
  * - `type_text` 전에는 화면을 새로 읽어 `ScreenReader.lastProtected` 또는 대상 노드의
@@ -45,18 +46,17 @@ import javax.net.ssl.SSLException
  */
 object PhoneUseClient {
 
-    /** 다음 확인까지의 간격. */
-    private const val POLL_MS = 1_000L
-
     /** 꺼져 있거나 설정이 덜 된 동안의 잠자기. 스위치를 켜면 다음 차례에 바로 붙는다. */
     private const val IDLE_MS = 15_000L
 
     private const val CONNECT_MS = 8_000
     private const val READ_MS = 20_000
 
-    /** 승인 대기 중 다시 물어보는 간격과, 작업 만료 시각이 없을 때 기다리는 한도. */
-    private const val APPROVAL_POLL_MS = 800L
+    /** 작업 만료 시각이 없을 때 승인을 기다리는 한도. */
     private const val APPROVAL_WAIT_MS = 120_000L
+
+    /** 폴링 리듬(v5.0.18) — 유휴 1초, 작업 직후 15초 동안 0.1초. */
+    private val pacer = PhoneUseRelay.PollPacer()
 
     private const val MAX_BYTES = 256 * 1024
 
@@ -65,6 +65,9 @@ object PhoneUseClient {
     }
 
     private enum class Approval { APPROVED, DENIED, TIMED_OUT, CANCELLED }
+
+    /** 한 번 확인한 결과 — 다음 잠자기를 정한다. */
+    private enum class Tick { IDLE, TASK, FAILED, RATE_LIMITED }
 
     @Volatile
     private var started = false
@@ -107,8 +110,17 @@ object PhoneUseClient {
                 val svc = service
                 val ctx = svc?.applicationContext
                 if (svc != null && ctx != null && ready(ctx)) {
-                    tick(ctx, svc)
-                    wait = POLL_MS
+                    val now = System.currentTimeMillis()
+                    wait = when (tick(ctx, svc)) {
+                        Tick.TASK -> {
+                            // 작업을 받았거나 처리했다 — 지금부터 15초 동안 0.1초 폴링.
+                            pacer.onTask(now)
+                            pacer.delayMs(now)
+                        }
+                        Tick.IDLE -> pacer.delayMs(now)
+                        Tick.FAILED -> PhoneUseRelay.POLL_IDLE_MS
+                        Tick.RATE_LIMITED -> PhoneUseRelay.RATE_LIMIT_BACKOFF_MS
+                    }
                 }
             } catch (t: Throwable) {
                 CrashCatcher.noteGlobal("원격 폰유즈", t)
@@ -145,24 +157,25 @@ object PhoneUseClient {
     )
 
     /** 한 번: 다음 작업을 가져와 있으면 단계를 차례로 실행하고 결과를 돌려준다. */
-    private fun tick(ctx: Context, svc: PhoneLinkAccessibilityService) {
+    private fun tick(ctx: Context, svc: PhoneLinkAccessibilityService): Tick {
         val base = GemsRelay.base(ctx)
-        val token = tokenOf(ctx) ?: return
+        val token = tokenOf(ctx) ?: return Tick.IDLE
         val reply = http("GET", PhoneUseRelay.nextUrl(base), token, null)
         if (!reply.ok) {
             publish(ctx, failureLine(reply))
-            return
+            return if (reply.code == 429) Tick.RATE_LIMITED else Tick.FAILED
         }
         val next = PhoneUseRelay.parseNext(reply.body)
         if (next.error != null) {
             publish(ctx, "⚠️ " + next.error)
-            return
+            return Tick.FAILED
         }
         if (!next.hasTask) {
             publish(ctx, "● 연결됨 · 대기 0건")
-            return
+            return Tick.IDLE
         }
         runTask(ctx, svc, base, token, next)
+        return Tick.TASK
     }
 
     /**
@@ -316,7 +329,7 @@ object PhoneUseClient {
     }
 
     /**
-     * 주인 승인을 기다린다 — `{id, stepIndex, status:"awaiting_approval"}`을 0.8초 간격으로
+     * 주인 승인을 기다린다 — `{id, stepIndex, status:"awaiting_approval"}`을 0.2초 간격으로
      * 다시 보내고 응답의 `approval`이 `"approved"`면 [Approval.APPROVED], `"denied"`면
      * 거절. 작업의 `expiresAt`까지 기다리고(없으면 120초), 넘기면 [Approval.TIMED_OUT].
      */
@@ -354,7 +367,7 @@ object PhoneUseClient {
             }
             publish(ctx, "⏳ 승인 대기 중 · $label")
             try {
-                Thread.sleep(APPROVAL_POLL_MS)
+                Thread.sleep(PhoneUseRelay.APPROVAL_POLL_MS)
             } catch (e: InterruptedException) {
                 Thread.currentThread().interrupt()
                 return Approval.CANCELLED

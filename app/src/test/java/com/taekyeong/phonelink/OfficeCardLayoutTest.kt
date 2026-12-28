@@ -119,8 +119,8 @@ class OfficeCardLayoutTest {
             for (c in childElements(e)) walk(c)
         }
         walk(root)
-        assertTrue("v5.0.17 · taekyeong-phone-link 표기가 있어야 합니다: $found", found.contains("v5.0.17 · taekyeong-phone-link"))
-        assertEquals(69, LinkongVersion.CODE)
-        assertEquals("5.0.17", LinkongVersion.NAME)
+        assertTrue("v5.0.18 · taekyeong-phone-link 표기가 있어야 합니다: $found", found.contains("v5.0.18 · taekyeong-phone-link"))
+        assertEquals(70, LinkongVersion.CODE)
+        assertEquals("5.0.18", LinkongVersion.NAME)
     }
 }

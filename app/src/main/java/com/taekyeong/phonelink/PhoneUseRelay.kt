@@ -9,7 +9,7 @@ import java.util.Locale
  * 원격 폰유즈(금콩 채팅 ↔ 이 폰)의 **순수한 부분** (v5.0.14).
  *
  * 금콩 채팅이 폰 조작 지시를 서버(`aigit` `/api/phone-use/…`)에 작업(task)으로 넣어 두면,
- * 이 폰의 [PhoneUseClient]가 4초마다 가져가(claim) 기존 도구([ToolExecutor])로 단계를
+ * 이 폰의 [PhoneUseClient]가 유휴 1초·작업 직후 0.1초마다 가져가(claim) 기존 도구([ToolExecutor])로 단계를
  * 차례로 실행하고 결과를 돌려준다. 이 파일은 그 왕복에서 안드로이드·네트워크를 뺀
  * 나머지 — 주소, 단계 → 도구 화이트리스트, 승인 필요 판정, 토큰 분리, 보호된 입력칸
  * 판정, 응답 파싱, 결과 본문, 상태 한 줄 — 만 모아 기기 없이 `gradle test`로 검증한다
@@ -414,6 +414,44 @@ object PhoneUseRelay {
             .put("h", shot.height)
     }
 
+    // --------------------------------------------------------------- 폴링
+
+    /** 유휴(idle) 폴링 간격 — 작업이 없을 때. */
+    const val POLL_IDLE_MS = 1_000L
+
+    /** 연속 동작(burst) 폴링 간격 — 작업을 처리한 뒤 다음 동작을 0.1초 안에 확인한다. */
+    const val POLL_BURST_MS = 100L
+
+    /** 작업을 받았거나 처리한 뒤 0.1초 폴링을 유지하는 최소 시간. */
+    const val POLL_BURST_WINDOW_MS = 15_000L
+
+    /** 승인 대기 중 다시 묻는 간격(v5.0.18 — 0.2초). */
+    const val APPROVAL_POLL_MS = 200L
+
+    /** 429(rate limit)를 받았을 때 쉬는 시간. */
+    const val RATE_LIMIT_BACKOFF_MS = 1_000L
+
+    /**
+     * `/next` 폴링 리듬(v5.0.18).
+     *
+     * - 처음에는 유휴([POLL_IDLE_MS] 1초).
+     * - 작업을 받았거나 처리했을 때([onTask]) 그 시각부터 [POLL_BURST_WINDOW_MS](15초)
+     *   동안 [POLL_BURST_MS](0.1초)마다 다음 동작을 확인한다. 작업이 또 오면 15초가 다시 채워진다.
+     * - 창이 끝나면 [POLL_IDLE_MS](1초)로 돌아간다.
+     */
+    class PollPacer {
+        private var burstUntilMs: Long = Long.MIN_VALUE
+
+        /** 지금 폴링 간격 — 버스트 창 안이면 0.1초, 밖이면 1초. */
+        fun delayMs(nowMs: Long): Long =
+            if (nowMs < burstUntilMs) POLL_BURST_MS else POLL_IDLE_MS
+
+        /** 작업을 받았거나 처리했다 — 지금부터 최소 15초는 0.1초 폴링. */
+        fun onTask(nowMs: Long) {
+            burstUntilMs = nowMs + POLL_BURST_WINDOW_MS
+        }
+    }
+
     // --------------------------------------------------------------- 표시
 
     /** 단계 동작 이름 → 화면·오버레이에 보일 짧은 우리말. */
@@ -445,11 +483,11 @@ object PhoneUseRelay {
      * 스위치만 켜 두고 토큰이 비어 조용히 아무것도 안 하는 상태가 가장 나쁘다.
      */
     fun statusText(v: View): String {
-        if (!v.on) return "꺼짐 · 스위치를 켜면 4초마다 금콩 채팅의 폰 조작 지시를 확인합니다."
+        if (!v.on) return "꺼짐 · 스위치를 켜면 1초마다 금콩 채팅의 폰 조작 지시를 확인합니다."
         if (!v.hasToken) return "켜짐 · 폰유즈 토큰이 없습니다(서버의 PHONE_USE_TOKEN과 같은 값)."
         if (!v.accessOn) return "켜짐 · 접근성 서비스가 꺼져 있어 지시를 실행할 수 없습니다."
         if (v.paused) return "켜짐 · 일시정지 중입니다(▶를 누르면 다시 확인합니다)."
-        if (v.last.isBlank()) return "켜짐 · 아직 확인 전입니다(4초 안에 확인합니다)."
+        if (v.last.isBlank()) return "켜짐 · 아직 확인 전입니다(1초 안에 확인합니다)."
         return v.last
     }
 
