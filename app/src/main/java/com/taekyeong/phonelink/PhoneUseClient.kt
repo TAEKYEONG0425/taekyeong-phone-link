@@ -239,6 +239,9 @@ object PhoneUseClient {
                 if (sock.connect(PhoneUseRelay.wsUrl(base), token, WS_CONNECT_MS)) {
                     wsConnected = true
                     attempt = 0
+                    // 다시 붙은 순간 끊긴 사이에 쌓인 작업이 있을 수 있다 — 잠자기를 깨워 바로 /next 를 확인한다.
+                    taskReady = true
+                    synchronized(wakeLock) { wakeLock.notifyAll() }
                     sock.readLoop(
                         onText = { text -> onWsMessage(sock, text) },
                         keepGoing = {
