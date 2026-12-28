@@ -39,6 +39,13 @@ import javax.net.ssl.SSLException
  *   `denied`는 서버가 이미 작업을 `denied`로 마쳤으므로 그대로 멈춘다.
  * - `type_text` 전에는 화면을 새로 읽어 `ScreenReader.lastProtected` 또는 대상 노드의
  *   `protected`를 확인하고, 보호된 칸이면 넣지 않는다.
+ * - 승인 대기 — `tap_text`·`tap_xy`는 서버가 `autoApprove: true`를 내려도 [FinanceGuard]·
+ *   `[PROTECTED]` 비밀화면·자기 창 보호를 모두 통과했을 때만 승인 왕복 없이 바로 누른다(v5.1.0).
+ * - 실시간 Push — `wss://{host}/api/phone-use/ws`(Authorization: Bearer)에 붙어 `task_ready` 면
+ *   잠자기를 깨워 `/next`를 바로 확인하고, `approval_updated` 면 승인 대기를 바로 깨운다.
+ *   끊기면 2→5→15→30초로 다시 붙고, 붙지 못하면 1초/0.1초 HTTP 폴링이 그대로 돈다(v5.1.0).
+ * - 일시정지·다른 작업으로 집어온 작업을 못 끝내면 조용히 버리지 않고 `failed`
+ *   (`error: "paused_or_busy"`)로 바로 보고한다(v5.1.0).
  * - 토큰은 폰에만 있고 로그·상태 줄·결과 본문에 남기지 않는다.
  *
  * 순수한 부분(주소·매핑·승인·파싱·결과·상태)은 [PhoneUseRelay]에 있고 기기 없이
@@ -57,6 +64,9 @@ object PhoneUseClient {
 
     /** 폴링 리듬(v5.0.18) — 유휴 1초, 작업 직후 15초 동안 0.1초. */
     private val pacer = PhoneUseRelay.PollPacer()
+
+    /** WS 연결 한도 (v5.1.0). */
+    private const val WS_CONNECT_MS = 8_000
 
     private const val MAX_BYTES = 256 * 1024
 
@@ -77,6 +87,29 @@ object PhoneUseClient {
     private var service: PhoneLinkAccessibilityService? = null
 
     private var worker: Thread? = null
+
+    /** v5.1.0 WebSocket 실시간 Push 가 붙어 있는가. 설정의 상태 줄에 보인다. */
+    @Volatile
+    private var wsConnected = false
+
+    /** 서버 `task_ready` 가 왔음 — 잠자기를 깨우는 깃발. */
+    @Volatile
+    private var taskReady = false
+
+    /** 서버 `approval_updated` 의 마지막 값. 승인 대기 루프가 읽고 지운다. */
+    @Volatile
+    private var wsApprovalTaskId = ""
+
+    @Volatile
+    private var wsApprovalDecision = ""
+
+    /** WS 대기·승인 대기를 깨우는 잠금. */
+    private val wakeLock = Object()
+
+    private var wsThread: Thread? = null
+
+    @Volatile
+    private var currentWs: PhoneUseWs? = null
 
     /** 마지막으로 적은 상태의 앞부분(시각 제외). 같은 내용이면 다시 쓰지 않는다. */
     private var lastCore = ""
@@ -110,27 +143,148 @@ object PhoneUseClient {
                 val svc = service
                 val ctx = svc?.applicationContext
                 if (svc != null && ctx != null && ready(ctx)) {
+                    ensureWs(ctx)
                     val now = System.currentTimeMillis()
+                    val burst = pacer.delayMs(now) < PhoneUseRelay.POLL_IDLE_MS
+                    if (wsConnected && !burst) {
+                        // 실시간 Push 대기 (v5.1.0) — task_ready 가 오면 곧바로 깨워 /next 를 확인한다.
+                        // 알림을 놓칠 수도 있어 일정 시간(WS_SAFETY_POLL_MS)마다 한 번은 HTTP 로도 확인한다.
+                        if (!taskReady) awaitWake(PhoneUseRelay.WS_SAFETY_POLL_MS)
+                        taskReady = false
+                    }
+                    val tickNow = System.currentTimeMillis()
                     wait = when (tick(ctx, svc)) {
                         Tick.TASK -> {
                             // 작업을 받았거나 처리했다 — 지금부터 15초 동안 0.1초 폴링.
-                            pacer.onTask(now)
-                            pacer.delayMs(now)
+                            pacer.onTask(tickNow)
+                            pacer.delayMs(tickNow)
                         }
-                        Tick.IDLE -> pacer.delayMs(now)
+                        Tick.IDLE -> pacer.delayMs(tickNow)
                         Tick.FAILED -> PhoneUseRelay.POLL_IDLE_MS
                         Tick.RATE_LIMITED -> PhoneUseRelay.RATE_LIMIT_BACKOFF_MS
                     }
+                } else {
+                    closeWs()
                 }
             } catch (t: Throwable) {
                 CrashCatcher.noteGlobal("원격 폰유즈", t)
             }
+            if (wait > 0L) {
+                try {
+                    Thread.sleep(wait)
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return
+                }
+            }
+        }
+    }
+
+    /** [wakeLock] 에서 잠시 잔다 — 신호가 오면 곧바로 돌아온다. */
+    private fun awaitWake(timeoutMs: Long) {
+        synchronized(wakeLock) {
             try {
-                Thread.sleep(wait)
+                wakeLock.wait(timeoutMs)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }
+    }
+
+    // ------------------------------------------------------------- WebSocket (v5.1.0)
+
+    /** 설정의 상태 줄에 보일 만큼 — WS 실시간 연결 여부. */
+    fun isWsConnected(): Boolean = wsConnected
+
+    /** WS 스레드를 한 번만 띄운다 — 이미 살아 있으면 그대로 둔다. */
+    private fun ensureWs(ctx: Context) {
+        val base = GemsRelay.base(ctx)
+        val token = tokenOf(ctx) ?: return
+        val t = wsThread
+        if (t != null && t.isAlive) return
+        wsThread = Bg.start("phone-use-ws") { wsLoop(base, token) }
+    }
+
+    /** 스위치·토큰이 꺼지거나 일시정지·다른 작업 중일 때 WS 를 닫는다. */
+    private fun closeWs() {
+        val t = wsThread ?: return
+        wsConnected = false
+        wsThread = null
+        try {
+            currentWs?.close()
+        } catch (e: Throwable) {
+            // already closed
+        }
+        t.interrupt()
+    }
+
+    /**
+     * `wss://{host}/api/phone-use/ws` 에 붙어 끊기면 2초→5초→15초→30초로 쉬며 다시 붙는다.
+     * 붙어 있는 동안 받은 `task_ready`·`approval_updated` 로 /next 와 승인 대기 루프가 깨어나고,
+     * `ping` 에는 `{"type":"pong"}` 으로 답한다. 붙지 못해도 아래 HTTP 폴링이 그대로 돈다.
+     */
+    private fun wsLoop(base: String, token: String) {
+        val me = Thread.currentThread()
+        wsThread = me
+        var attempt = 0
+        while (true) {
+            val ctx = service?.applicationContext
+            if (ctx == null || !ready(ctx)) {
+                wsConnected = false
+                return
+            }
+            val sock = PhoneUseWs()
+            currentWs = sock
+            try {
+                if (sock.connect(PhoneUseRelay.wsUrl(base), token, WS_CONNECT_MS)) {
+                    wsConnected = true
+                    attempt = 0
+                    sock.readLoop(
+                        onText = { text -> onWsMessage(sock, text) },
+                        keepGoing = {
+                            val c = service?.applicationContext
+                            wsThread === me && c != null && ready(c)
+                        }
+                    )
+                }
+            } catch (t: Throwable) {
+                CrashCatcher.noteGlobal("원격 폰유즈 WS", t)
+            } finally {
+                wsConnected = false
+                try {
+                    sock.close()
+                } catch (t: Throwable) {
+                    // already closed
+                }
+            }
+            if (currentWs === sock) currentWs = null
+            if (wsThread !== me) return
+            val checkCtx = service?.applicationContext
+            if (checkCtx == null || !ready(checkCtx)) return
+            val backoff = PhoneUseRelay.wsBackoffMs(attempt)
+            attempt++
+            try {
+                Thread.sleep(backoff)
             } catch (e: InterruptedException) {
                 Thread.currentThread().interrupt()
                 return
             }
+        }
+    }
+
+    private fun onWsMessage(sock: PhoneUseWs, text: String) {
+        when (val ev = PhoneUseRelay.parseWsEvent(text)) {
+            is PhoneUseRelay.WsEvent.TaskReady -> {
+                taskReady = true
+                synchronized(wakeLock) { wakeLock.notifyAll() }
+            }
+            is PhoneUseRelay.WsEvent.ApprovalUpdated -> {
+                wsApprovalTaskId = ev.taskId
+                wsApprovalDecision = ev.decision
+                synchronized(wakeLock) { wakeLock.notifyAll() }
+            }
+            PhoneUseRelay.WsEvent.Ping -> sock.send(PhoneUseRelay.WS_PONG)
+            PhoneUseRelay.WsEvent.Unknown -> Unit
         }
     }
 
@@ -197,7 +351,14 @@ object PhoneUseClient {
         var last = ""
         for (i in 0 until total) {
             if (!alive()) return
-            if (Prefs.isPaused(ctx) || AgentEngine.isRunning()) return
+            if (Prefs.isPaused(ctx) || AgentEngine.isRunning()) {
+                // v5.1.0 — 조용히 버리지 않고 failed(paused_or_busy)로 바로 보고한다.
+                // (예전에는 아무 보고 없이 return 해 서버가 120초 TTL 만료를 기다렸다)
+                reportPausedOrBusy(ctx, base, token, task.taskId, i)
+                note(svc, "⏸ 원격 폰유즈 · 일시정지·다른 작업 중이라 멈췄습니다.")
+                publish(ctx, "⏸ 일시정지·다른 작업 · 작업 실패 보고")
+                return
+            }
             val step = steps[i]
             val action = step.optString("action", "").trim()
             val label = PhoneUseRelay.actionLabel(action)
@@ -224,7 +385,12 @@ object PhoneUseClient {
             val (tool, args) = mapping
 
             if (PhoneUseRelay.requiresApproval(step)) {
-                when (awaitApproval(ctx, svc, base, token, task, i, label)) {
+                if (autoApproveNow(svc, step)) {
+                    // v5.1.0 — FinanceGuard·[PROTECTED]·자기 창 보호를 모두 통과한 누르기만
+                    // 주인 승인 왕복 없이 바로 실행한다.
+                    note(svc, "⚡ 원격 폰유즈 · 자동 통과 · $label")
+                    publish(ctx, "⚡ 자동 통과 · $label")
+                } else when (awaitApproval(ctx, svc, base, token, task, i, label)) {
                     Approval.APPROVED -> {}
                     Approval.DENIED -> {
                         // 주인이 거부하면 서버가 이미 작업을 denied로 마쳤다(approval:"denied").
@@ -241,7 +407,12 @@ object PhoneUseClient {
                         return
                     }
                     Approval.CANCELLED -> {
-                        publish(ctx, "⚠️ 중단됨 · $label")
+                        if (Prefs.isPaused(ctx) || AgentEngine.isRunning()) {
+                            reportPausedOrBusy(ctx, base, token, task.taskId, i)
+                            publish(ctx, "⏸ 일시정지·다른 작업 · 작업 실패 보고")
+                        } else {
+                            publish(ctx, "⚠️ 중단됨 · $label")
+                        }
                         return
                     }
                 }
@@ -329,9 +500,48 @@ object PhoneUseClient {
     }
 
     /**
+     * v5.1.0 — 서버가 `autoApprove: true` 를 내린 누르기 단계를 주인 승인 왕복 없이
+     * 실행해도 되는지 지금 화면으로 확인한다. 금융·설정·자기 창·[PROTECTED] 화면이면
+     * 언제나 거짓 — 일반 승인 절차를 탄다.
+     */
+    private fun autoApproveNow(svc: PhoneLinkAccessibilityService, step: JSONObject): Boolean {
+        if (!PhoneUseRelay.autoApproveFlag(step)) return false
+        return try {
+            val screen = svc.readScreen().first
+            val pkg = PhoneLinkAccessibilityService.currentPackage()
+            PhoneUseRelay.canAutoApprove(
+                step = step,
+                pkg = pkg,
+                screenJson = screen,
+                lastProtected = ScreenReader.lastProtected
+            )
+        } catch (t: Throwable) {
+            false
+        }
+    }
+
+    /** v5.1.0 — 일시정지·다른 작업으로 실행하지 못한 작업을 `failed(paused_or_busy)` 로 서버에 알린다. */
+    private fun reportPausedOrBusy(
+        ctx: Context,
+        base: String,
+        token: String,
+        taskId: String,
+        stepIndex: Int? = null
+    ) {
+        try {
+            val body = PhoneUseRelay.pausedBusyBody(taskId, stepIndex)
+            val reply = http("POST", PhoneUseRelay.resultUrl(base), token, body)
+            if (!reply.ok) publish(ctx, "⚠️ 작업 실패 보고를 서버에 보내지 못했습니다: " + failureLine(reply))
+        } catch (t: Throwable) {
+            CrashCatcher.noteGlobal("원격 폰유즈 실패 보고", t)
+        }
+    }
+
+    /**
      * 주인 승인을 기다린다 — `{id, stepIndex, status:"awaiting_approval"}`을 0.2초 간격으로
      * 다시 보내고 응답의 `approval`이 `"approved"`면 [Approval.APPROVED], `"denied"`면
      * 거절. 작업의 `expiresAt`까지 기다리고(없으면 120초), 넘기면 [Approval.TIMED_OUT].
+     * v5.1.0 — WS `approval_updated` 가 오면 기다리지 않고 곧바로 확인한다.
      */
     private fun awaitApproval(
         ctx: Context,
@@ -344,6 +554,10 @@ object PhoneUseClient {
     ): Approval {
         val now = System.currentTimeMillis()
         val deadline = task.expiresAtMs?.takeIf { it > now } ?: (now + APPROVAL_WAIT_MS)
+        if (wsApprovalTaskId != task.taskId) {
+            wsApprovalTaskId = ""
+            wsApprovalDecision = ""
+        }
         note(svc, "⏳ 원격 폰유즈 · 주인 승인 대기 · $label")
         while (alive()) {
             if (System.currentTimeMillis() >= deadline) return Approval.TIMED_OUT
@@ -365,12 +579,23 @@ object PhoneUseClient {
                 publish(ctx, failureLine(reply))
                 return Approval.CANCELLED
             }
+            // WS approval_updated 로 먼저 온 결정이 있으면 HTTP 가 아직 pending 이어도 그 뜻을 따른다.
+            if (wsApprovalTaskId == task.taskId) {
+                val decision = wsApprovalDecision
+                wsApprovalTaskId = ""
+                wsApprovalDecision = ""
+                if (decision == PhoneUseRelay.APPROVAL_APPROVED) return Approval.APPROVED
+                if (decision == PhoneUseRelay.APPROVAL_DENIED) return Approval.DENIED
+            }
             publish(ctx, "⏳ 승인 대기 중 · $label")
-            try {
-                Thread.sleep(PhoneUseRelay.APPROVAL_POLL_MS)
-            } catch (e: InterruptedException) {
-                Thread.currentThread().interrupt()
-                return Approval.CANCELLED
+            // 0.2초 자다가 깬다 — WS approval_updated 가 오면 그 즉시 다시 확인한다.
+            synchronized(wakeLock) {
+                try {
+                    wakeLock.wait(PhoneUseRelay.APPROVAL_POLL_MS)
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return Approval.CANCELLED
+                }
             }
         }
         return Approval.CANCELLED

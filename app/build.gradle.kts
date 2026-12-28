@@ -51,8 +51,8 @@ android {
         applicationId = "com.taekyeong.phonelink"
         minSdk = 30
         targetSdk = 34
-        versionCode = 70
-        versionName = "5.0.18"
+        versionCode = 71
+        versionName = "5.1.0"
         resourceConfigurations += listOf("ko", "en")
     }
 
